@@ -68,6 +68,10 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
    `migrations: none` contradiction, is never cleared by a grant. `--dry` writes nothing; a Forgejo
    remote keeps no tracking issue (#678), so there the refusal stands. On `library-fast` the record
    exists only for the grant, and the final it lets through closes it.
+   **`release finalize` reads the same grant (#770).** The candidate the grant let through carries the same
+   destructive finding at finalize, so the `schema-additive` row clears on the grant bound to the candidate's
+   version (and says so; the final tag message records it). A grant for another version, a failed read and
+   a `migrations: none` contradiction clear nothing; without the grant the row names the one command.
    A Laravel `->change()` counts as destructive **only on a column the last final shipped** (#674):
    one on a column this release itself added — earlier in the same migration, or in an added
    migration that runs before it, same table — rewrites nothing released, so the safe shape *add it

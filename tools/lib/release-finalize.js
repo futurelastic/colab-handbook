@@ -660,6 +660,8 @@ function handoffCommand(tag) {
  *   trunk        trunkGreenVerdict(...)
  *   regressions  regressionVerdict(...)
  *   ci, suite, schema, switches   { ok, detail }
+ *   schemaGrant  #770 — { ok, issue, version, reason } the migration grant on this version's tracking issue
+ *                (colab measureSchemaGrant); read only once `schema` is a measured destructive finding
  *   heavy        #610 — integration-profile.js releaseHeavyCondition(): { ok, pending, detail }; absent → no row
  *   cutRun       #566 — cutRunVerdict(): the run that cut the candidate concluded success
  *   finalGrant   #441 — release-policy.js finalGrantVerdict() of policy.effective.finalGrant (only
@@ -781,7 +783,20 @@ function decide(facts) {
   // integration-profile.js releaseHeavyCondition; absent from `facts` (a caller predating it) → no row.
   const hv = f.heavy || null;
   if (hv) add('heavy-lane', hv.ok, hv.detail);
-  for (const [condition, v] of [['schema-additive', f.schema], ['switch-dependencies', f.switches]]) {
+  // #770: `release cut` clears a MEASURED destructive finding on the migration grant bound to the version's
+  // tracking issue (#733); the final is the same person's decision on the same record, so the same grant
+  // clears it here. Only a measured finding (never an unread tree, never a `migrations: none`
+  // contradiction) and only a grant for THIS candidate's version; anything else refuses as before.
+  let schema = f.schema;
+  const sg = f.schemaGrant;
+  if (schema && !schema.ok && schema.destructive && !schema.unread) {
+    if (sg && sg.ok && sg.issue && sg.version === cand.version) {
+      schema = { ok: true, detail: `${schema.detail} — cleared by a person's decision: the migration grant on the tracking issue #${sg.issue} for ${cand.version} (CONVENTIONS.md §6 contract item 4)` };
+    } else {
+      schema = { ...schema, detail: `${schema.detail} — a person lets it through with the migration grant on ${cand.version}'s tracking issue: COLAB_HUMAN=1 colab migration-grant ${t.number || '<tracking issue>'} --branch ${cand.version} (read the migration first — the grant is the review)${sg && !sg.ok && sg.reason ? `; the grant read: ${sg.reason}` : ''}` };
+    }
+  }
+  for (const [condition, v] of [['schema-additive', schema], ['switch-dependencies', f.switches]]) {
     add(condition, v && v.ok, v ? v.detail : 'not measured');
     if (v && v.checked === false) checks[checks.length - 1].checked = false; // #670: passes, never a ✓
   }

@@ -222,6 +222,45 @@ test('decide: a regression fixed after the start, or a red trunk on the auto row
   assert.strictEqual(rf.decide(facts({ schema: { ok: false, detail: 'drop' } })).state, 'refused');
 });
 
+// ---- #770: the grant that cleared schema-additive for the candidate clears it for the final -------
+
+const DESTRUCTIVE = { ok: false, destructive: true, detail: 'destructive schema change since v1.2.0 — a release carrying one is a human\'s to cut: db/down.sql:3: `DROP CONSTRAINT`' };
+const schemaRow = (v) => v.checks.find((c) => c.condition === 'schema-additive');
+
+test('#770 decide: a measured destructive finding with the version\'s migration grant clears, and the row names whose decision', () => {
+  const v = rf.decide(facts({ schema: DESTRUCTIVE, schemaGrant: { ok: true, issue: 12, version: 'v1.2.1' } }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(schemaRow(v).ok, true);
+  assert.match(schemaRow(v).detail, /`DROP CONSTRAINT` — cleared by a person's decision: the migration grant on the tracking issue #12 for v1\.2\.1/);
+  // The final tag message records it, like the cut's does.
+  const msg = rf.tagMessage(v, { candidate: { version: 'v1.2.1', tag: 'v1.2.1-rc.1', sha: 'abc' }, period: null, actor: 'x' });
+  assert.match(msg, /schema-additive: ok — .*cleared by a person's decision: the migration grant on the tracking issue #12 for v1\.2\.1/);
+});
+
+test('#770 decide: no grant, a grant for another version, or a failed grant read still refuses — and the row names the one command', () => {
+  for (const schemaGrant of [undefined, null, { ok: false, version: 'v1.2.1', reason: 'no open tracking issue for v1.2.1 yet to carry a grant' }, { ok: true, issue: 12, version: 'v1.3.0' }]) {
+    const v = rf.decide(facts({ schema: DESTRUCTIVE, schemaGrant }));
+    assert.strictEqual(v.state, 'refused', JSON.stringify(schemaGrant));
+    assert.strictEqual(schemaRow(v).ok, false);
+    assert.match(schemaRow(v).detail, /`DROP CONSTRAINT` — a person lets it through with the migration grant on v1\.2\.1's tracking issue: COLAB_HUMAN=1 colab migration-grant 12 --branch v1\.2\.1/);
+  }
+});
+
+test('#770 decide: the grant clears only a MEASURED destructive finding — an unread tree or a plain failure stays refused', () => {
+  const grant = { ok: true, issue: 12, version: 'v1.2.1' };
+  for (const schema of [
+    { ok: false, unread: true, destructive: true, detail: 'the migration files could not be read' },
+    { ok: false, detail: 'migrations: none contradicts a Laravel migrations directory' },
+  ]) {
+    const v = rf.decide(facts({ schema, schemaGrant: grant }));
+    assert.strictEqual(v.state, 'refused');
+    assert.strictEqual(schemaRow(v).ok, false);
+    assert.strictEqual(schemaRow(v).detail, schema.detail, 'the row is untouched');
+  }
+  // A clean schema is not rewritten by a grant that happens to be present.
+  assert.strictEqual(schemaRow(rf.decide(facts({ schemaGrant: grant }))).detail, 'ok');
+});
+
 test('#670: decide — a not-checked schema verdict refuses nothing, and its row carries checked: false', () => {
   const v = rf.decide(facts({ schema: { ok: true, checked: false, detail: 'not checked — nothing read' } }));
   assert.strictEqual(v.state, 'finalized');

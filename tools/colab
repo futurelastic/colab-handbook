@@ -2606,6 +2606,9 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
                 version's tracking issue (COLAB_HUMAN=1 colab migration-grant <tracking> --branch
                 vX.Y.Z). Either failing takes the automatic final away — the run stops at
                 candidate-ready and hands over the human command; it never refuses the release
+  schema-additive  a MEASURED destructive finding is cleared by the migration grant on the version's
+                tracking issue — the one release cut read (#733, #770); another version's grant, a failed
+                read or a migrations: none contradiction clears nothing
 
   --auto              the release workflow's mode (#423). Where the final is automatic, walk the open
                       candidates newest-first and finalize the newest one whose OWN test period
@@ -2832,8 +2835,14 @@ function cmdReleaseFinalize(argv) {
         : { ok: false, reason: 'no tracking issue yet to carry a grant' };
       migrations = releaseFinalize.migrationGrantVerdict({ paths: conditions.migrations, grant: mg, since: releaseTag.latestReleaseTag(repoAbs, { ref: cand.sha, onlyTags: remoteTags }), layout: conditions.migrationLayout, none: conditions.migrationsNone, missing: conditions.migrationsMissing });
     }
+    // #770: a measured destructive schema change that `release cut` let through on the version's migration
+    // grant (#733) is cleared by the same grant here — read only once the finding is measured, on the same
+    // record, for this candidate's version. A failed read or a declaration contradiction is never cleared.
+    const sch = conditions.schema;
+    const schemaDestructive = !forge && !!(sch && !sch.ok && sch.destructive && !sch.unread) && issues !== null;
+    const schemaGrant = schemaDestructive ? measureSchemaGrant(repoAbs, { remote, issues, version: cand.version }).grant : null;
     const verdict = releaseFinalize.decide({
-      policy, selection: sel, tracking, supersededHeld, period, trunk, regressions,
+      policy, selection: sel, tracking, supersededHeld, period, trunk, regressions, schemaGrant,
       ci: conditions.ci, suite: conditions.suite, cutRun, deployReport, schema: conditions.schema, switches: conditions.switches,
       heavy: releaseHeavyFact(repoAbs, doc, cand), // #610
       manifests, ancestry, tags: tagNames, finalGrant, migrations,

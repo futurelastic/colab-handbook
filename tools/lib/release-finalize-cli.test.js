@@ -17,6 +17,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
+const releaseFinalize = require('./release-finalize');
+const migrationGrant = require('./migration-grant');
+const labels = require('./labels');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const COLAB = path.join(REPO_ROOT, 'tools', 'colab');
@@ -49,7 +52,7 @@ if (a[0] === 'issue' && a[1] === 'create') {
   save(); out('https://github.com/o/r/issues/' + number);
 }
 const issue = () => st.issues.find((i) => i.number === Number(a[2]));
-if (a[0] === 'issue' && a[1] === 'view') out({ comments: issue().comments });
+if (a[0] === 'issue' && a[1] === 'view') out(issue());
 if (a[0] === 'issue' && a[1] === 'comment') { issue().comments.push({ body: flag('--body') }); save(); out(''); }
 if (a[0] === 'issue' && a[1] === 'close') { issue().state = 'CLOSED'; save(); out(''); }
 const m = a[0] === 'api' ? /issues\\/([0-9]+)\\/dependencies\\/blocked_by$/.exec(a[1] || '') : null;
@@ -333,6 +336,62 @@ test('human row: an agent run stops at candidate-ready with the handoff; the hum
   assert.ok(originTags(fx).includes('v1.2.1'));
   fx.g('fetch', '-q', '--tags', 'origin');
   assert.match(fx.g('tag', '-l', '--format=%(contents)', 'v1.2.1'), /Finalized by: Ops/);
+});
+
+// ---- #770: the migration grant that cleared schema-additive for the candidate clears it for the final ----
+
+const DROP_LEGACY = "<?php\nreturn new class extends Migration {\n  public function up(): void { Schema::table('users', fn ($t) => $t->dropColumn('legacy')); }\n};\n";
+
+test('#770 human row: the version\'s migration grant that let release cut through also clears schema-additive at finalize — and nothing else does', () => {
+  const fx = fixture(HUMAN_YML);
+  fs.mkdirSync(path.join(fx.work, 'database', 'migrations'), { recursive: true });
+  fs.writeFileSync(path.join(fx.work, 'database', 'migrations', '2026_09_14_drop_legacy.php'), DROP_LEGACY);
+  fx.g('add', '-A'); fx.g('commit', '-q', '-m', 'fix: retire the legacy column'); fx.g('push', '-q', 'origin', 'main');
+  writeState(fx, (st) => { st.runsAtCommit = [{ headSha: fx.g('rev-parse', 'HEAD'), status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', createdAt: new Date().toISOString(), databaseId: 1 }]; });
+
+  // The version's tracking record, as `release cut` opens it, carrying a person's grant bound to v1.2.1.
+  const grantComment = (branch) => ({ body: migrationGrant.grantCommentBody(branch, 'op-host', '2026-10-05T00:00:00Z'), createdAt: '2026-10-05T00:00:00Z', authorAssociation: 'OWNER', author: { login: 'op' } });
+  const seed = (grantBranch, { label = true } = {}) => writeState(fx, (st) => {
+    st.issues = [{ number: 50, title: 'release: v1.2.1', body: releaseFinalize.trackingBody({ version: 'v1.2.1', row: 'public-tool', final: 'human', testPeriodDays: 3, openedBy: 'colab release cut' }), state: 'OPEN', stateReason: null,
+      labels: label ? [{ name: labels.MIGRATION_GRANT_LABEL }] : [], createdAt: ago(1), url: 'https://github.com/o/r/issues/50', comments: grantBranch ? [grantComment(grantBranch)] : [] }];
+  });
+
+  // Without a grant the cut itself refuses, and names the one command.
+  seed(null, { label: false });
+  const refusedCut = colab(fx, ['cut']);
+  assert.notStrictEqual(refusedCut.code, 0);
+  assert.strictEqual(refusedCut.body.checks.find((c) => c.condition === 'schema-additive').ok, false);
+
+  seed('v1.2.1');
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(rc, 'v1.2.1-rc.1');
+  const bar = ['--tag', rc, '--answered-by', 'Ops', '--dry'];
+  const human = { env: { COLAB_HUMAN: '1' } };
+
+  const cleared = finalize(fx, bar, human);
+  assert.strictEqual(cleared.code, 0, cleared.out + cleared.err);
+  assert.strictEqual(cleared.body.state, 'finalized', JSON.stringify(cleared.body.checks, null, 2));
+  assert.match(cleared.body.checks.find((c) => c.condition === 'schema-additive').detail, /cleared by a person's decision: the migration grant on the tracking issue #50 for v1\.2\.1/);
+
+  // A grant bound to another version, no live grant, or no grant label: still refused, as today.
+  for (const [why, apply] of [['another version', () => seed('v1.3.0')], ['no grant comment', () => seed(null)], ['no grant label', () => seed('v1.2.1', { label: false })]]) {
+    apply();
+    const r = finalize(fx, bar, human);
+    assert.strictEqual(r.body.state, 'refused', why);
+    const row = r.body.checks.find((c) => c.condition === 'schema-additive');
+    assert.strictEqual(row.ok, false, why);
+    assert.match(row.detail, /`dropColumn`|dropColumn/);
+    assert.match(row.detail, /COLAB_HUMAN=1 colab migration-grant 50 --branch v1\.2\.1/, why);
+  }
+
+  // Granted again: the real final is tagged, and its message records whose decision cleared it.
+  seed('v1.2.1');
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops'], human);
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(originTags(fx).includes('v1.2.1'));
+  fx.g('fetch', '-q', '--tags', 'origin');
+  assert.match(fx.g('tag', '-l', '--format=%(contents)', 'v1.2.1'), /schema-additive: ok — .*cleared by a person's decision: the migration grant on the tracking issue #50 for v1\.2\.1/);
 });
 
 test('#566 human row: the run that cut the candidate was cancelled — an older green run at the same commit that cut nothing does not vouch for it', () => {
