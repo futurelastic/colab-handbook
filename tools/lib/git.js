@@ -1236,7 +1236,7 @@ function ghRunsForCommit(repo, branch, sha, limit = 10) {
   // only answers `run list`, a non-GitHub remote) falls through to the `gh run list` read below.
   const rest = ghRunsAtShaRest(repo, sha, branch);
   if (rest.rows) return rest.rows;
-  if (rest.rateLimited) return null;
+  if (rest.rateLimited || rest.unread) return null; // #771: an unread supplement is a failed read, not a gh-run-list fallback
 
   // createdAt + databaseId are additive (#155): a NON-completed pick needs both to let a caller
   // judge whether it is merely slow or structurally WEDGED (tools/lib/ci-verdict.js) — createdAt for
@@ -1323,11 +1323,56 @@ function ghRunsAtShaRest(repo, sha, branch) {
   const r = ghApiConditional(repo, `repos/{owner}/{repo}/actions/runs?${q}`);
   if (r.kind === 'rate-limited') return { rateLimited: true, detail: r.detail };
   if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) return {};
-  const rows = r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.headSha === sha);
+  let rows = r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.headSha === sha);
+  // #771: a page the sha's runs overflow (total_count > what came back) is full of whatever is
+  // NEWEST at the sha — on a quiet trunk an hourly `schedule` workflow — and the verifying run, which
+  // is the OLDEST, is on a page never read. Ask for the verifying events by name instead.
+  if (Number(r.json.total_count) > r.json.workflow_runs.length) {
+    const sup = ghRunsAtShaByEvent(repo, sha, branch);
+    if (sup.rateLimited || sup.unread) return sup;
+    rows = mergeRunRows(rows, sup.rows);
+  }
   if (rows.length) return { rows };
   const fb = ghRunsAtShaUnfiltered(repo, sha, branch);
   if (fb.rateLimited) return fb;
   return { rows: fb.rows && fb.rows.length ? fb.rows : rows };
+}
+
+/**
+ * #771: the events whose runs can verify a sha, read by name when a per-sha read is SATURATED. The
+ * verifying set the verdict counts (verify-runs.js) plus `workflow_dispatch`, which the lost-push
+ * rescue (#567) counts when a push-verifying workflow has no push run. `schedule` is never here: it
+ * is the crowd being got past. A workflow that `ship-gate-workflows` names but triggers on another
+ * event is not reached by this supplement.
+ */
+function saturationEvents() {
+  return [...require('./verify-runs').VERIFYING_EVENTS, 'workflow_dispatch'];
+}
+
+/** #771: `a` plus the rows of `b` whose run id `a` does not hold, in order. */
+function mergeRunRows(a, b) {
+  const seen = new Set(a.map((x) => x.databaseId));
+  return [...a, ...(b || []).filter((x) => !seen.has(x.databaseId))];
+}
+
+/**
+ * #771: the runs at `sha` of each verifying event, one REST read per event (`event=<e>`, 100 a page).
+ * Only called once the plain read overflowed, so an ordinary read pays nothing. Fails closed: an
+ * event whose read fails other than by rate limit yields `{ unread: true }` — the caller reads that
+ * as "the read failed", never as "no run", because a missing event is exactly what hid the verifying
+ * run in the first place. Returns `{ rows }`, `{ rateLimited: true }` or `{ unread: true }`.
+ */
+function ghRunsAtShaByEvent(repo, sha, branch) {
+  const ciWait = require('./ci-wait');
+  let rows = [];
+  for (const ev of saturationEvents()) {
+    const q = `head_sha=${encodeURIComponent(sha)}&event=${ev}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&per_page=100`;
+    const r = ghApiConditional(repo, `repos/{owner}/{repo}/actions/runs?${q}`);
+    if (r.kind === 'rate-limited') return { rateLimited: true, detail: r.detail };
+    if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) return { unread: true, detail: `event=${ev} read failed` };
+    rows = mergeRunRows(rows, r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.headSha === sha));
+  }
+  return { rows };
 }
 
 /** #651: how many pages (100 runs each, newest first) the unfiltered re-read may spend. */
@@ -1434,7 +1479,20 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
   if (!Array.isArray(runs)) return null;
-  const rows = runs.filter((x) => x && x.headSha === sha);
+  let rows = runs.filter((x) => x && x.headSha === sha);
+  // #771: a window that came back FULL may be all `schedule` rows with the verifying run past its
+  // edge. Read each verifying event by name; a failed one is an unread sha (null), never "no run".
+  if (runs.length >= limit) {
+    for (const ev of saturationEvents()) {
+      const s = gh(['run', 'list', '--commit', sha, '--event', ev, '-L', String(limit),
+        '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event'], { cwd: repo });
+      if (!s.ok) return null;
+      let more;
+      try { more = JSON.parse(s.stdout); } catch (_) { return null; }
+      if (!Array.isArray(more)) return null;
+      rows = mergeRunRows(rows, more.filter((x) => x && x.headSha === sha));
+    }
+  }
   if (rows.length) return rows;
   const full = fullSha(repo, sha);
   if (full !== sha) return rows; // an abbreviated sha would match no fallback row against `sha` anyway
