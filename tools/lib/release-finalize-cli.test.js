@@ -422,6 +422,48 @@ test('#566 human row: the run that cut the candidate was cancelled — an older 
   assert.ok(ready.body.checks.find((x) => x.condition === 'cut-run').ok);
 });
 
+test('#772 a scheduled nightly at the candidate sha does not outrank the candidate\'s own green heavy dispatch (heavy-lane, ci-green, full-suite)', () => {
+  const fx = fixture(HUMAN_YML);
+  fs.mkdirSync(path.join(fx.work, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(fx.work, '.github', 'workflows', 'ci-heavy.yml'), 'name: ci-heavy\non:\n  workflow_dispatch:\n  schedule:\n    - cron: "0 17 * * *"\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n');
+  fx.g('add', '-A');
+  fx.g('commit', '-q', '-m', 'chore: heavy lane');
+  fx.g('push', '-q', 'origin', 'main');
+  const head = fx.g('rev-parse', 'HEAD');
+  writeState(fx, (s) => { s.runsAtCommit = [{ headSha: head, status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', createdAt: new Date().toISOString(), databaseId: 1 }]; });
+  const rc = cutCandidate(fx, 1);
+  const sha = fx.g('rev-parse', `${rc}^{commit}`);
+  const cutMs = Date.parse(fx.g('tag', '-l', '--format=%(taggerdate:iso-strict)', rc));
+  const at = (min) => new Date(cutMs + min * 60000).toISOString();
+  const row = (over) => ({ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', ...over });
+  const heavy = (over) => row({ workflowName: 'ci-heavy', ...over });
+  writeState(fx, (s) => {
+    s.runsAtCommit = [
+      row({ databaseId: 1, createdAt: at(-90), updatedAt: at(-70) }),
+      heavy({ databaseId: 2, createdAt: at(10), updatedAt: at(30), event: 'workflow_dispatch' }), // the candidate's own run — green
+      heavy({ databaseId: 3, createdAt: at(21 * 60), updatedAt: at(21 * 60 + 40), event: 'schedule', conclusion: 'failure' }), // the nightly, newer and red
+    ];
+  });
+  const ready = finalize(fx, ['--dry']);
+  const check = (r, c) => r.body.checks.find((x) => x.condition === c);
+  assert.strictEqual(check(ready, 'heavy-lane').ok, true, ready.out + ready.err);
+  assert.match(check(ready, 'heavy-lane').detail, /heavy lane green/);
+  assert.strictEqual(check(ready, 'ci-green').ok, true, check(ready, 'ci-green').detail);
+  assert.strictEqual(check(ready, 'full-suite').ok, true, check(ready, 'full-suite').detail);
+
+  // Nothing vouches but the nightly: it reads none (the start command), not the nightly's verdict.
+  writeState(fx, (s) => { s.runsAtCommit = s.runsAtCommit.filter((r) => r.databaseId !== 2); });
+  const lone = finalize(fx, ['--dry']);
+  assert.strictEqual(check(lone, 'heavy-lane').ok, false);
+  assert.match(check(lone, 'heavy-lane').detail, /no heavy run at .* yet — start it: gh workflow run ci-heavy\.yml/);
+
+  // A red candidate dispatch is still red — only the nightly is set aside.
+  writeState(fx, (s) => { s.runsAtCommit.push(heavy({ databaseId: 2, createdAt: at(10), updatedAt: at(30), event: 'workflow_dispatch', conclusion: 'failure' })); });
+  const red = finalize(fx, ['--dry']);
+  assert.strictEqual(check(red, 'heavy-lane').ok, false);
+  assert.match(check(red, 'heavy-lane').detail, /heavy lane red/);
+});
+
 test('#565 a failed staging deploy: candidate-ready on the human row with the failure named; refused on the automatic row', () => {
   for (const [yml, want] of [[HUMAN_YML, 'candidate-ready'], [AUTO_YML, 'refused']]) {
     const fx = fixture(yml);

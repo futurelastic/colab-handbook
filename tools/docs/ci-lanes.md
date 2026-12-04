@@ -58,7 +58,11 @@ picks one shape. Every profile keeps the light lane on session branches; ship, r
 
 - **Absent ⇒ `release-heavy`**, #607's shape: a repo that never declares changes nothing.
 - **A final release needs the heavy lane green at its exact sha under every profile**, wherever the
-  repo has one; still running (or not yet run) keeps the candidate testing.
+  repo has one; still running (or not yet run) keeps the candidate testing. Only runs that vouch for
+  the candidate count (#772): a scheduled nightly at the same sha — it runs when trunk has not moved
+  since the cut, and it tests more than a candidate owes — is set aside, as `colab ship` sets it aside
+  for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. A candidate whose only
+  heavy run is a nightly reads "no heavy run yet" and prints the start command.
 - **`exposure: live` without `deploy: tag` may only declare `gated` or `promote`**: `qualify` and
   `release-heavy` allow a heavy-red trunk, and there the promotion deploys it. The audit fails it.
 - **`release-heavy` is the higher-risk choice**: a red found late implicates the whole range, its

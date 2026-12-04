@@ -64,6 +64,18 @@ test('heavyVerdict: unread, none, pending, green, red, and the newest dispatch s
   assert.strictEqual(ip.heavyVerdict(greenThenRed).state, 'red');
 });
 
+test('#772 withoutScheduledRows: a nightly vouches for nothing — a green dispatch beats a newer red schedule run; a lone nightly reads none', () => {
+  const dispatch = { status: 'completed', conclusion: 'success', event: 'workflow_dispatch', createdAt: '2026-10-14T01:00:00Z' };
+  const nightly = { status: 'completed', conclusion: 'failure', event: 'schedule', createdAt: '2026-10-14T22:00:00Z' };
+  assert.strictEqual(ip.heavyVerdict([dispatch, nightly]).state, 'red', 'read raw, the newer nightly decides — the bug');
+  assert.strictEqual(ip.heavyVerdict(ip.withoutScheduledRows([dispatch, nightly])).state, 'green');
+  assert.strictEqual(ip.heavyVerdict(ip.withoutScheduledRows([nightly])).state, 'none', 'no vouching run → the start-command hint, never a borrowed verdict');
+  const forgeRow = { status: 'completed', conclusion: 'success' }; // a row with no event is kept
+  assert.deepStrictEqual(ip.withoutScheduledRows([forgeRow, nightly]), [forgeRow]);
+  assert.strictEqual(ip.withoutScheduledRows(null), null, 'unread stays unread');
+  assert.strictEqual(ip.heavyVerdict(ip.withoutScheduledRows(null)).state, 'unread');
+});
+
 test('liveRestriction: only exposure live without a tag deploy is restricted', () => {
   assert.strictEqual(ip.liveRestriction({ profile: 'qualify', declared: true, exposure: 'released', deploy: 'manual' }), null);
   assert.strictEqual(ip.liveRestriction({ profile: 'qualify', declared: true, exposure: 'live', deploy: 'tag' }), null);

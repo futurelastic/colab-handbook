@@ -83,6 +83,21 @@ function heavyVerdict(rows) {
 }
 
 /**
+ * #772: the heavy rows that VOUCH for a release candidate — every row but a scheduled one. The repo's
+ * nightly runs the heavy workflow at whatever sha is the trunk tip, which is the candidate's sha when
+ * trunk has not moved since the cut; it exercises every surface while a candidate's own dispatch owes
+ * only its legs, so a nightly red must not outrank the candidate's green dispatch (and a later nightly
+ * must not undo a manual re-dispatch). Same rule `colab ship` applies to a merge verdict (verify-runs.js:
+ * `schedule` is not a verifying event). A row without an `event` stays (a forge's rows carry none), and
+ * null passes through as `unread`. A candidate whose only heavy run is a nightly then reads `none`:
+ * the start-command hint, never a borrowed verdict.
+ */
+function withoutScheduledRows(rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.filter((r) => !(r && r.event === 'schedule'));
+}
+
+/**
  * #610's one restriction: on exposure `live` the promotion deploys, so a trunk that may be heavy-red
  * (qualify, release-heavy) must not feed it — unless the deploy is a tag the release gate qualifies.
  * Only a DECLARED profile is refused: an absent key reads release-heavy for ship, but a repo that never
@@ -178,6 +193,6 @@ function releaseHeavyCondition({ present, file, verdict, at, ref, inputs }) {
 
 module.exports = {
   KEY, HEAVY_KEY, PROFILES, DEFAULT_PROFILE, DEFAULT_HEAVY_WORKFLOW,
-  parseProfile, parseHeavyWorkflow, heavyVerdict, liveRestriction, landingGate, waveVerdict, releaseHeavyCondition,
+  parseProfile, parseHeavyWorkflow, heavyVerdict, withoutScheduledRows, liveRestriction, landingGate, waveVerdict, releaseHeavyCondition,
   takesRefInput, heavyStartCommand,
 };
