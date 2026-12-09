@@ -382,6 +382,19 @@ the same rule as GitHub runs (tools/lib/git.js `summarizeRunsForCommit`):
 - A failed read is never green: no response, an HTTP error, unparseable JSON, or more statuses
   than ten pages.
 
+**A failed status a later green run supersedes (#776).** Forgejo 15.x has no API to re-run a run, and
+a `workflow_dispatch` run posts no commit status, so a flaky push run used to hold its sha red with no
+cure. When a context's newest status is a failure, colab also reads the workflow runs at that sha
+(`GET {api}/repos/{owner}/{repo}/actions/runs?head_sha=`). It finds the status's own run from the
+number in its `target_url`, takes that run's `workflow_id` (the file), and clears the red when the
+**newest run of that same workflow at the sha is `success`** and newer than the failed one. It only
+ever clears: a pending status, a green one, a status whose run cannot be found, a newer run that is
+red or still going, a green run of another workflow, and any failed or partial runs read all leave
+the status verdict as it was. The one fold sits in the status read, so `trunk-ci`, the `ship` trunk
+gate and `ci-wait` (any event may clear) and `release cut`'s rows (a verifying event only: a
+dispatch does not, matching how GitHub's verifying rule sets a dispatch aside) cannot disagree
+beyond that. A verdict that was cleared names what cleared it (`cleared`).
+
 The read is the tracker contract's `ciVerdict` method (tools/lib/tracker.js), which
 tools/lib/ci-forgejo.js implements. The contract scenarios `ci-verdict*` hold it to the same
 expectations as the GitHub adapter.

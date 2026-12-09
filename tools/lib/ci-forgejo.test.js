@@ -125,7 +125,8 @@ test('ciVerdict: reads every page, and a red context on page 2 is not missed', (
   const sts = Array.from({ length: 60 }, (_, i) => st(i + 1, `ctx-${i}`, i === 55 ? 'failure' : 'success'));
   const calls = [];
   const v = forgejo.withFetcher(pagedFetcher(sts, calls), () => forgejo.create('/r', ENG).ciVerdict(SHA));
-  assert.strictEqual(calls.length, 2);
+  // #776: a red context also reads the runs once; the status pages are the two the page cap needs
+  assert.strictEqual(calls.filter((u) => /\/status\?/.test(u)).length, 2);
   assert.match(calls[0], /^https:\/\/forge\.example\/api\/v1\/repos\/acme\/app\/commits\/e{40}\/status\?page=1&limit=50$/);
   assert.strictEqual(v.conclusion, 'failure');
   assert.strictEqual(v.runCount, 60);
@@ -377,4 +378,103 @@ test('#765 labelActors: who ADDED the label, from the timeline; removals and oth
   assert.deepStrictEqual(got, ['ada']);
   assert.match(asked, /\/repos\/acme\/app\/issues\/7\/timeline\?page=1&limit=50$/);
   assert.strictEqual(forgejo.withFetcher(() => ({ status: 502, body: '' }), () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant')), null);
+});
+
+// ---------------------------------------------------------------------------------------------------
+// #776 — a later green run of the SAME workflow at the sha clears a failed status; it never creates red.
+// ---------------------------------------------------------------------------------------------------
+const stUrl = (id, context, status, runN, t = '2026-12-08T10:00:00Z') => ({ ...st(id, context, status, t), target_url: `https://forge.example/acme/app/actions/runs/${runN}/jobs/0` });
+const wrun = (index, workflow, event, status, extra = {}) => ({ id: 9000 + index, index_in_repo: index, workflow_id: workflow, event, status, commit_sha: SHA, html_url: `https://forge.example/acme/app/actions/runs/${index}`, ...extra });
+
+/** A fetcher: statuses on /status, `runs` (a list, or a reply object) on /actions/runs; counts the runs reads. */
+function runsFetcher(statuses, runs, counter = { runs: 0 }) {
+  return (url) => {
+    if (/\/actions\/runs\?/.test(url)) {
+      counter.runs++;
+      if (runs && typeof runs === 'object' && !Array.isArray(runs) && 'status' in runs) return runs;
+      return { status: 200, body: JSON.stringify({ total_count: runs.length, workflow_runs: runs }) };
+    }
+    return pagedFetcher(statuses)(url);
+  };
+}
+const verdictAt = (sts, runs, counter) => forgejo.withFetcher(runsFetcher(sts, runs, counter), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+const FAILED = [stUrl(1, 'CI / Build (push)', 'failure', 5), stUrl(2, 'Lint / lint (push)', 'success', 6)];
+
+test('#776 a green workflow_dispatch run of the same workflow clears the failed push status', () => {
+  const v = verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(6, 'lint.yml', 'push', 'success'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]);
+  assert.deepStrictEqual([v.status, v.conclusion], ['completed', 'success']);
+  assert.strictEqual(v.notGreen, undefined);
+  assert.deepStrictEqual(v.cleared.map((c) => [c.name, c.runId, c.event, c.was]), [['CI / Build (push)', 9007, 'workflow_dispatch', 'failure']]);
+});
+
+test('#776 a green push re-run of the same workflow clears it too', () => {
+  const v = verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(8, 'ci.yml', 'push', 'success')]);
+  assert.strictEqual(v.conclusion, 'success');
+});
+
+test('#776 a green run of a DIFFERENT workflow does not clear the red', () => {
+  const v = verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(6, 'lint.yml', 'push', 'success'), wrun(7, 'other.yml', 'workflow_dispatch', 'success')]);
+  assert.notStrictEqual(v.conclusion, 'success');
+  assert.deepStrictEqual(v.notGreen.map((x) => x.name), ['CI / Build (push)']);
+  assert.strictEqual(v.cleared, undefined);
+});
+
+test('#776 a failed, an unreadable or a malformed runs read leaves the status verdict (fail closed)', () => {
+  for (const reply of [{ status: 500, body: '' }, { status: 404, body: '{}' }, { status: 0, body: '' }, { status: 200, body: 'not json' }, { status: 200, body: '{"total_count":1}' }, { status: 200, body: '[]' }]) {
+    const v = verdictAt(FAILED, reply);
+    assert.strictEqual(v.conclusion, 'failure', JSON.stringify(reply));
+    assert.deepStrictEqual(v.notGreen.map((x) => x.name), ['CI / Build (push)']);
+  }
+});
+
+test('#776 the newest run of the workflow decides: a later red or still-running run keeps it red; an older green does not clear', () => {
+  assert.strictEqual(verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success'), wrun(9, 'ci.yml', 'workflow_dispatch', 'failure')]).conclusion, 'failure');
+  assert.notStrictEqual(verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success'), wrun(9, 'ci.yml', 'workflow_dispatch', 'running')]).conclusion, 'success');
+  // the green run is OLDER than the failed one the status names: nothing supersedes it
+  assert.strictEqual(verdictAt([stUrl(1, 'CI / Build (push)', 'failure', 7)], [wrun(4, 'ci.yml', 'push', 'success'), wrun(7, 'ci.yml', 'push', 'failure')]).conclusion, 'failure');
+});
+
+test('#776 it only clears: a pending status is never cleared, a green sha stays green with no runs read, an unresolvable run stays red', () => {
+  const pend = verdictAt([stUrl(1, 'CI / Build (push)', 'pending', 5)], [wrun(5, 'ci.yml', 'push', 'running'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]);
+  assert.strictEqual(pend.status, 'in_progress');
+  const counter = { runs: 0 };
+  assert.strictEqual(verdictAt([stUrl(1, 'CI / Build (push)', 'success', 5)], [wrun(7, 'ci.yml', 'workflow_dispatch', 'failure')], counter).conclusion, 'success');
+  assert.strictEqual(counter.runs, 0, 'no failed status, no runs read');
+  // the status names run 5, the runs list has no run 5; and a status with no run url at all
+  assert.strictEqual(verdictAt(FAILED, [wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]).conclusion, 'failure');
+  assert.strictEqual(verdictAt([st(1, 'CI / Build (push)', 'failure')], [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]).conclusion, 'failure');
+});
+
+test('#776 the runs read is for this sha, paged, and a run of another commit does not count', () => {
+  const calls = [];
+  const f = (url) => { calls.push(url); return runsFetcher(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success', { commit_sha: 'f'.repeat(40) })])(url); };
+  const v = forgejo.withFetcher(f, () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.strictEqual(v.conclusion, 'failure', 'a green run of another commit never clears this one');
+  assert.ok(calls.some((u) => u.includes(`/actions/runs?head_sha=${SHA}&`)), calls.join('\n'));
+  // more runs than the page cap is an unread, never a partial list
+  const many = Array.from({ length: forgejo.PAGE_LIMIT }, (_, i) => wrun(100 + i, 'x.yml', 'push', 'success'));
+  const capped = (url) => (/\/actions\/runs\?/.test(url) ? { status: 200, body: JSON.stringify({ total_count: 99999, workflow_runs: many }) } : pagedFetcher(FAILED)(url));
+  assert.strictEqual(forgejo.withFetcher(capped, () => forgejo.create('/r', ENG).ciVerdict(SHA)).conclusion, 'failure');
+});
+
+test('#776 ciRunsAt (release cut\'s rows) clears only on a verifying event: a dispatch does not, a push re-run does', () => {
+  const rowsWith = (runs) => forgejo.withFetcher(runsFetcher(FAILED, runs), () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+  const ci = (rows) => rows.find((r) => r.workflowName === 'CI / Build (push)');
+  assert.strictEqual(ci(rowsWith([wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')])).conclusion, 'failure');
+  const cleared = ci(rowsWith([wrun(5, 'ci.yml', 'push', 'failure'), wrun(8, 'ci.yml', 'push', 'success')]));
+  assert.deepStrictEqual([cleared.conclusion, cleared.event, cleared.clearedBy.event], ['success', 'push', 'push']);
+  assert.strictEqual(forgejo.withFetcher(runsFetcher(FAILED, { status: 500, body: '' }), () => forgejo.create('/r', ENG).ciRunsAt(SHA)).length, 2);
+});
+
+test('#776 foldRunsIntoRows is pure: unchanged rows come back as the same array, and nothing it is given is mutated', () => {
+  const rows = [forgejo.statusRow(SHA, stUrl(1, 'CI / Build (push)', 'failure', 5))];
+  const frozen = JSON.stringify(rows);
+  assert.strictEqual(forgejo.foldRunsIntoRows(rows, null), rows);
+  assert.strictEqual(forgejo.foldRunsIntoRows(rows, []), rows);
+  const out = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')], { sha: SHA });
+  assert.strictEqual(out[0].conclusion, 'success');
+  assert.strictEqual(JSON.stringify(rows), frozen);
+  assert.strictEqual(forgejo.runNumberFromUrl('https://f/o/r/actions/runs/13/jobs/2'), 13);
+  assert.strictEqual(forgejo.runNumberFromUrl('https://f/o/r/actions/runs/13'), 13);
+  assert.strictEqual(forgejo.runNumberFromUrl('https://ci.example/build/42'), null);
 });
