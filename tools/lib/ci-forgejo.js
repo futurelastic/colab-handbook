@@ -43,6 +43,16 @@
  * there is no start time to read. finalize's cut-run check (#566) therefore finds no run "in
  * progress at the cut" on a forge and reports the candidate as cut by hand; that is the honest read.
  *
+ * #776: a failed status is not always the last word. Forgejo 15.x has no API route to re-run a run, and a
+ * `workflow_dispatch` run of the same workflow at the same sha posts NO commit status — so a flaky push
+ * run left the sha RED for good even after a dispatch passed. `foldRunsIntoRows` therefore reads the
+ * workflow RUNS at the sha (`GET /actions/runs?head_sha=`) and clears a failed row when the newest run of
+ * the SAME workflow is green. It may only clear red, never create it, and any unreadable step leaves the
+ * status verdict untouched (fail closed). One fold point (`rowsAt`), so `ciVerdict` (trunk-ci, the ship
+ * trunk gate, ci-wait) and `ciRunsAt` (release cut's rows) cannot disagree — except on the EVENT that may
+ * clear: the verdict accepts any, the release rows only a verifying event, so release cut's
+ * dispatch-aside rule (tools/lib/verify-runs.js) keeps the parity it has on GitHub.
+ *
  * The token: read from the environment variable the engine map names (default FORGEJO_TOKEN),
  * inside the child process that makes the request — never on an argument list, never logged. No
  * token is not an error for a read: a public repo's statuses read anonymously; a private one answers
@@ -232,6 +242,59 @@ function labelAddersFrom(entries, label) {
     .filter(Boolean);
 }
 
+/** A run's number as a status `target_url` names it: `.../actions/runs/<N>[/jobs/<M>]`, or null. Pure. */
+function runNumberFromUrl(url) {
+  const m = /\/actions\/runs\/(\d+)(?:\/|\?|#|$)/.exec(String(url || ''));
+  return m ? Number(m[1]) : null;
+}
+
+/** A run's order key: `index_in_repo` (what the URL carries), else `id`; null when neither is a number. Pure. */
+function runKey(r) {
+  if (r && Number.isFinite(Number(r.index_in_repo)) && r.index_in_repo !== null && r.index_in_repo !== '') return Number(r.index_in_repo);
+  if (r && Number.isFinite(Number(r.id)) && r.id !== null && r.id !== '') return Number(r.id);
+  return null;
+}
+
+/**
+ * #776: clear failed status rows that a later green run of the same workflow supersedes. `rows` are
+ * statusRow rows at `sha`; `runs` the Forgejo `workflow_runs` at that sha (null = the read failed).
+ *   - Only a COMPLETED, non-success row can be cleared; pending, success and unreadable rows pass through.
+ *   - A row's own run is the one its `target_url` names; its workflow is that run's `workflow_id` (the
+ *     file). A row whose run cannot be found stays as it was.
+ *   - The row clears when the NEWEST run of that workflow (among `events`, when given) at `sha` is
+ *     `success` and is newer than the row's own run. A newer run that failed, was cancelled or is still
+ *     going keeps it red — newest per workflow, as GitHub folds it.
+ * A cleared row keeps its context and event, reads `completed`/`success`, and carries `clearedBy`.
+ * Never adds a row, never turns green into red. Pure; the same `rows` array back when nothing clears.
+ */
+function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
+  if (!Array.isArray(rows) || !Array.isArray(runs)) return rows;
+  const want = sha ? String(sha).toLowerCase() : null;
+  const atSha = runs.filter((r) => r && typeof r === 'object' && (!want || !r.commit_sha || String(r.commit_sha).toLowerCase() === want));
+  let changed = false;
+  const out = rows.map((row) => {
+    if (!row || row.status !== 'completed' || row.conclusion === 'success') return row;
+    const n = runNumberFromUrl(row.url);
+    if (n === null) return row;
+    const own = atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n);
+    const wf = own && own.workflow_id ? String(own.workflow_id) : '';
+    const ownKey = own ? runKey(own) : null;
+    if (!wf || ownKey === null) return row;
+    let newest = null;
+    for (const r of atSha) {
+      if (String(r.workflow_id || '') !== wf) continue;
+      if (Array.isArray(events) && !events.includes(String(r.event || ''))) continue;
+      const k = runKey(r);
+      if (k !== null && (newest === null || k > newest.k)) newest = { k, r };
+    }
+    if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return row;
+    changed = true;
+    return { ...row, status: 'completed', conclusion: 'success',
+      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: newest.r.event || null, url: newest.r.html_url || null, was: row.conclusion || null } };
+  });
+  return changed ? out : rows;
+}
+
 /** The status rows for `sha` from a sequence of combined-status pages, or null when any page failed. Pure. */
 function rowsFromPages(sha, pages) {
   const rows = [];
@@ -281,8 +344,30 @@ function create(repoAbs, eng) {
   const base = `${eng.api}/repos/${encodeURIComponent(eng.owner)}/${encodeURIComponent(eng.repo)}`;
   const fullOf = (sha) => (/^[0-9a-f]{40}$/i.test(String(sha || '')) ? String(sha).toLowerCase() : require('./git').fullSha(repoAbs, sha));
 
-  /** The status rows at a full sha, or null when any page failed. */
-  const rowsAt = (full) => {
+  /**
+   * #776: the workflow runs at a full sha (`workflow_runs`), or null when the read failed — a bad status,
+   * not JSON, no list, or more runs than we page through: never a partial list read as complete.
+   */
+  const runsAt = (full) => {
+    const all = [];
+    for (let page = 1; page <= MAX_PAGES; page++) {
+      const r = httpGet(`${base}/actions/runs?head_sha=${full}&page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let j;
+      try { j = JSON.parse(r.body); } catch (_) { return null; }
+      if (!j || typeof j !== 'object' || !Array.isArray(j.workflow_runs)) return null;
+      all.push(...j.workflow_runs);
+      const total = Number(j.total_count);
+      if (j.workflow_runs.length < PAGE_LIMIT || (Number.isFinite(total) && all.length >= total)) return all;
+    }
+    return null;
+  };
+
+  /**
+   * The status rows at a full sha, or null when any page failed. `events` (#776) is the allow-list of run
+   * events that may clear a failed row (null = any); the runs are read only when a row failed.
+   */
+  const rowsAt = (full, { events = null } = {}) => {
     const pages = [];
     let seen = 0;
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -298,8 +383,12 @@ function create(repoAbs, eng) {
       if (n < PAGE_LIMIT || (Number.isFinite(total) && seen >= total)) break;
       if (page === MAX_PAGES) return null; // more statuses than we read: never a partial verdict
     }
-    return rowsFromPages(full, pages);
+    const rows = rowsFromPages(full, pages);
+    if (!rows || !rows.some((x) => x.status === 'completed' && x.conclusion !== 'success')) return rows;
+    return foldRunsIntoRows(rows, runsAt(full), { sha: full, events });
   };
+  // #776: release cut's rows (and the cure doors, finalize's window) clear only on a verifying-event run.
+  const VERIFY = require('./verify-runs').VERIFYING_EVENTS;
 
   return {
     kind: 'forgejo',
@@ -322,7 +411,9 @@ function create(repoAbs, eng) {
       // #688: a context the verdict set aside as skipped is not one of them.
       const aside = new Set((summary.skippedOnly || []).map((x) => x.workflowName));
       const ng = notGreen(rows).filter((x) => !aside.has(x.name));
-      return ng.length ? { ...summary, notGreen: ng } : summary;
+      const cleared = rows.filter((x) => x.clearedBy).map((x) => ({ name: x.workflowName || 'unnamed', ...x.clearedBy }));
+      const out = ng.length ? { ...summary, notGreen: ng } : summary;
+      return cleared.length ? { ...out, cleared } : out; // #776: additive — what a later green run cleared
     },
 
     /**
@@ -335,10 +426,13 @@ function create(repoAbs, eng) {
       return full ? rowsAt(full) : null;
     },
 
-    /** #681, not contract: the status rows at `sha` (statusRow's shape), or null when the read failed. */
+    /**
+     * #681, not contract: the status rows at `sha` (statusRow's shape), or null when the read failed.
+     * #776: a failed row is cleared only by a green run of a verifying event (see the header).
+     */
     ciRunsAt: (sha) => {
       const full = fullOf(sha);
-      return full ? rowsAt(full) : null;
+      return full ? rowsAt(full, { events: VERIFY }) : null;
     },
 
     /**
@@ -355,7 +449,7 @@ function create(repoAbs, eng) {
       const shas = log.stdout.split('\n').map((x) => x.trim()).filter(Boolean);
       const runs = [];
       for (const sha of shas.slice(0, limit)) {
-        const rows = rowsAt(sha.toLowerCase());
+        const rows = rowsAt(sha.toLowerCase(), { events: VERIFY });
         if (rows === null) return null;
         for (const r of rows) runs.push({ ...r, branch });
       }
@@ -500,5 +594,5 @@ function notGreen(rows) {
     .map((x) => ({ name: x.workflowName || 'unnamed', status: x.status, conclusion: x.conclusion || null }));
 }
 
-module.exports = { create, withFetcher, statusRow, rowsFromPages, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
+module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
   associationFrom, labelAddersFrom, PAGE_LIMIT };
