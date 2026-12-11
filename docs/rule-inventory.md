@@ -180,6 +180,22 @@ section it governs, and §10 had become the story's caption. `C5a.mirror.01` now
 re-keyed to the link that replaced its restatement. §9 keeps the fixtures rule verbatim and gains
 the adoption contract in nine new rows, `C9.contract.01`–`09`.
 
+Result for #778 (base `73987a17`; §2's `writes: direct` mechanics, the docs-only, tuning-only and
+human-door mechanics, the core-path fork, resume and direct-refusal mechanics, and the exposure
+mapping and channels history moved verbatim to `tools/docs/writes.md`, `autonomy.md`,
+`core-paths.md` and `axes.md`, each heading left as a stub), run as
+`node scripts/check-doc-move.mjs --base 73987a17`:
+
+```
+CONVENTIONS.md @ 73987a17: units 823 · found whole 823 · by sentence 0 · now 2862 lines
+project.schema.md @ 73987a17: units 510 · found whole 510 · by sentence 0 · now 1911 lines
+missing 0 · headings gone from their file 0 · ledger entries 0 (stale 0)
+```
+
+The 55 rows whose text moved keep their ids; only `dest` changed, to the file above. The four
+hard rules a stub still states in neutral words are new rows, `C2.direct.01`–`02`,
+`C2.autonomy.01` and `C2.core.01`.
+
 Phase 2 split rationale off rule sentences under the ruling on #539 (option A): the rule half
 keeps its meaning and modal verb, the rationale moves verbatim to `docs/adr/539-*.md`, and each
 reworded unit the check could not find by itself is listed in a `#539 ledger` block after its
@@ -376,7 +392,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2.exposure.05 | default | | `exposure` is not required by the authority flip; requiring it is a later phase. | `exposure` does **not** become required by this flip | CONVENTIONS.md | #144 |
 | C2.exposure.06 | explanation | | `prelaunch` was rejected for a relationship word; "not yet, but headed there" lives in `production:`. | `prelaunch` was rejected in favour of a relationship word | docs/adr/539-room-exposure-rationale.md | — |
 | C2.exposure.07 | default | | The old-to-new mapping is code: `tier: A` is `released`, `tier: C` is `live`, and `tier: B` maps to nothing, so no rule may conclude a `B` repo's exposure. | so no rule may ever conclude a `B` repo's exposure value | CONVENTIONS.md | #144 |
-| C2.exposure.08 | default | | When both `tier` and `exposure` are declared and disagree on gate count that is exactly one finding; a bare `B` contradicts nothing. | When BOTH keys are declared and disagree | CONVENTIONS.md | #144 |
+| C2.exposure.08 | default | | When both `tier` and `exposure` are declared and disagree on gate count that is exactly one finding; a bare `B` contradicts nothing. | When BOTH keys are declared and disagree | tools/docs/axes.md | #144 |
 | C2.exposure.09 | hard | tools/lib/adopt.js::lowering exposure from | Lowering a repo's exposure is a human act; the audit assigns no default and omission reports undeclared, never `none`. | Lowering a repo's exposure is a human act, with no field that can override it | CONVENTIONS.md | — |
 | C2.exposure.10 | default | | An agent may find and report evidence of a consumer but never write down that none exists. | it may never write down that none exists | CONVENTIONS.md | — |
 | C2.exposure.11 | default | | `exposure: none` with `production: null` gets a `warn` advisory, never `fail`; every other combination is clean. | gets an advisory, at `warn`, never `fail` | CONVENTIONS.md | #132 |
@@ -480,36 +496,36 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 
 | id | class | gate | rule | key | dest | source |
 |---|---|---|---|---|---|---|
-| C2x.direct.01 | default |  | `direct` never claims more than `free` already grants. | it never claims more than `free` already grants. | CONVENTIONS.md | #283 |
-| C2x.direct.02 | default |  | `direct` under-delivers relative to its name and never over-delivers. | **under-delivers** relative to a naive reading of its | CONVENTIONS.md | #283 |
-| C2x.direct.03 | default |  | Under `direct`, `ciRole` is alarm, always. | Under `direct`, `ciRole` is alarm, always — nothing branches under a merge event that never happens | CONVENTIONS.md | #283 |
-| C2x.direct.04 | default |  | The human merge gate and Phase A/B split under `direct` follow the #284 ruling, below. | The ruling amended it in one place — see Phase A / Phase B under `direct` immediately below | CONVENTIONS.md | #284 |
-| C2x.direct.05 | default |  | A place-claim on a `direct` repo's own trunk checkout must carry an identity (`--session`) (mixed). | a `direct` repo's own trunk checkout must carry an identity (`--session`) | CONVENTIONS.md | #285 |
-| C2x.direct.06 | default |  | Whether `direct` should admit automated trunk-direct writers is a ruling nobody has made; the matrix stays forbidden. | is a ⚖ ruling nobody has made, not an implementation detail | CONVENTIONS.md | #285 |
+| C2x.direct.01 | default |  | `direct` never claims more than `free` already grants. | it never claims more than `free` already grants. | tools/docs/writes.md | #283 |
+| C2x.direct.02 | default |  | `direct` under-delivers relative to its name and never over-delivers. | **under-delivers** relative to a naive reading of its | tools/docs/writes.md | #283 |
+| C2x.direct.03 | default |  | Under `direct`, `ciRole` is alarm, always. | Under `direct`, `ciRole` is alarm, always — nothing branches under a merge event that never happens | tools/docs/writes.md | #283 |
+| C2x.direct.04 | default |  | The human merge gate and Phase A/B split under `direct` follow the #284 ruling, below. | The ruling amended it in one place — see Phase A / Phase B under `direct` immediately below | tools/docs/writes.md | #284 |
+| C2x.direct.05 | default |  | A place-claim on a `direct` repo's own trunk checkout must carry an identity (`--session`) (mixed). | a `direct` repo's own trunk checkout must carry an identity (`--session`) | tools/docs/writes.md | #285 |
+| C2x.direct.06 | default |  | Whether `direct` should admit automated trunk-direct writers is a ruling nobody has made; the matrix stays forbidden. | is a ⚖ ruling nobody has made, not an implementation detail | tools/docs/writes.md | #285 |
 | C2x.direct.07 | explanation |  | Why the concurrency premise was wrong in both halves, measured. | There was nothing to loosen. | docs/adr/233-writes-veto-and-direct-rationale.md | #285 |
-| C2x.direct.08 | default |  | Everything else about `direct`'s runtime is still deferred. | everything else about `direct`'s runtime is still deferred. | CONVENTIONS.md | #284 |
-| C2x.direct.09 | hard | tools/lib/adopt.js::function writesGateVerdict | Declaring `writes: direct` needs the same human bar as lowering exposure: a TTY, or `COLAB_HUMAN=1` with `--answered-by`. | Declaring `writes: direct` requires the same human bar as lowering exposure | CONVENTIONS.md | #283 |
-| C2x.direct.10 | hard | tools/lib/adopt.js::function writesGateVerdict | Declaring `writes: direct` is refused when the effective exposure is `live` or `released`, in both directions. | is refused outright when the effective exposure | CONVENTIONS.md | #283 |
-| C2x.direct.11 | default |  | No `--force` or override flag lifts the `writes: direct` declaration gate. | No `--force`, no override flag, consistent with the rest of this command's asymmetry. | CONVENTIONS.md | #283 |
+| C2x.direct.08 | default |  | Everything else about `direct`'s runtime is still deferred. | everything else about `direct`'s runtime is still deferred. | tools/docs/writes.md | #284 |
+| C2x.direct.09 | hard | tools/lib/adopt.js::function writesGateVerdict | Declaring `writes: direct` needs the same human bar as lowering exposure: a TTY, or `COLAB_HUMAN=1` with `--answered-by`. | Declaring `writes: direct` requires the same human bar as lowering exposure | tools/docs/writes.md | #283 |
+| C2x.direct.10 | hard | tools/lib/adopt.js::function writesGateVerdict | Declaring `writes: direct` is refused when the effective exposure is `live` or `released`, in both directions. | is refused outright when the effective exposure | tools/docs/writes.md | #283 |
+| C2x.direct.11 | default |  | No `--force` or override flag lifts the `writes: direct` declaration gate. | No `--force`, no override flag, consistent with the rest of this command's asymmetry. | tools/docs/writes.md | #283 |
 
 ### Phase A / Phase B under direct
 
 | id | class | gate | rule | key | dest | source |
 |---|---|---|---|---|---|---|
-| C2x.phase.01 | default |  | Under `direct`, Phase A (`code-wrap`) applies in full and unchanged. | Phase A (`code-wrap`) applies in full and unchanged | CONVENTIONS.md | #284 |
-| C2x.phase.02 | default |  | Under `direct`, the merge half of Phase B never runs. | The MERGE half of Phase B never runs. | CONVENTIONS.md | #284 |
-| C2x.phase.03 | default |  | Under `direct`, `code-ship` still runs in its evidence-close mode: evidence posted, issue closed, claims released. | `code-ship` still runs, in its existing evidence-close mode. | CONVENTIONS.md | #284 |
-| C2x.phase.04 | default |  | Under `direct`, the human authorization bar moves from the merge act to the session-start instruction. | The human authorization bar moves from the merge act to the session-start | CONVENTIONS.md | #284 |
+| C2x.phase.01 | default |  | Under `direct`, Phase A (`code-wrap`) applies in full and unchanged. | Phase A (`code-wrap`) applies in full and unchanged | tools/docs/writes.md | #284 |
+| C2x.phase.02 | default |  | Under `direct`, the merge half of Phase B never runs. | The MERGE half of Phase B never runs. | tools/docs/writes.md | #284 |
+| C2x.phase.03 | default |  | Under `direct`, `code-ship` still runs in its evidence-close mode: evidence posted, issue closed, claims released. | `code-ship` still runs, in its existing evidence-close mode. | tools/docs/writes.md | #284 |
+| C2x.phase.04 | default |  | Under `direct`, the human authorization bar moves from the merge act to the session-start instruction. | The human authorization bar moves from the merge act to the session-start | tools/docs/writes.md | #284 |
 | C2x.phase.05 | explanation |  | Why option A (Phase B never runs at all) was declined. | Because Phase A does not close issues — it only distills onto them. | docs/adr/233-writes-veto-and-direct-rationale.md | #284 |
-| C2x.phase.06 | default |  | Whoever implements `direct`'s runtime verifies, rather than assumes, that a direct unit falls into evidence-close (mixed). | Whoever implements `direct`'s runtime verifies that rather than assumes it | CONVENTIONS.md | #284 |
-| C2x.phase.07 | default |  | `colab ship --direct` closes claims matched by the session's identity, never a widened filter; a blank identity is refused. | never by a widened filter, and a blank identity is refused. | CONVENTIONS.md | #302 |
-| C2x.phase.08 | default |  | `colab ship --direct` reuses the autonomy gate, trunk CI, close/refs split, evidence comment, claim release and plan journal of a branch's evidence-close. | It reuses everything else a branch's evidence-close runs | CONVENTIONS.md | #302 |
-| C2x.phase.09 | default |  | `writes: direct` is not required to use `colab ship --direct`; any repo that does not veto trunk-direct may. | `writes: direct` is not required to use it: it grants no | CONVENTIONS.md | #302 |
-| C2x.phase.10 | hard | tools/colab::carries no evidence comment | Evidence-close is gated on the issue already carrying a comment the tool did not write; an issue without one is left open. | Evidence-close is gated on the issue already carrying a comment the tool did not write | CONVENTIONS.md | #342 |
-| C2x.phase.11 | hard | tools/colab::function shipAutonomyGate | The autonomy gate still applies to `colab ship --direct`; without `auto-trunk` a human closes the unit, unless it is docs-only. | the autonomy gate still applies to `--direct` | CONVENTIONS.md | #342 |
-| C2x.phase.12 | default |  | Trunk CI still gates a `--direct` close, as it does a branch's evidence-close. | trunk CI still gates the close, as it does a branch's evidence-close | CONVENTIONS.md | #342 |
-| C2x.phase.13 | default |  | Counting trunk commits that mention `#N` as evidence was rejected; relaxing any of the three gates is a separate human change. | relaxing any of the three gates is a separate change for a human | CONVENTIONS.md | #342 |
-| C2x.phase.14 | default |  | The ruling does not authorize any session to take trunk-direct where the veto and the attendance bar do not already allow it. | it does not authorize any session to take trunk-direct anywhere | CONVENTIONS.md | #284 |
+| C2x.phase.06 | default |  | Whoever implements `direct`'s runtime verifies, rather than assumes, that a direct unit falls into evidence-close (mixed). | Whoever implements `direct`'s runtime verifies that rather than assumes it | tools/docs/writes.md | #284 |
+| C2x.phase.07 | default |  | `colab ship --direct` closes claims matched by the session's identity, never a widened filter; a blank identity is refused. | never by a widened filter, and a blank identity is refused. | tools/docs/writes.md | #302 |
+| C2x.phase.08 | default |  | `colab ship --direct` reuses the autonomy gate, trunk CI, close/refs split, evidence comment, claim release and plan journal of a branch's evidence-close. | It reuses everything else a branch's evidence-close runs | tools/docs/writes.md | #302 |
+| C2x.phase.09 | default |  | `writes: direct` is not required to use `colab ship --direct`; any repo that does not veto trunk-direct may. | `writes: direct` is not required to use it: it grants no | tools/docs/writes.md | #302 |
+| C2x.phase.10 | hard | tools/colab::carries no evidence comment | Evidence-close is gated on the issue already carrying a comment the tool did not write; an issue without one is left open. | Evidence-close is gated on the issue already carrying a comment the tool did not write | tools/docs/writes.md | #342 |
+| C2x.phase.11 | hard | tools/colab::function shipAutonomyGate | The autonomy gate still applies to `colab ship --direct`; without `auto-trunk` a human closes the unit, unless it is docs-only. | the autonomy gate still applies to `--direct` | tools/docs/writes.md | #342 |
+| C2x.phase.12 | default |  | Trunk CI still gates a `--direct` close, as it does a branch's evidence-close. | trunk CI still gates the close, as it does a branch's evidence-close | tools/docs/writes.md | #342 |
+| C2x.phase.13 | default |  | Counting trunk commits that mention `#N` as evidence was rejected; relaxing any of the three gates is a separate human change. | relaxing any of the three gates is a separate change for a human | tools/docs/writes.md | #342 |
+| C2x.phase.14 | default |  | The ruling does not authorize any session to take trunk-direct where the veto and the attendance bar do not already allow it. | it does not authorize any session to take trunk-direct anywhere | tools/docs/writes.md | #284 |
 | C2x.phase.15 | explanation |  | Why option C (defer until #285's design) was declined. | Close-accounting is independent of how concurrent writers are serialized | docs/adr/233-writes-veto-and-direct-rationale.md | #284 |
 | C2x.phase.16 | explanation |  | The retired `auto-trunk`/`serial-direct` argument. | The old three-method table spent several paragraphs establishing that | docs/adr/233-writes-veto-and-direct-rationale.md | #233 |
 
@@ -534,31 +550,31 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2x.docs.01 | hard | tools/colab::function shipAutonomyGate | On a repo without `autonomy: auto-trunk`, an agent may complete Phase B through `colab ship` for a documentation-only change. | an agent may complete Phase B through `colab ship` for a change that is documentation only, with no human trigger. | CONVENTIONS.md | #345 |
 | C2x.docs.02 | hard | tools/colab::function shipAutonomyGate ; tools/lib/docs-only.js::function classify | The documentation-only judgement is computed by `colab ship` from git, never asserted by the caller. | computed by `colab ship` from git — never asserted by the caller | CONVENTIONS.md | #345 |
 | C2x.docs.03 | explanation |  | Why a docs-only exception exists, measured. | Some branches carry nothing but text: path repoints, typo fixes, doc updates. | docs/adr/345-docs-only-autonomy-exception-rationale.md | #345 |
-| C2x.docs.04 | default |  | For a branch, ship measures `git diff <target>...<branch>`, with renames split so both names and a deletion's path are judged. | `git diff <target>...<branch>`, the same three-dot diff the squash lands | CONVENTIONS.md | #345 |
-| C2x.docs.05 | default |  | For a `--direct` unit, ship measures every trunk commit since the unit's earliest claim, by anyone. | every commit on trunk since the unit's earliest claim, by anyone. | CONVENTIONS.md | #342 |
-| C2x.docs.06 | default |  | The `--direct` change set over-includes on purpose, so it can only err toward a refusal. | so this over-includes on purpose | CONVENTIONS.md | #345 |
+| C2x.docs.04 | default |  | For a branch, ship measures `git diff <target>...<branch>`, with renames split so both names and a deletion's path are judged. | `git diff <target>...<branch>`, the same three-dot diff the squash lands | tools/docs/autonomy.md | #345 |
+| C2x.docs.05 | default |  | For a `--direct` unit, ship measures every trunk commit since the unit's earliest claim, by anyone. | every commit on trunk since the unit's earliest claim, by anyone. | tools/docs/autonomy.md | #342 |
+| C2x.docs.06 | default |  | The `--direct` change set over-includes on purpose, so it can only err toward a refusal. | so this over-includes on purpose | tools/docs/autonomy.md | #345 |
 | C2x.docs.07 | default |  | A change is docs-only when every path has extension `.md`, `.mdx` or `.txt`, or sits under a top-level `docs/`. | Docs-only when every path is either: | CONVENTIONS.md | #345 |
 | C2x.docs.08 | hard | tools/colab::function shipAutonomyGate ; tools/lib/docs-only.js::function classify | Never docs-only, even if matched above: rules and config files, `.colab/skills/**`, binaries, symlinks, an empty diff. | Never docs-only, even if matched above: | CONVENTIONS.md | #345 |
 | C2x.docs.09 | default |  | `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/**`, `.github/**` and `.githooks/**` are never docs-only. | `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/**`, `.github/**`, `.githooks/**` | CONVENTIONS.md | #345 |
 | C2x.docs.10 | default |  | `.colab/skills/**` is never docs-only: a skill's local policy changes agent behaviour like a `CLAUDE.md`. | is agent instructions that win over the skill's own text | CONVENTIONS.md | #520 |
-| C2x.docs.11 | default |  | The tool reads the exclusions at the strict end wherever the list is silent. | The tool reads the exclusions at the strict end wherever the list is silent. | CONVENTIONS.md | #345 |
-| C2x.docs.12 | default |  | The three file names, three directories and the `.colab/skills` subtree match at any depth. | match **at any depth** | CONVENTIONS.md | #345 |
-| C2x.docs.13 | default |  | Extensions compare exactly; `README.MD` is not `.md`. | Extensions compare exactly (`README.MD` is not `.md`). | CONVENTIONS.md | #345 |
-| C2x.docs.14 | default |  | A submodule pointer counts as a binary change. | A submodule pointer counts as a binary change. | CONVENTIONS.md | #345 |
-| C2x.docs.15 | default |  | A zero-commit evidence-close has an empty diff and still needs `auto-trunk` or a human. | A zero-commit evidence-close has an empty diff, so it still needs `auto-trunk` or a human. | CONVENTIONS.md | #345 |
-| C2x.docs.16 | hard | tools/colab::function shipAutonomyGate | The docs-only exception relaxes the autonomy gate and only that gate; every other precondition is unchanged. | It relaxes the autonomy gate, and only that gate. | CONVENTIONS.md | #345 |
-| C2x.docs.17 | default |  | The autonomy row reads `docs-only (N files) — autonomy exception`; `--dry --json` adds `autonomyGate: { via, docsOnly }`. | reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. | CONVENTIONS.md | #345 |
-| C2x.docs.18 | default |  | A branch is measured again after B0 sync, before the squash. | A branch is measured again after B0 sync, before the squash | CONVENTIONS.md | #345 |
-| C2x.docs.19 | hard | tools/colab::NEVER tags, NEVER promotes ; templates/pre-push-guard::COLAB_PROMOTE | The docs-only exception grants nothing past the trunk merge; promotion and deploys stay human and a tag never comes from `colab ship`. | nothing past the trunk merge — promotion and deploys stay human | CONVENTIONS.md | #345 |
-| C2x.docs.20 | default |  | Nothing widens the docs-only allowlist: no field, flag or environment variable; widening is a handbook change. | No `project.yml` field, flag or environment variable can add | CONVENTIONS.md | #345 |
+| C2x.docs.11 | default |  | The tool reads the exclusions at the strict end wherever the list is silent. | The tool reads the exclusions at the strict end wherever the list is silent. | tools/docs/autonomy.md | #345 |
+| C2x.docs.12 | default |  | The three file names, three directories and the `.colab/skills` subtree match at any depth. | match **at any depth** | tools/docs/autonomy.md | #345 |
+| C2x.docs.13 | default |  | Extensions compare exactly; `README.MD` is not `.md`. | Extensions compare exactly (`README.MD` is not `.md`). | tools/docs/autonomy.md | #345 |
+| C2x.docs.14 | default |  | A submodule pointer counts as a binary change. | A submodule pointer counts as a binary change. | tools/docs/autonomy.md | #345 |
+| C2x.docs.15 | default |  | A zero-commit evidence-close has an empty diff and still needs `auto-trunk` or a human. | A zero-commit evidence-close has an empty diff, so it still needs `auto-trunk` or a human. | tools/docs/autonomy.md | #345 |
+| C2x.docs.16 | hard | tools/colab::function shipAutonomyGate | The docs-only exception relaxes the autonomy gate and only that gate; every other precondition is unchanged. | It relaxes the autonomy gate, and only that gate. | tools/docs/autonomy.md | #345 |
+| C2x.docs.17 | default |  | The autonomy row reads `docs-only (N files) — autonomy exception`; `--dry --json` adds `autonomyGate: { via, docsOnly }`. | reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. | tools/docs/autonomy.md | #345 |
+| C2x.docs.18 | default |  | A branch is measured again after B0 sync, before the squash. | A branch is measured again after B0 sync, before the squash | tools/docs/autonomy.md | #345 |
+| C2x.docs.19 | hard | tools/colab::NEVER tags, NEVER promotes ; templates/pre-push-guard::COLAB_PROMOTE | The docs-only exception grants nothing past the trunk merge; promotion and deploys stay human and a tag never comes from `colab ship`. | nothing past the trunk merge — promotion and deploys stay human | tools/docs/autonomy.md | #345 |
+| C2x.docs.20 | default |  | Nothing widens the docs-only allowlist: no field, flag or environment variable; widening is a handbook change. | No `project.yml` field, flag or environment variable can add | tools/docs/autonomy.md | #345 |
 
 ### Autonomy — the tuning-only class (#561)
 
 | id | class | gate | rule | key | dest | source |
 |---|---|---|---|---|---|---|
 | C2x.tune.01 | hard | tools/colab::function shipAutonomyGate ; tools/lib/config-set.js::function classify | `project.yml` stays committed; a tuning change to it is what is made cheap. | What is made cheap is a tuning change | CONVENTIONS.md | #561 |
-| C2x.tune.02 | default |  | `colab config set` edits one tuning key, validated by the key's own parser, committed on a short branch without touching a checkout. | edits that one key only, validates the value with the parser every reader of the key uses | CONVENTIONS.md | #561 |
-| C2x.tune.03 | default |  | Ship computes the tuning-only class from the diff; it needs no issue and every other precondition still applies. | It needs no issue and no `Closes #N`. | CONVENTIONS.md | #561 |
+| C2x.tune.02 | default |  | `colab config set` edits one tuning key, validated by the key's own parser, committed on a short branch without touching a checkout. | edits that one key only, validates the value with the parser every reader of the key uses | tools/docs/autonomy.md | #561 |
+| C2x.tune.03 | default |  | Ship computes the tuning-only class from the diff; it needs no issue and every other precondition still applies. | It needs no issue and no `Closes #N`. | tools/docs/autonomy.md | #561 |
 | C2x.tune.04 | hard | tools/colab::function shipAutonomyGate ; tools/lib/config-set.js::const AUTHORITY_KEYS | Authority and deploy keys are never tuning; a malformed value is refused by `config set` and by the class. | Never tuning, because they grant authority or change what deploys | CONVENTIONS.md | #561 |
 
 ### Autonomy — the human door (#525)
@@ -568,7 +584,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2x.human.01 | hard | tools/colab::function shipAutonomyGate ; tools/lib/ship-human-door.js::function humanDoorVerdict | Without `auto-trunk`, a person running `colab ship` is the go; ship opens the autonomy gate for them and runs every other precondition. | a person runs `colab ship` themselves. Running the command is the go. | CONVENTIONS.md | #525 |
 | C2x.human.02 | default |  | The human bar: an interactive terminal outside an agent shell, confirmed at a `[y/N]` prompt, or `COLAB_HUMAN=1` with `--answered-by`. | The bar is the one the CLI already applies to human-only acts | CONVENTIONS.md | #525 |
 | C2x.human.03 | hard | tools/lib/ship-human-door.js::function isAgentShell | An agent never opens the human door on its own; an agent shell is not a terminal. | An agent never opens this door on its own. | CONVENTIONS.md | #525 |
-| C2x.human.04 | default |  | The human door is checked after auto-trunk and docs-only; the refusal names the commands a human runs; the 🚢 comment records the door; `--batch` still needs `auto-trunk`. | It is checked after auto-trunk and docs-only | CONVENTIONS.md | #525 |
+| C2x.human.04 | default |  | The human door is checked after auto-trunk and docs-only; the refusal names the commands a human runs; the 🚢 comment records the door; `--batch` still needs `auto-trunk`. | It is checked after auto-trunk and docs-only | tools/docs/autonomy.md | #525 |
 
 ### Core paths — a PR and a non-author approval before landing (#350)
 
@@ -581,24 +597,24 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2x.core.05 | default |  | The first of `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS` is read from the target, never from the branch. | reads the file from the target, never from the branch | CONVENTIONS.md | #350 |
 | C2x.core.06 | default |  | A branch that adds the first `CODEOWNERS` is inert for its own landing. | A branch that adds the first `CODEOWNERS` is inert for its own landing | CONVENTIONS.md | #350 |
 | C2x.core.07 | default |  | The rule is inert while one account is alone: no `CODEOWNERS`, or only the author's own logins. | Inert while one account is alone. | CONVENTIONS.md | #350 |
-| C2x.core.08 | default |  | A team or an email counts as someone else; every doubt resolves toward review. | A team (`@org/team`) or an email counts as someone else | CONVENTIONS.md | #350 |
-| C2x.core.09 | default |  | A fork's inherited `CODEOWNERS` binds nothing until the fork writes its own. | A fork's inherited `CODEOWNERS` binds nothing until the fork writes its own (#483). | CONVENTIONS.md | #483 |
-| C2x.core.10 | default |  | On a fork, ship ignores every `@org/team` owner whose org is not the fork's own, and says so in the core-path review row. | `colab ship` ignores every owner of the form `@org/team` whose org is not the fork's own | CONVENTIONS.md | #483 |
+| C2x.core.08 | default |  | A team or an email counts as someone else; every doubt resolves toward review. | A team (`@org/team`) or an email counts as someone else | tools/docs/core-paths.md | #350 |
+| C2x.core.09 | default |  | A fork's inherited `CODEOWNERS` binds nothing until the fork writes its own. | A fork's inherited `CODEOWNERS` binds nothing until the fork writes its own (#483). | tools/docs/core-paths.md | #483 |
+| C2x.core.10 | default |  | On a fork, ship ignores every `@org/team` owner whose org is not the fork's own, and says so in the core-path review row. | `colab ship` ignores every owner of the form `@org/team` whose org is not the fork's own | tools/docs/core-paths.md | #483 |
 | C2x.core.11 | explanation |  | The measured fork whose inherited owners paused two docs-only branches. | paused two docs-only branches in a row | docs/adr/483-core-path-fork-codeowners-rationale.md | #483 |
 | C2x.core.12 | hard | tools/colab::core-path review (#350) ; tools/colab::function shipCoreReview | When the rule is active and the branch touches a core path, ship pushes the branch, opens or reuses a PR, prints PR-PENDING and exits 3, merging nothing. | When the rule is active and the branch touches a core path: | CONVENTIONS.md | #350 |
 | C2x.core.13 | default |  | A paused ship adds a `core-path review` row marked `⏸` to the precondition table. | The precondition table gains a `core-path review` row, marked | CONVENTIONS.md | #350 |
 | C2x.core.14 | default |  | Once every other precondition passes, ship pushes the branch and opens or reuses the PR. | ship pushes the branch, opens a PR to the target (or | CONVENTIONS.md | #350 |
 | C2x.core.15 | default |  | The paused ship stops with exit 3, leaving claims, worktree and branch untouched. | It then stops with exit 3 and merges nothing. | CONVENTIONS.md | #350 |
-| C2x.core.16 | default |  | A paused ship is a human-gated outcome, not a failure; `--dry --json` reports `mode: "pr-pending"`. | A paused ship is not a failed one. | CONVENTIONS.md | #350 |
-| C2x.core.17 | default |  | Resuming: re-run the same `colab ship`; it lands the branch when the review is approved, on the current head, by someone other than the author. | It lands the branch when a review meets all of | CONVENTIONS.md | #350 |
-| C2x.core.18 | default |  | An approval of an older head is stale. | it was given on the branch's current head. An approval of an older head is stale; | CONVENTIONS.md | #350 |
-| C2x.core.19 | default |  | Only the latest review from each reviewer counts; any outstanding `CHANGES_REQUESTED` blocks the landing. | Only the latest review from each reviewer counts | CONVENTIONS.md | #350 |
-| C2x.core.20 | default |  | The landing is ship's squash, not the PR's merge button; after B0 the diff is measured again and an uncovered core path refuses. | The landing itself is still ship's squash, not the PR's merge button. | CONVENTIONS.md | #350 |
-| C2x.core.21 | default |  | Operators sharing one forge account cannot approve each other; a second operator needs a second account. | Operators who share one forge account cannot approve each other. | CONVENTIONS.md | #350 |
-| C2x.core.22 | hard | tools/colab::core-path review (#350/#351) ; tools/colab::function shipDirectCoreReview | A trunk-direct unit that touches a core path is refused, not paused: `colab ship --direct` closes nothing and the change is redone on a branch. | A trunk-direct unit that touches a core path is refused, not paused (#351). | CONVENTIONS.md | #351 |
-| C2x.core.23 | default |  | For `--direct`, `CODEOWNERS` is read from trunk before the unit's first commit and from trunk now; a path is core if either file covers it. | `CODEOWNERS` is read twice: from trunk as it stood before the unit's first commit | CONVENTIONS.md | #351 |
-| C2x.core.24 | default |  | `colab solo`, the door that makes the trunk-direct commit, does not check core paths. | The door that makes the trunk-direct commit in the first place | CONVENTIONS.md | #351 |
-| C2x.core.25 | default |  | Escalating to the repo owner after a set wait is not covered here. | Not covered here: escalating to the repo owner after a set wait. | CONVENTIONS.md | #350 |
+| C2x.core.16 | default |  | A paused ship is a human-gated outcome, not a failure; `--dry --json` reports `mode: "pr-pending"`. | A paused ship is not a failed one. | tools/docs/core-paths.md | #350 |
+| C2x.core.17 | default |  | Resuming: re-run the same `colab ship`; it lands the branch when the review is approved, on the current head, by someone other than the author. | It lands the branch when a review meets all of | tools/docs/core-paths.md | #350 |
+| C2x.core.18 | default |  | An approval of an older head is stale. | it was given on the branch's current head. An approval of an older head is stale; | tools/docs/core-paths.md | #350 |
+| C2x.core.19 | default |  | Only the latest review from each reviewer counts; any outstanding `CHANGES_REQUESTED` blocks the landing. | Only the latest review from each reviewer counts | tools/docs/core-paths.md | #350 |
+| C2x.core.20 | default |  | The landing is ship's squash, not the PR's merge button; after B0 the diff is measured again and an uncovered core path refuses. | The landing itself is still ship's squash, not the PR's merge button. | tools/docs/core-paths.md | #350 |
+| C2x.core.21 | default |  | Operators sharing one forge account cannot approve each other; a second operator needs a second account. | Operators who share one forge account cannot approve each other. | tools/docs/core-paths.md | #350 |
+| C2x.core.22 | hard | tools/colab::core-path review (#350/#351) ; tools/colab::function shipDirectCoreReview | A trunk-direct unit that touches a core path is refused, not paused: `colab ship --direct` closes nothing and the change is redone on a branch. | A trunk-direct unit that touches a core path is refused, not paused (#351). | tools/docs/core-paths.md | #351 |
+| C2x.core.23 | default |  | For `--direct`, `CODEOWNERS` is read from trunk before the unit's first commit and from trunk now; a path is core if either file covers it. | `CODEOWNERS` is read twice: from trunk as it stood before the unit's first commit | tools/docs/core-paths.md | #351 |
+| C2x.core.24 | default |  | `colab solo`, the door that makes the trunk-direct commit, does not check core paths. | The door that makes the trunk-direct commit in the first place | tools/docs/core-paths.md | #351 |
+| C2x.core.25 | default |  | Escalating to the repo owner after a set wait is not covered here. | Not covered here: escalating to the repo owner after a set wait. | tools/docs/core-paths.md | #350 |
 
 ### Solo flow — trunk-direct, issue-on-demand, entry-gated
 
@@ -702,6 +718,10 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2.contention.02 | default |  | File overlap alone never blocks a start; issues that only share a file start in parallel. | File overlap alone never blocks a start. | CONVENTIONS.md#contention--what-may-run-at-once-636 | #636 |
 | C2.contention.03 | default |  | The merged result is tested before it lands: the branch brought up to trunk, or a batch's one combined run, never each side alone. | The merged result is tested before it lands | CONVENTIONS.md#contention--what-may-run-at-once-636 | #636 |
 | C2.contention.04 | default |  | One checkout is written by one session at a time; a worktree is its own checkout. | One checkout is written by one session at a time | CONVENTIONS.md#contention--what-may-run-at-once-636 | #636 |
+| C2.direct.01 | hard |  | Declaring `writes: direct` needs the same human bar as lowering exposure, and is refused against a `live` or `released` repo, in both directions. | needs the same human bar as lowering exposure | CONVENTIONS.md | #778 |
+| C2.direct.02 | hard |  | A trunk-direct unit closes only on an evidence comment the tool did not write; the autonomy gate and trunk CI still apply as to a branch's evidence-close. | closes only on an evidence comment the tool did not write | CONVENTIONS.md | #778 |
+| C2.autonomy.01 | hard |  | The docs-only exception relaxes the autonomy gate and only that gate; every other precondition stays, and nothing widens the allowlist. | relaxes the autonomy gate and only that gate | CONVENTIONS.md | #778 |
+| C2.core.01 | hard |  | A trunk-direct unit that touches a core path is refused, not paused; the change is redone on a branch. | A trunk-direct unit that touches a core path is refused, not paused | CONVENTIONS.md | #778 |
 
 ### Channels — by what path does code reach the thing that runs it?
 
@@ -729,9 +749,9 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2x.chan.20 | default |  | The synced-checkout rule is distinct from the lock's own state path never being on a synced path. | this rules on whether the checkout being locked is itself trustworthy as | CONVENTIONS.md | — |
 | C2x.chan.21 | explanation |  | The retired second consequence, where the trunk merge was itself the deploy. | A rule used to sit here requiring such a repo to keep a branch | docs/adr/523-channels-axis-rationale.md | #233 |
 | C2x.chan.22 | explanation |  | What the unit that introduced `channels` did and did not do. | It ships the `channels` key, its shape/enum check, and the descriptor-internal advisory | docs/adr/523-channels-axis-rationale.md | #137 |
-| C2x.chan.23 | default |  | Only `artifact` and `workflow` are checked today; the other values are named deliberate deferrals. | only `artifact` (a tag) and `workflow` (a committed deploy path) | CONVENTIONS.md | #137 |
+| C2x.chan.23 | default |  | Only `artifact` and `workflow` are checked today; the other values are named deliberate deferrals. | only `artifact` (a tag) and `workflow` (a committed deploy path) | tools/docs/axes.md | #137 |
 | C2x.chan.24 | default |  | No mechanism flips authority from `tier`/`deploy` to `channels` or makes the key required. | No mechanism flips authority from `tier`/`deploy` to `channels`, or makes the key required | CONVENTIONS.md | #144 |
-| C2x.chan.25 | default |  | The channel question is asked by the §9 shared question set, and `colab adopt` proposes candidates, never an asserted absence. | The channel question is now asked, in words, by | CONVENTIONS.md | #199 |
+| C2x.chan.25 | default |  | The channel question is asked by the §9 shared question set, and `colab adopt` proposes candidates, never an asserted absence. | The channel question is now asked, in words, by | tools/docs/axes.md | #199 |
 | C2x.chan.26 | explanation |  | What the `channels` merge left unchanged. | breaks on this merge. | docs/adr/523-channels-axis-rationale.md | #137 |
 
 #### #539 ledger — slice A (§1, §2 Tiers…Channels, §3)

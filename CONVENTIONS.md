@@ -313,17 +313,7 @@ step (ten repos answering the question by hand).
 `exposure: self` with `production: null` reads as terminal. No new marker key encodes this;
 the two existing flat scalars, read together, already say it.
 
-**The old→new mapping is now executed by code, not merely prose** (`tools/lib/axis-authority.js`,
-consumed by both the audit and, in time, `colab`). `tier: A`'s contract — a deliberate
-release artifact gates production — is exactly `released`; `tier: C`'s contract — the
-promotion itself ships — is exactly `live`. Both directions rest on committed facts (a
-non-null `production`, a committed deploy path), so an agent may *propose* either. `tier: B`
-maps to nothing: `none`, `self`, and `released` are all found under `B` in this fleet today
-(the measured 5–5 split, and the tag-published, adopter-consumed shape this very repo is),
-so no rule may ever conclude a `B` repo's exposure value — the legacy read for `B` stays
-`null`, forever, until a human answers by hand. When BOTH keys are declared and disagree
-about gate count, that is exactly one finding naming the disagreement; `tier: B` disagrees
-with nothing, because a bare `B` never had an opinion to contradict.
+**The old→new mapping is executed by code** (`tools/lib/axis-authority.js`): `tier: A` is `released`, `tier: C` is `live`, and `tier: B` maps to nothing, so no rule may ever conclude a `B` repo's exposure value. When both keys are declared and disagree about gate count, that is exactly one finding. How the audit reads it: [`tools/docs/axes.md`](tools/docs/axes.md).
 
 **[Hard — gate: colab adopt human bar]** **Lowering a repo's exposure is a human act, with no field that can override it.** This is
 the sharper form of the asymmetry above, and it is enforced in code, not only in prose: the
@@ -348,19 +338,7 @@ declared by hand: a `tier` and an `exposure` that disagree about gate count is a
 (above). That is disagreement-detection between two written-down facts, not inference of
 one from the other, and it does not reopen this instruction.
 
-**What later units added** (what #132 and #144 shipped: [ADR 539](docs/adr/539-room-exposure-rationale.md)). **#137 shipped 2 of 5 possible
-falsifiers against a declared `exposure: none`** — a version-shaped tag exists, and a
-committed deploy path exists — each a `warn` naming the evidence, never a `fail` (a
-falsifier proves the CLASS of evidence that usually accompanies a consumer, not a consumer
-itself). `exposure: self` gets no falsifier at all. #137
-also added a **duration report** — how long `exposure: none` has held, from the
-descriptor's own git history, never a new field. The exposure
-question is now asked, in words, by [§9](#9-adopting-this)'s shared question set (question 3),
-and `colab adopt` (#199) is the tool that detects/asks/derives/writes it in one act — gated on
-a human for the `none`/`self`/lowering direction ([§9](#9-adopting-this)'s "colab adopt executes this checklist"
-paragraph). And no rule here answers the question for any specific repo other than the one
-raise recorded in this repo's own `project.yml`, which rests on a human-given answer already
-on record in the epic ruling, not on anything this unit concluded.
+Two falsifiers against a declared `exposure: none` (a version-shaped tag, a committed deploy path) are each a `warn` naming the evidence, never a `fail`; `exposure: self` gets none. The exposure question is asked in words by [§9](#9-adopting-this)'s shared question set, and the adoption command asks, derives and writes it in one act, gated on a human for the `none`/`self`/lowering direction. How each was added: [`tools/docs/axes.md`](tools/docs/axes.md).
 
 ### Ceremony — narration follows the room, recoverability follows exposure
 
@@ -473,123 +451,15 @@ Why those two rows stay unchanged, and how the matrix is tested: [ADR 233](docs/
 
 #### writes: direct — declared today, runtime deferred (#283)
 
-`direct` is a real, tested, storable value — the audit accepts it, `colab adopt`'s wizard
-offers it, `.github/project.yml` may carry it — but this repo's tooling implements exactly
-one guarantee about it today: **it never claims more than `free` already grants.**
-`trunkDirectVetoed('direct')` is `false`, unchanged from `free` — an attended human session
-may take trunk-direct under `direct` exactly as under `free`/absence, an automated session
-may not, and no other file (`colab solo`, `tools/lib/place.js`, `code-ship`/`code-wrap`) was
-touched to make this true. `direct` **under-delivers** relative to a naive reading of its
-name, never over-delivers — the fail-safe direction, and the only reason storing it before
-enforcing it is defensible.
+`direct` is a stored, reported value that changes no session's permissions: it behaves exactly as `free` at runtime and never claims more than `free` already grants. Its open questions, and what stays deferred, are in [`tools/docs/writes.md`](tools/docs/writes.md).
 
-Four open questions were named when this vocabulary shipped. Two are decided and enforced
-now; one was handed to a ⚖ ruling and has since been ruled (#284, below — recorded; its close
-path built in #302, the rest of the runtime still deferred); one remains a proposal of record:
-
-- **Concurrency on the shared checkout — DONE (#285), and it turned out not to be a
-  loosening at all.**
-    - Why the original proposal (loosen `colab solo`'s entry gate so direct writers could
-      share the trunk checkout) was wrong in both halves, with the measurements: [ADR 233](docs/adr/233-writes-veto-and-direct-rationale.md).
-  So `direct` gains no new permission here — that is deliberate, and the matrix cells above
-  are unchanged. Its one `direct`-specific consequence is a **tightening**: a place-claim on
-  a `direct` repo's own trunk checkout must carry an identity (`--session`), because a
-  blank-identity hold can never be re-acquired or released by its own owner (#242) and would
-  wedge the very checkout whose serialization the value declares. Whether `direct` should
-  additionally admit *automated* trunk-direct writers — the reading the original issue text
-  invites — is a ⚖ ruling nobody has made, not an implementation detail; the "trunk-direct,
-  automated session" row above still reads **forbidden** for every column.
-- **CI role — DECIDED AND SHIPPED, as derived report text only.** Under `direct`, `ciRole` is
-  **alarm, always** — nothing branches under a merge event that never happens, so CI can
-  never gate a merge that doesn't exist.
-- **The human merge gate and the Phase A / Phase B split — ⚖ RULED (#284); its close path
-  IMPLEMENTED (#302, `colab ship --direct`).** The proposal handed to the ruling was: under `direct` there is no merge
-  event, so Phase B does not apply at all; Phase A applies unchanged; the human
-  authorization bar moves from the merge act to the session-start instruction. **The
-  ruling amended it in one place** — see *Phase A / Phase B under `direct`* immediately
-  below, which is the statement of record. Since #302 the close-accounting half has a
-  runtime — `colab ship --direct` — and `code-ship`/`code-wrap` say how a trunk-direct unit
-  reaches it; everything else about `direct`'s runtime is still deferred.
-- **[Hard — gate: colab adopt refuses]** **Exposure restriction — DECIDED AND ENFORCED NOW.** Declaring `writes: direct` requires
-  the same human bar as lowering exposure (an interactive TTY, or `COLAB_HUMAN=1` together
-  with `--answered-by <name>` — `direct` is the only `writes` value that *expands*
-  permission, `free`/`isolated` never do), and is refused outright when the *effective*
-  exposure (this run's answer, else the descriptor's axis of record) is `live` or
-  `released` — checked both directions, so declaring `direct` against an already-live/
-  released repo and declaring `live`/`released` against an already-`direct` repo are both
-  refused by the same check. `tools/lib/adopt.js`'s `writesGateVerdict`, wired into
-  `tools/colab`'s `cmdAdopt` alongside the existing exposure gate. No `--force`, no override
-  flag, consistent with the rest of this command's asymmetry.
+**[Hard C2.direct.01 — refuse: declaring the direct writes value without a human, or against a repo whose exposure is live or released]** Declaring `direct` needs the same human bar as lowering exposure, and is refused against a `live` or `released` repo, checked in both directions.
 
 ##### Phase A / Phase B under `direct` — ⚖ ruled #284: the merge goes, the evidence stays
 
-**The ruling (option B of three, 2026-09-01).** Under `direct`:
+Under `direct`, Phase A applies in full and unchanged; the merge half of Phase B never runs, since there is no branch and nothing to merge; the closing step still runs in its evidence-close mode, so the unit leaves the same closing event as every other; and the human authorization bar moves from the merge act to the session-start instruction. How the close is measured, and the readings ruled on #342: [`tools/docs/writes.md`](tools/docs/writes.md).
 
-- **Phase A (`code-wrap`) applies in full and unchanged** — issue distillation, doc
-  updates, quality gate, evidence on the issue. Nothing about it depended on a branch.
-- **The MERGE half of Phase B never runs.** There is no branch and no squash, so there is
-  nothing to merge, nothing to `Closes #N` from, and no CI gate on a merge that does not
-  exist (which is the same fact that makes `ciRole` **alarm, always**, above).
-- **`code-ship` still runs, in its existing evidence-close mode.** A `direct` unit leaves
-  the same closing event as every other unit: evidence posted, the issue closed, claims
-  released. Uniform audit trail; no merge.
-- **The human authorization bar moves from the merge act to the session-start
-  instruction** — the human who asked for the unit is the authorization, rather than a
-  human clicking merge afterward. This is the real departure from "merge means the full
-  code-wrap", and it is named here deliberately so nobody discovers it later by assuming
-  Phase B still runs somewhere.
-
-Why option A was declined, and the failure evidence-close was built to close: [ADR 233](docs/adr/233-writes-veto-and-direct-rationale.md).
-
-**Which is also why it is cheap.** Evidence-close is not a new mode somebody has to build
-for `direct`. Its trigger is `landed ∧ zero own commits` — **both measured from git, never
-declared by the session**. A `direct` unit commits straight to trunk, so its work *is*
-trunk: it should classify as landed with zero own commits against its base and fall into
-evidence-close by the existing detection, with no new branch of logic. ⚠️ **Whoever
-implements `direct`'s runtime verifies that rather than assumes it** — the design intent
-lines up, the measurement has not been taken.
-
-**Measured (#285, #302): false, at three layers.** The two refusals named below fire first;
-and underneath them `landedState` itself answers `unknown` whenever base === branch
-(`tools/lib/landed.js`), and `unknown` is never evidence-close. So `colab ship --direct`
-(#302) does not route through that detection at all. "Nothing to merge" is structural there
-(there is no branch); what it measures instead is that the unit is **published** — trunk
-checked out, clean, and not ahead of `origin`. The claims it closes are matched by the
-session's identity (same repo, no worktree, no branch, same `--session`/`COLAB_SESSION`),
-never by a widened filter, and a blank identity is refused. It reuses everything else a
-branch's evidence-close runs — the autonomy gate, trunk CI, the close/refs split, the
-evidence comment, the claim release, the plan journal — so the audit trail stays uniform,
-which was the point of the ruling. `writes: direct` is not required to use it: it grants no
-write, only a close, so any repo whose `writes:` does not veto trunk-direct may.
-
-**Two things this ruling deliberately did NOT settle** — the first has since been ruled (#342), the
-second is still open; neither is answered by
-silence:
-
-- **[Hard — gate: close refuses without an evidence comment]** **Evidence-close is gated** on the issue *already carrying a comment the tool did not
-  write* (colab's own markers do not count, nor does a comment that is only a one-line
-  `— <name> · <machine>/<session>` signature, #535); an issue without one is reported and left
-  open. Whether that gate is right for a `direct` unit — where the human's session-start
-  instruction, not a comment, is the authorization — is a real follow-up question.
-  **⚖ Ruled 2026-09-14 ([#342](https://github.com/futurelastic/colab-handbook/issues/342),
-  option A: confirm all three readings #302 took)**: the gate is right for a
-  `direct` unit too, because the two things answer different questions. The session-start
-  instruction authorizes the *unit* to exist; the comment evidences its *delivery* — and
-  Phase A, which applies to `direct` in full, writes that comment anyway (`code-wrap` A1).
-  The same
-  ruling confirmed the two further choices #302 made: the **autonomy gate still applies** to
-  `--direct` (without `autonomy: auto-trunk` a human closes the unit — unless the unit is
-  docs-only, [the one exception](#autonomy--the-docs-only-exception-345), which applies to
-  this door exactly as to a branch), and **trunk CI still gates the close**, as it does a
-  branch's evidence-close (the unit's own commit may be what turned it red). Reading "the bar
-  moves to session-start" as lifting the autonomy gate would move merge authority to the
-  session-start instruction; relaxing any of the three gates is a separate change for a human,
-  brought with a measurement showing that gate cost something.
-- **Everything else about `direct`'s runtime stays deferred**, concurrency included. The
-  ruling settles close-accounting only; it does not authorize any session to take
-  trunk-direct anywhere the veto and the attendance bar do not already allow it.
-
-Why option C was declined, and the retired argument over `auto-trunk` and `serial-direct`: [ADR 233](docs/adr/233-writes-veto-and-direct-rationale.md).
+**[Hard C2.direct.02 — refuse: closing a trunk-direct unit whose issue carries no evidence comment]** A trunk-direct unit closes only on an evidence comment the tool did not write; the autonomy gate and trunk CI still apply to it exactly as to a branch's evidence-close.
 
 **Exactly two conditions make a branch mandatory** for an attended trunk-direct session —
 every other kind of session (a worktree one) has a branch by construction, so this now
@@ -629,16 +499,7 @@ the caller.
 
 Why, with the measurement: [ADR 345](docs/adr/345-docs-only-autonomy-exception-rationale.md).
 
-**The change set ship measures.**
-- A branch: `git diff <target>...<branch>`, the same three-dot diff the squash lands, with
-  renames split, so a rename is judged by **both** its old and its new name and a deletion by
-  the path it deletes.
-- A trunk-direct unit (`colab ship --direct`, which has no branch — ruled to carry this
-  exception by [#342](https://github.com/futurelastic/colab-handbook/issues/342)): every commit on
-  trunk since the unit's earliest claim, **by anyone**. Nothing mechanical ties a trunk commit to
-  a session, so this over-includes on purpose — another session's code commit in the window turns
-  the answer into a refusal, never the other way. The window is git's `--since`, which counts
-  whole seconds and includes the claim's own second.
+**The change set is measured from git, never asserted by the caller.** For a branch it is the diff the squash lands, a rename judged by both its names; for a trunk-direct unit it is every trunk commit since the unit's earliest claim, by anyone, which over-includes on purpose. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 **Docs-only** when *every* path is **either**:
 - an extension in `.md`, `.mdx`, `.txt`, **or**
@@ -660,32 +521,7 @@ Why, with the measurement: [ADR 345](docs/adr/345-docs-only-autonomy-exception-r
 - any symlink change;
 - an empty diff.
 
-The tool reads the exclusions at the strict end wherever the list is silent. The three file
-names, three directories and the `.colab/skills` subtree match **at any depth** (`pkg/CLAUDE.md` and `docs/.github/x.md` are
-excluded too). Extensions compare exactly (`README.MD` is not `.md`). A submodule pointer counts
-as a binary change. A zero-commit evidence-close has an empty diff, so it still needs
-`auto-trunk` or a human.
-
-**[Hard — gate: ship never tags or promotes]** **It relaxes the autonomy gate, and only that gate.** Every other precondition is unchanged:
-grade, trunk CI, migrations (still opened only by a grant of a role the repo accepts), writes,
-claims, and the `COLAB_SHIP=1` push. The autonomy row
-reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. `--dry --json` adds
-`autonomyGate: { via, docsOnly }`, with `via` one of `"auto-trunk"`, `"docs-only"`, `"tuning"`
-(the tuning-only class, below), `"human"` (the human door, below) or `null`.
-A refusal keeps the existing message and adds one line naming why the change is not docs-only.
-A branch is measured **again after B0 sync**, before the squash, so a `pre-ship` hook that
-regenerated a file cannot carry code in behind the first verdict. The pre-push guard needs no
-change: the push still carries `COLAB_SHIP=1` because ship ran its own preconditions. It grants
-nothing past the trunk merge — promotion and deploys stay human, and a tag follows
-[§6's release routes](#6-releases), never `colab ship`.
-
-**Nothing widens the allowlist.** No `project.yml` field, flag or environment variable can add
-to it: `tools/lib/docs-only.js` holds both lists as constants. Widening it is a handbook change,
-reviewed in a commit like this one. #606 was one: the design-artifact binaries above widened this
-exception **and** ship's no-CI-wait path for docs-only changes
-([§4](#docs-only--no-ci-wait-606)) at once, because both read the same module. `ci-docs-skip` only
-ever narrows the second; it never touches this exception. `docs-only-paths` (#626) only ever
-widens the second — content images an adopter declares — and never this exception either.
+**[Hard C2.autonomy.01 — refuse: using the docs-only exception to skip any precondition other than the autonomy gate]** The exception relaxes the autonomy gate and only that gate: grade, trunk CI, migrations, writes, claims and the push stay as they are, and it grants nothing past the trunk merge, so promotion, deploys and tags stay human. Nothing widens the allowlist: no field, flag or variable can add to it, and widening it is a reviewed handbook change. Where the lists are silent the exclusions read at the strict end. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 ### Autonomy — the tuning-only class (#561)
 
@@ -693,12 +529,7 @@ widens the second — content images an adopter declares — and never this exce
 `.github/project.yml` stays committed. What is made cheap is a **tuning** change: one
 repo-owned value moved on the repo's own measurements. Why: [ADR 561](docs/adr/561-tuning-only-class-rationale.md).
 
-- **`colab config set <key> <value> --evidence "<why>"`** edits that one key only, validates the
-  value with the parser every reader of the key uses, and commits `chore(project): <key> <old> → <new>`
-  on fresh trunk as `chore/tune-<key>`, touching no checkout. The evidence is the commit body.
-- **`colab ship` computes the class from the diff**, never asserted, and like docs-only it opens the
-  autonomy gate without `auto-trunk`. It needs no issue and no `Closes #N`. Every other precondition
-  still applies (trunk CI, branch CI class, conflicts), and it is re-measured after B0 sync.
+The edit is one validated key, committed on fresh trunk with its evidence as the commit body. The class is computed from the diff, never asserted; it needs no issue, and every other precondition still applies. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 **Tuning only** when exactly one file changed, `.github/project.yml`, as a regular text file;
 every changed non-blank line sits inside a tuning key's block (a top-level comment does not); every
@@ -728,18 +559,7 @@ The bar is the one the CLI already applies to human-only acts (`colab adopt --au
 shell is not a terminal, whatever its stdio is, and setting the human flag follows
 [§5's one rule for it](#the-human-flag--what-colab-human1-asserts) (#640).
 
-What the door changes, and what it does not:
-- It is checked **after** auto-trunk and docs-only, so those keep their own rows and records.
-- The autonomy row reads `human door (#525): <how>`. `--dry --json` reports
-  `autonomyGate.human: { open, how, why }` whenever the door was consulted, with `how` one of
-  `"tty"`, `"colab-human"` or `null`.
-- An unattended refusal names the exact commands a human runs, with the same selector
-  (`--worktree`, `--branch` or `--direct`).
-- The 🚢 comment (and the ✅ evidence-close comment) records that the merge went through the
-  human door, and how.
-- `colab ship --batch` is unchanged. It still needs `auto-trunk`, because a batch is one
-  unattended push.
-- It grants nothing past the trunk merge. Promotion, tags and deploys stay where §6 puts them.
+The door is checked after auto-trunk and docs-only, and the landing comment records that the merge went through it and how. Batch landing is unchanged and still needs `auto-trunk`; the door grants nothing past the trunk merge. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 ### Core paths — a PR and a non-author approval before landing (#350)
 
@@ -759,26 +579,7 @@ a line with no owner carves a path out), and reads the file **from the target, n
 branch**. A branch cannot exempt itself by editing the file. A branch that adds the first
 `CODEOWNERS` is inert for its own landing, because adding the file is what turns the rule on.
 
-**Inert while one account is alone.** With no `CODEOWNERS`, or one whose owners are all the
-author's own forge login (the login running ship, plus the `<login>/` of a
-[`branchPrefix: machine`](#4-branches-and-commits) branch), a single-operator repo lands exactly
-as before, with no extra `gh` call. The rule turns on when the file names someone else. A team
-(`@org/team`) or an email counts as someone else: a team cannot be expanded without a network
-call, and every doubt resolves toward review.
-
-**A fork's inherited `CODEOWNERS` binds nothing until the fork writes its own (#483).** A
-[fork of an upstream](#a-fork-of-an-upstream--a-repo-you-own-that-tracks-one-you-dont-449)
-carries the upstream's file unchanged, and that file names the upstream's teams. Why, with the measurement: [ADR 483](docs/adr/483-core-path-fork-codeowners-rationale.md). Also [ADR 539](docs/adr/539-autonomy-core-paths-rationale.md). So on a
-fork, `colab ship` ignores every owner of the form `@org/team` whose org is not the fork's own
-owner, before anything else is read, and says so in the `core-path review` row. A rule left with
-no owner carves its paths out, exactly like an ownerless line. Everything else is unchanged:
-logins and emails still count, a team of the fork's own org still counts, and a line the fork
-adds to the file applies as written. The fork test is the one `colab adopt` uses: a remote named `upstream`
-whose URL differs from `origin`'s — or, on a checkout without that remote, the committed record of the same
-test, `instruction-files: upstream` in `project.yml` (#602, #658). The fork's owner is read from its configured
-remote URL. When either is unknown, nothing is ignored. When the test reads "not a fork" but every owner in the
-file is a team of another org, the row and a warning say "fork not detected" and name that declaration, never changing the verdict ([#702](docs/adr/483-core-path-fork-codeowners-rationale.md#a-fork-the-clone-cannot-see-702)).
-`colab adopt` names the ignored teams at adoption time, so a fork owner who wants a review on some paths learns there that the fix is to write the fork's own owners into the file, as a fork patch.
+**Inert while one account is alone.** With no `CODEOWNERS`, or one whose owners are all the author's own login, a single-operator repo lands as before; a team or an email counts as someone else. A fork's inherited file binds nothing until the fork writes its own. Mechanics: [`tools/docs/core-paths.md`](tools/docs/core-paths.md).
 
 **[Hard — gate: colab ship core-path review]** **The pause.** When the rule is active and the branch touches a core path:
 
@@ -787,46 +588,9 @@ file is a team of another org, the row and a warning say "fork not detected" and
    reuses the open one), and prints `⏸ PR-PENDING`.
 3. It then stops with **exit 3** and merges nothing. Claims, worktree and branch are untouched.
 
-A paused ship is not a failed one. Exit 3 is this CLI's code for a human-gated outcome.
-`--dry --json` reports it ahead of time as `mode: "pr-pending"`, together with `coreReview`
-(the core paths, the PR and the approval verdict).
+A paused landing is not a failed one. It lands, on re-running, only when a review is `APPROVED` on the branch's current head, from a reviewer who is neither the PR's author nor the author's own login; only each reviewer's latest review counts, and any outstanding `CHANGES_REQUESTED` blocks it. Operators sharing one forge account cannot approve each other. Mechanics: [`tools/docs/core-paths.md`](tools/docs/core-paths.md).
 
-**Resuming.** Re-run the same `colab ship`. It lands the branch when a review meets all of
-these:
-
-- its verdict is `APPROVED`;
-- it was given on the branch's **current head**. An approval of an older head is stale;
-- the reviewer is neither the PR's author nor the author logins above.
-
-Only the latest review from each reviewer counts, and any outstanding `CHANGES_REQUESTED`
-blocks the landing.
-
-The landing itself is still ship's squash, not the PR's merge button. That keeps the composed
-message, the B1 CI re-check, the place-claim and the push guard. After B0, the diff is measured
-again, and a core path the approval did not cover refuses. Once the push lands, ship closes the
-PR with the landed sha.
-
-**Operators who share one forge account cannot approve each other.** The forge already refuses
-an author's approval of their own PR, and this rule excludes the same logins. To the forge, one
-account is one operator, however many machines or agent fleets push from it. Telling those
-machines apart is what the `Machine:` trailer and the branch prefix are for
-([§4](#4-branches-and-commits)): they support measurement, not approval. A second operator
-needs a second account.
-
-**[Hard — gate: colab ship --direct refuses]** **A trunk-direct unit that touches a core path is refused, not paused (#351).** `colab ship
---direct` closes a branchless unit whose commits are already on trunk, so there is no branch to
-open a PR from and nothing left to hold back. When the rule is active and the unit touched a core
-path, `--direct` refuses to close it. The precondition table gains a `core-path review` row,
-marked `✗` and human-gated, and nothing is closed. The remedy is to redo the change on a branch
-and ship that, so the pause above applies. The unit's change set is the one the docs-only
-exception uses: every trunk commit since its earliest claim, by anyone. That can only err toward
-refusing. When the paths belong to another unit's reviewed landing, a human closes the issue by
-hand. `CODEOWNERS` is read twice: from trunk as it stood before the unit's first commit, and from
-trunk now. A path is core if either file covers it, and the rule is inert only when both files
-are. The door that makes the trunk-direct commit
-in the first place (`colab solo`) does not check core paths.
-
-**Not covered here:** escalating to the repo owner after a set wait. That is a separate change.
+**[Hard C2.core.01 — refuse: closing a branchless unit that touched a core path]** A trunk-direct unit that touches a core path is refused, not paused: there is no branch to open a pull request from, so the change is redone on a branch and landed that way. The unit's change set is the one the docs-only exception uses, and `CODEOWNERS` is read from trunk both as it stood before the unit's first commit and as it stands now. Mechanics: [`tools/docs/core-paths.md`](tools/docs/core-paths.md).
 
 ### Contention — what may run at once (#636)
 
@@ -904,18 +668,7 @@ lock is stored, this rules on whether the checkout being locked is itself trustw
 
 The second consequence, retired by #233: [ADR 523](docs/adr/523-channels-axis-rationale.md).
 
-What the unit that introduced `channels` did, and the falsifier #137 added: [ADR 523](docs/adr/523-channels-axis-rationale.md).
-Of the seven values above, only `artifact` (a tag) and `workflow` (a committed deploy path)
-are checked today; `hook`, `procedure`, `checkout`, `data`, and sync membership are each a
-named, deliberate deferral — see `audit/README.md` for the reason each was left out and what
-would reopen it. No mechanism flips authority from
-`tier`/`deploy` to `channels`, or makes the key required — that is #144. The channel
-question is now asked, in words, by [§9](#9-adopting-this)'s shared question set (question
-5, first-time adoption or a sync against a repo predating this axis), and `colab adopt`
-(#199) detects/asks/derives/writes the set in one act — proposed candidates only (a tag, a
-committed deploy path, a hooks dir), never an asserted absence, on the same asymmetry as
-`exposure`. Why: [ADR 539](docs/adr/539-channels-marker-rationale.md).
-What the merge left unchanged: [ADR 523](docs/adr/523-channels-axis-rationale.md).
+Only `artifact` (a tag) and `workflow` (a committed deploy path) are checked today; the other values are each a named, deliberate deferral. No mechanism flips authority from `tier`/`deploy` to `channels`, or makes the key required. The channel question is asked, in words, by [§9](#9-adopting-this)'s shared question set, and the adoption command proposes candidates, never an asserted absence. History and the deferral reasons: [`tools/docs/axes.md`](tools/docs/axes.md).
 
 ---
 
