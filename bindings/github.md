@@ -195,10 +195,31 @@ Parent: #496
 
 ## depends on — prose only
 
-GitHub's native **issue dependency**: on X, "Blocked by" Y
+GitHub's native **issue dependency** — its `blocked_by` relationship, which the handbook calls *depends on*: on X, "Blocked by" Y
 (`gh api repos/OWNER/REPO/issues/<X>/dependencies/blocked_by` with Y's database id, or `colab blocked <X> --by <Y>`).
 Only for "X needs Y's output" — never for two issues that merely touch the same file, and
 never pointing at an epic. The edge stays after Y lands; readiness is computed from it.
+
+## group · tier topic
+
+**group** — issues that change the same logic share one branch
+([§5, *Grouping*](../CONVENTIONS.md#grouping--issues-that-change-the-same-logic-share-one-branch)).
+The record is one `group:<key>` label on every member (the `<key>` is the branch slug without its
+trailing issue numbers), plus a comment on each member carrying the `Group:` and `Because:` lines.
+By hand:
+
+```sh
+KEY=import-fixes    # the branch slug WITHOUT the numbers: fix/import-fixes-115-114-113
+gh label create "group:$KEY" --color 5319E7 \
+  --description "Must share one branch — these issues change the same logic"
+for N in 115 114 113; do gh issue edit "$N" --add-label "group:$KEY"; done
+gh issue list --label "group:$KEY"                 # the members, from any machine
+```
+
+**tier topic** — the tier mirrored as a repository topic
+([§2](../CONVENTIONS.md#2-tiers)): `tier-a`, `tier-b` or `tier-c`. The file
+`.github/project.yml` stays the source of truth; the topic is for discovery, so
+`gh repo list --topic tier-a` gives a fleet-wide view.
 
 ## hold · holder
 

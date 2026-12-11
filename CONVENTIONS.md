@@ -712,9 +712,9 @@ omitted, it is #607's two lanes. A repo whose green work queues behind its trunk
 CI cycle ([§4, *Batch landing*](#batch-landing--one-combined-run-then-a-fast-forward-373));
 omitted, landing stays serial exactly as before.
 
-Mirror the tier as a GitHub **topic** (`tier-a` / `tier-b` / `tier-c`) so `gh repo list
---topic tier-a` gives a fleet-wide view. The file is the source of truth; the topic is
-for discovery.
+Mirror the tier as a repository topic (`tier-a` / `tier-b` / `tier-c`) so a fleet-wide view
+is one query. The file is the source of truth; the topic is for discovery. How it is written
+on GitHub: [`bindings/github.md`](bindings/github.md#group--tier-topic).
 
 Full field reference: [`project.schema.md`](project.schema.md).
 
@@ -1066,7 +1066,7 @@ disposition marker, the decision record and the grants — is documented with th
 2. A claim is whole or it is broken. The record a person reads names both the holder and that the
    work is in progress; either half alone is neither free nor taken until its holder repairs or
    releases it. A claim is released when its unit lands, finished or not.
-3. Dependencies are recorded as structure the tracker can read — parent and child, blocked-by —
+3. Dependencies are recorded as structure the tracker can read — parent and child, *depends on* —
    never as prose. An edge means one issue needs what another produces; it never records a queue
    position or a shared file.
 4. "No blockers" and "nobody checked" are told apart. An issue is marked dependency-checked only by
@@ -1241,10 +1241,11 @@ An issue is **ready to start** only when open, unclaimed, **and nothing it depen
 still missing**. Prose dependencies ("blocked by the other one") do not block a parallel
 session and no tool can read them.
 
-**So dependencies are recorded in GitHub's own relationship model:** parent/child as
-sub-issues, a dependency as blocked-by.
+**So dependencies are recorded as structure the issue engine can read:** a parent and its
+children, and *depends on* between issues — the glossary's words. How GitHub carries them:
+[`bindings/github.md`](bindings/github.md#depends-on--prose-only).
 
-**A `blocked_by` edge records a dependency, never a queue position (#361).** A dependency
+**A *depends on* edge records a dependency, never a queue position (#361).** A dependency
 means B needs something A produces: a table, an endpoint, a ruling, a design artifact. A
 queue position means someone wants A before B, with nothing flowing between them. Only a
 dependency is an edge.
@@ -1309,7 +1310,7 @@ ready:
 | closed, or its work is already on trunk | **ready** |
 
 **The middle value is computed at read time, never recorded as a second label**, and the
-`blocked_by` edge is never deleted once the blocker's code is written. Why, with the measurement: [ADR 539](docs/adr/539-readiness-rationale.md).
+*depends on* edge is never deleted once the blocker's code is written. Why, with the measurement: [ADR 539](docs/adr/539-readiness-rationale.md).
 
 **An active session on the blocker is not evidence — a pushed branch with real commits
 is.** An unpushed branch does not count either — invisible from other machines. **The
@@ -1422,14 +1423,14 @@ designer's spec** rather than stopping to request a ruling, and records
 **The third path (#122) — only when there is no usable default and the work genuinely
 cannot finish.** A session that hits a genuine, blocking, non-design ruling mid-work — not
 a design fork with a spec to fall back on, but a question with no default answer — files
-the ruling as its **own** issue, wires a `blocked_by` edge (§*Readiness*, above) from the
+the ruling as its **own** issue, wires a *depends on* edge (§*Readiness*, above) from the
 issue it is working, and **keeps its claim**. **This is not licence to
 stop on any fork** — the default-exists case above is unchanged and still the ordinary
 rule; this path exists only for the genuinely blocking, no-default case.
 
 **An ask is readable in two shapes only — a `decision:options` block or a `Mockup:` line in the
 body ([`tools/docs/decisions.md`](tools/docs/decisions.md#design-approval-ask--the-mockup-line-379));
-a new surface with no design is a `delivery:design` issue the build issue is `blocked_by`
+a new surface with no design is a `delivery:design` issue the build issue *depends on*
 (*Design work splits by size*, below), never `needs-decision` on the build issue (#685).**
 
 A ruling clears the gate only once it is recorded where the tracker reads it — who ruled, and what
@@ -1550,13 +1551,10 @@ The release workflow template, the runner label, the promotion cell and each gat
 **Issues that change the same logic share one branch** — a *collision* as *Readiness* defines
 it (#630). A shared file alone is not one: report the overlap, start both.
 
-```sh
-KEY=import-fixes    # the branch slug WITHOUT the numbers: fix/import-fixes-115-114-113
-gh label create "group:$KEY" --color 5319E7 \
-  --description "Must share one branch — these issues change the same logic"
-for N in 115 114 113; do gh issue edit "$N" --add-label "group:$KEY"; done
-gh issue list --label "group:$KEY"                 # the members, from any machine
-```
+Record the group as one `group:<key>` label on every member, so the members are listed from any
+machine. The label's exact string and the commands that create and list it:
+[`bindings/github.md`](bindings/github.md#group--tier-topic). A key such as `import-fixes` is
+the branch slug *without* the numbers: `fix/import-fixes-115-114-113`.
 
 The key is the branch slug minus its trailing numbers (and minus any `<login>/<machine>/` prefix, §4 — the key names the work, not who holds it). Each member also gets a comment
 with machine-readable lines — re-quoted from the current tree, since refs rot:
@@ -1621,7 +1619,7 @@ merely *has* boxes.
 
 **The `epic` label marks a container for sub-issues — informative, never a start
 candidate, never claimed as a unit of work** — even when it passes readiness and
-provenance cleanly. Secondary signals (`epic(` title prefix, `subIssuesSummary.total > 0`)
+provenance cleanly. Secondary signals (`epic(` title prefix, a non-empty child list)
 corroborate but never substitute for the label. `epic` lives in the provisioned
 convention label set (unlike `tracking`) because an unattended driver's decision depends
 on it. An epic still gets closed and referenced exactly as any other issue once its
@@ -1669,7 +1667,7 @@ it is ruled otherwise, this paragraph changes, and nothing else here needs to.*
    never the half-built one.
 3. **Switch dependencies are declared and enforced, following the issue graph.** If epic
    B's feature needs epic A's, B's declaration names A (below) **and** B's
-   switch-removal child carries a native `blocked_by` edge on A's switch-removal child
+   switch-removal child carries a *depends on* edge on A's switch-removal child
    (*Readiness*, above).
 4. **Collisions are not a switch's job.** Two epics' children that change the same logic
    still share a branch through *Grouping*, above; a shared file alone starts in parallel.
@@ -1728,10 +1726,10 @@ Nor is it a home for design work.
 unit 2 of [*Design conclusions*](#design-conclusions-are-three-units-not-two), below —
 for a **new surface**, per the size rule there. A design session works it on the issue's
 own branch (`design/<slug>-<N>`), and it ships like any branch; the build issue that
-implements the surface waits on it through a `blocked_by` edge. It is never a code start
+implements the surface waits on it through a *depends on* edge. It is never a code start
 candidate, and triage reports it in a bucket of its own — apart from code, from route,
 and from not asked. Being off the code start list does not take it off the readiness
-marker. When its `blocked_by` edges are all closed, or it has none, triage stamps
+marker. When its *depends on* edges are all closed, or it has none, triage stamps
 `deps-checked` on it by the same bar as a code issue, because a design lane gates on
 that marker too (#380).
 
@@ -1883,7 +1881,7 @@ never inferred mechanically from a title, a body or a file path.
 
 - **Yes — a new surface.** File a separate `delivery:design` issue first (*Delivery type*,
   above). Its deliverable is unit 2, and the artifact lands on **that issue's own branch**,
-  worked by a design session. The build issue waits on it through a native `blocked_by`
+  worked by a design session. The build issue waits on it through a *depends on*
   edge (`colab blocked <build> --by <design>`), which *Readiness* already honours — and
   through nothing else: no label, no artifact-presence check. When the design issue ships,
   the edge clears and the build issue is an ordinary start candidate that builds to the
@@ -1913,7 +1911,7 @@ There is one size rule — the new-surface test in *Design conclusions*, above �
 exploration follows it. A small change explores on the issue that builds it. A new surface
 explores on its own `delivery:design` issue, filed before the first mockup. When the build
 spans several sessions, an `epic` parent holds the design issue and the build issues as
-children, each build child carrying its own `blocked_by` edge to the design issue. The design issue is never itself turned into the epic.
+children, each build child carrying its own *depends on* edge to the design issue. The design issue is never itself turned into the epic.
 
 `ceremony: light` repos are exempt from the file ceremony — a mockup lives as a preview
 link in conversation, and units 1 and 3 collapse into one screenshot-bearing Issue

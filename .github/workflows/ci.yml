@@ -394,13 +394,17 @@ jobs:
           node scripts/check-rule-inventory.mjs
           node scripts/check-doc-budget.mjs
       # The skills install into any coding agent (#530), so no skill body may write one engine's
-      # slash command, tool call or model name (#531). The planted file proves the gate can fail.
+      # slash command, tool call or model name (#531), and CONVENTIONS.md names no issue-engine command
+      # (#779). The planted files prove the gate can fail.
       - name: Skill bodies are engine-neutral
         run: |
           node scripts/check-engine-neutral.mjs
           echo 'run /code-wrap' > skills/code-plan/zz-planted.md
           if node scripts/check-engine-neutral.mjs 2>/dev/null; then echo "gate passed with a planted slash command"; exit 1; fi
           rm -f skills/code-plan/zz-planted.md
+          # CONVENTIONS.md names no engine command (#779): the planted copy carries one `gh` line.
+          sed 's/^Full field reference: /gh issue edit 1 --add-label x\n&/' CONVENTIONS.md > "$RUNNER_TEMP/planted-conventions.md"
+          if node scripts/check-engine-neutral.mjs --normative "$RUNNER_TEMP/planted-conventions.md" 2>/dev/null; then echo "gate passed with a planted gh command in CONVENTIONS.md"; exit 1; fi
       # The public GitHub binding (#634) may show only wire strings the codec's golden samples hold,
       # and must show every sample section. The planted copy (one separator changed) proves the gate
       # can fail; tools/lib/github-binding.test.js proves each finding class.
