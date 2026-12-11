@@ -295,6 +295,52 @@ function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
   return changed ? out : rows;
 }
 
+/**
+ * #781: what the ship trunk-CI row sets aside on a forge, mirroring what verify-runs.js does for GitHub runs.
+ * `rows` are statusRows at `sha`; `runs` the workflow runs at it (null = unread); `policy` is
+ * `verifyRuns.parsePolicy`'s `{gate, ignore}`. Two rules, in this order:
+ *   1. NAME: a row whose workflow (the context's part before ` / `, the workflow's `name:`) is in
+ *      `ship-ignore-workflows`, or outside `ship-gate-workflows` when that list is declared, is set aside.
+ *      Only the name rules — the forge verdict never filtered on event (see the header), and still does not.
+ *   2. TAG: a FAILED row whose own run is positively a tag-push run is not trunk's verdict — the tag only
+ *      points at the commit — and is set aside, unless another run of the same workflow at the sha is not
+ *      a tag run (that status may have been overwritten by the tag run: unknowable, so it stays counted).
+ *      `refKindOf(run)` answers 'tag' | 'branch' | null. A failed row whose run's ref cannot be told stays
+ *      counted (red fails closed) and rides along in `unreadRef`, so the detail can say why.
+ * Returns `{ counted, setAside, unreadRef }`; each set-aside row carries `setAsideWhy`. Pure.
+ */
+function setAsideForTrunk(rows, runs, { policy = null, sha = null, refKindOf = () => null } = {}) {
+  if (!Array.isArray(rows)) return { counted: rows, setAside: [], unreadRef: [] };
+  const verifyRuns = require('./verify-runs');
+  const want = sha ? String(sha).toLowerCase() : null;
+  const atSha = Array.isArray(runs)
+    ? runs.filter((r) => r && typeof r === 'object' && (!want || !r.commit_sha || String(r.commit_sha).toLowerCase() === want))
+    : [];
+  const counted = [];
+  const setAside = [];
+  const unreadRef = [];
+  for (const row of rows) {
+    const why = policy ? verifyRuns.setAsideReason({ workflowName: jobFromRow(row).workflowName }, { gate: policy.gate || null, ignore: policy.ignore || [] }) : null;
+    if (why) { setAside.push({ ...row, setAsideWhy: why }); continue; }
+    if (row && row.status === 'completed' && row.conclusion !== 'success' && !NEUTRAL_JOB.has(row.conclusion)) {
+      const n = runNumberFromUrl(row.url);
+      const own = n === null ? null : (atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n));
+      if (own) {
+        const kind = refKindOf(own);
+        if (kind === 'tag') {
+          const wf = String(own.workflow_id || '');
+          const others = atSha.filter((r) => r !== own && String(r.workflow_id || '') === wf && refKindOf(r) !== 'tag');
+          if (!others.length) { setAside.push({ ...row, setAsideWhy: `tag-push run${own.prettyref ? ` of ${own.prettyref}` : ''} — a tag points at this commit, it is not the branch's verdict` }); continue; }
+        } else if (kind === null) {
+          unreadRef.push(row.workflowName || 'unnamed');
+        }
+      }
+    }
+    counted.push(row);
+  }
+  return { counted, setAside, unreadRef };
+}
+
 /** The status rows for `sha` from a sequence of combined-status pages, or null when any page failed. Pure. */
 function rowsFromPages(sha, pages) {
   const rows = [];
@@ -367,7 +413,7 @@ function create(repoAbs, eng) {
    * The status rows at a full sha, or null when any page failed. `events` (#776) is the allow-list of run
    * events that may clear a failed row (null = any); the runs are read only when a row failed.
    */
-  const rowsAt = (full, { events = null } = {}) => {
+  const readAt = (full, { events = null } = {}) => {
     const pages = [];
     let seen = 0;
     for (let page = 1; page <= MAX_PAGES; page++) {
@@ -384,8 +430,45 @@ function create(repoAbs, eng) {
       if (page === MAX_PAGES) return null; // more statuses than we read: never a partial verdict
     }
     const rows = rowsFromPages(full, pages);
-    if (!rows || !rows.some((x) => x.status === 'completed' && x.conclusion !== 'success')) return rows;
-    return foldRunsIntoRows(rows, runsAt(full), { sha: full, events });
+    if (!rows) return null;
+    if (!rows.some((x) => x.status === 'completed' && x.conclusion !== 'success')) return { rows, runs: null };
+    const runs = runsAt(full);
+    return { rows: foldRunsIntoRows(rows, runs, { sha: full, events }), runs };
+  };
+  const rowsAt = (full, o) => { const r = readAt(full, o); return r ? r.rows : null; };
+
+  /** #781: 'tag' | 'branch' | null for one workflow run — from its full ref, else its short `prettyref` against the remote's refs. */
+  let _refs; // lazily: { tags:Set, heads:Set } | null
+  const remoteRefs = () => {
+    if (_refs !== undefined) return _refs;
+    _refs = null;
+    try {
+      const g = require('./git');
+      const ls = g.git(['ls-remote', '--tags', '--heads', g.remoteFor(repoAbs) || 'origin'], repoAbs);
+      if (ls.ok) {
+        const tags = new Set(); const heads = new Set();
+        for (const line of ls.stdout.split('\n')) {
+          const ref = (line.split('\t')[1] || '').trim();
+          if (ref.startsWith('refs/tags/') && !ref.endsWith('^{}')) tags.add(ref.slice(10));
+          else if (ref.startsWith('refs/heads/')) heads.add(ref.slice(11));
+        }
+        _refs = { tags, heads };
+      }
+    } catch (_) { _refs = null; }
+    return _refs;
+  };
+  const refKindOf = (run) => {
+    if (!run) return null;
+    const full = String(run.ref || run.head_ref || '');
+    if (full.startsWith('refs/tags/')) return 'tag';
+    if (full.startsWith('refs/heads/') || full.startsWith('refs/pull/')) return 'branch';
+    if (String(run.event || '') === 'pull_request') return 'branch';
+    const pr = run.prettyref ? String(run.prettyref) : '';
+    if (!pr) return null;
+    const refs = remoteRefs();
+    if (!refs) return null;
+    const t = refs.tags.has(pr); const h = refs.heads.has(pr);
+    return t && !h ? 'tag' : h && !t ? 'branch' : null;
   };
   // #776: release cut's rows (and the cure doors, finalize's window) clear only on a verifying-event run.
   const VERIFY = require('./verify-runs').VERIFYING_EVENTS;
@@ -400,19 +483,32 @@ function create(repoAbs, eng) {
      * status belongs to the commit, whatever ref carries it. `rowsFilter` (#681) narrows the rows
      * before the verdict — ci-wait inside the release workflow drops that workflow's own contexts.
      */
-    ciVerdict: (sha, { rowsFilter = null } = {}) => {
+    ciVerdict: (sha, { rowsFilter = null, policy = null } = {}) => {
       const full = fullOf(sha);
       if (!full) return null;
-      let rows = rowsAt(full);
-      if (rows === null) return null;
+      const read = readAt(full);
+      if (read === null) return null;
+      let rows = read.rows;
       if (typeof rowsFilter === 'function') rows = rowsFilter(rows);
+      // #781: with a `policy` (verify-runs.js parsePolicy — the ship trunk-CI row passes it) the rows get
+      // the GitHub rule's two set-asides before the verdict: ship-ignore/gate-workflows by workflow name,
+      // and a failed tag-push run (a tag is not the branch's verdict). Without one, nothing changes.
+      let aside = [];
+      let unreadRef = [];
+      if (policy) {
+        const split = setAsideForTrunk(rows, read.runs, { policy, sha: full, refKindOf });
+        rows = split.counted; aside = split.setAside; unreadRef = split.unreadRef;
+      }
       const summary = require('./git').summarizeRunsForCommit(rows, full);
       // #682: additive — the contexts that keep this sha from green, so a refusal can name them.
       // #688: a context the verdict set aside as skipped is not one of them.
-      const aside = new Set((summary.skippedOnly || []).map((x) => x.workflowName));
-      const ng = notGreen(rows).filter((x) => !aside.has(x.name));
+      const skipped = new Set((summary.skippedOnly || []).map((x) => x.workflowName));
+      const ng = notGreen(rows).filter((x) => !skipped.has(x.name)).map((x) => (unreadRef.includes(x.name) ? { ...x, refUnread: true } : x));
       const cleared = rows.filter((x) => x.clearedBy).map((x) => ({ name: x.workflowName || 'unnamed', ...x.clearedBy }));
-      const out = ng.length ? { ...summary, notGreen: ng } : summary;
+      let out = ng.length ? { ...summary, notGreen: ng } : summary;
+      if (aside.length) {
+        out = { ...out, setAside: aside.map((x) => ({ workflowName: x.workflowName || null, status: x.status || null, conclusion: x.conclusion || null, databaseId: null, why: x.setAsideWhy })) };
+      }
       return cleared.length ? { ...out, cleared } : out; // #776: additive — what a later green run cleared
     },
 
@@ -594,5 +690,5 @@ function notGreen(rows) {
     .map((x) => ({ name: x.workflowName || 'unnamed', status: x.status, conclusion: x.conclusion || null }));
 }
 
-module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
+module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
   associationFrom, labelAddersFrom, PAGE_LIMIT };
