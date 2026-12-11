@@ -402,9 +402,12 @@ jobs:
           echo 'run /code-wrap' > skills/code-plan/zz-planted.md
           if node scripts/check-engine-neutral.mjs 2>/dev/null; then echo "gate passed with a planted slash command"; exit 1; fi
           rm -f skills/code-plan/zz-planted.md
-          # CONVENTIONS.md names no engine command (#779): the planted copy carries one `gh` line.
+          # CONVENTIONS.md names no engine command (#779) and no carrier name (#780): the planted
+          # copies carry one `gh` line, then one `sub-issue` line, outside the Glossary.
           sed 's/^Full field reference: /gh issue edit 1 --add-label x\n&/' CONVENTIONS.md > "$RUNNER_TEMP/planted-conventions.md"
           if node scripts/check-engine-neutral.mjs --normative "$RUNNER_TEMP/planted-conventions.md" 2>/dev/null; then echo "gate passed with a planted gh command in CONVENTIONS.md"; exit 1; fi
+          sed 's/^Full field reference: /The epic label marks a container for sub-issues.\n&/' CONVENTIONS.md > "$RUNNER_TEMP/planted-conventions.md"
+          if node scripts/check-engine-neutral.mjs --normative "$RUNNER_TEMP/planted-conventions.md" 2>/dev/null; then echo "gate passed with a planted sub-issue line in CONVENTIONS.md"; exit 1; fi
       # The public GitHub binding (#634) may show only wire strings the codec's golden samples hold,
       # and must show every sample section. The planted copy (one separator changed) proves the gate
       # can fail; tools/lib/github-binding.test.js proves each finding class.

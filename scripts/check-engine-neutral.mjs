@@ -26,7 +26,8 @@
 // as an example — and the preamble's statement of why enforcement is weak names no command.
 //   engine-command  a `gh` command: the issue engine's CLI.
 //   engine-api      the issue engine's API surface: GraphQL, a sub-issue mutation, a REST path.
-//   carrier-name    `blocked_by`, GitHub's name for what the glossary calls *depends on*.
+//   carrier-name    `blocked_by`, GitHub's name for what the glossary calls *depends on*; and
+//                   `sub-issue` / `native parent`, its names for the glossary's *parent / child*.
 //
 // Exit 0 clean · 1 findings · 2 nothing to scan.
 import fs from "node:fs";
@@ -49,7 +50,7 @@ export function rules(skillNames) {
 export const NORMATIVE_RULES = [
   { id: "engine-command", re: /\bgh\b/ },
   { id: "engine-api", re: /\bgraphql\b|\baddSubIssue\b|\bsubIssuesSummary\b|\bsub_issues\b|\/dependencies\/|\bissues\/<[^>]*>\// },
-  { id: "carrier-name", re: /\bblocked_by\b/ },
+  { id: "carrier-name", re: /\bblocked_by\b|\bsub-issues?\b|\bnative parent\b/ },
 ];
 
 /** Scan one normative file, skipping the `## Glossary` section; returns `[{file, line, rule, text}]`. */

@@ -32,6 +32,12 @@ test('the API surface and the carrier name each fail', async () => {
   assert.deepStrictEqual(found.map((f) => f.rule).sort(), ['carrier-name', 'carrier-name', 'engine-api', 'engine-api']);
 });
 
+test('the parent/child carrier words fail with carrier-name, singular and plural', async () => {
+  const { scanNormative } = await load();
+  const found = scanNormative(fixture("## 5.\na decision issue, attached as a sub-issue\nan epic is a container for sub-issues\nit reads the issue's native parent\n"));
+  assert.deepStrictEqual(found.map((f) => [f.line, f.rule]), [[2, 'carrier-name'], [3, 'carrier-name'], [4, 'carrier-name']]);
+});
+
 test('the Glossary section is exempt, and the exemption ends at the next section', async () => {
   const { scanNormative } = await load();
   const found = scanNormative(fixture('## Glossary\n| depends on | x | a `blocked_by` relationship |\n\n## 2. Tiers\n\nblocked_by again\n'));

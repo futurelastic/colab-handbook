@@ -1617,7 +1617,7 @@ is an epic** — an issue whose boxes are steps of one session's own work (write
 test it, document it) is a normal issue with a to-do list. The test is whether the work **outlives a session**, never whether it
 merely *has* boxes.
 
-**The `epic` label marks a container for sub-issues — informative, never a start
+**The `epic` label marks a parent — a container for its children — informative, never a start
 candidate, never claimed as a unit of work** — even when it passes readiness and
 provenance cleanly. Secondary signals (`epic(` title prefix, a non-empty child list)
 corroborate but never substitute for the label. `epic` lives in the provisioned
@@ -1626,7 +1626,7 @@ on it. An epic still gets closed and referenced exactly as any other issue once 
 children finish.
 
 **A container closes with its last child (#371).** Landing a child closes it, and the container above
-it closes in the same step when it is an `epic`, every native sub-issue is closed, its body lists no
+it closes in the same step when it is an `epic`, every child is closed, its body lists no
 unticked item and states no `Done when`, and it is not a release tracking record; any other shape is
 left open and reported. The conditions, the step that runs them and the sweep that catches the rest:
 [`tools/docs/epics.md`](tools/docs/epics.md#epics--a-container-is-not-a-start-candidate).
@@ -1634,7 +1634,7 @@ left open and reported. The conditions, the step that runs them and the sweep th
 **A container never carries a `delivery:*` label (#371).** `code-triage` reports one as a finding in its epic bucket.
 
 **[Hard — gate: colab decision refuses on an epic]** **An epic never carries `needs-decision`, and never a
-`decision:options` block.** A question about an epic goes on its own decision issue, attached as a sub-issue (*Decision
+`decision:options` block.** A question about an epic goes on its own decision issue, attached as a child (*Decision
 gate*, above, #361).
 
 Why, with the measurements: [ADR 127](docs/adr/127-epics-switched-epics-and-scope-rationale.md).

@@ -178,6 +178,9 @@ ci-run: 18290000042
 label the parent `epic` — a container, never a start candidate. No string to parse, so
 **prose only** on GitHub.
 
+Container-close reads a parent's **native sub-issues** and closes it when every one is closed;
+a decision issue about a parent is attached to it as a **native sub-issue** too.
+
 Where native sub-issues are unavailable (an older server, a cross-repo child), the child's
 body carries its parent as a marker or a visible line:
 
