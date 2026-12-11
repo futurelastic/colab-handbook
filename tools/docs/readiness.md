@@ -310,3 +310,104 @@ they are what keeps the token set closed and the comparison by equality.
 
 **This section defines vocabulary only**, exactly as the park above does. Nothing in this
 repo's own tooling writes `colab:disposition` today, and no skill here reads it. What lives here is the table both sides agree on.
+
+## Disposition — a park must name its wake condition (#279)
+
+The rule: [CONVENTIONS.md, *Disposition — a park must name its wake condition (#279)*](../../CONVENTIONS.md#disposition--a-park-must-name-its-wake-condition-279).
+
+The four situations, and where each fact lives:
+
+| Situation | Signal |
+|---|---|
+| Needs a human answer | `needs-decision` (unchanged, see *Decision gate* below) |
+| Blocked by another issue | `blockedBy` edge (*Readiness*, above) — do **not** also clear `deps-checked` |
+| Waiting on a date / measurement / external party | `deferred:<kind>` + `review-by:<date>` |
+| Not code delivery | a non-code `delivery:*` value — `content`/`ops`/`elsewhere`/`design` (*Delivery type*, below) |
+
+Three fixed `deferred:*` kinds, each naming what the park is waiting on:
+
+- **`deferred:date`** — parked until a specific date. Pair with `review-by:<date>`.
+- **`deferred:measurement`** — parked until a metric crosses a threshold. Name the metric
+  and the threshold on the issue. A machine must be able to take the measurement. A check
+  only a person can run goes on the `Human verify:` issue instead (*Human verify*, above).
+- **`deferred:external-party`** — parked until someone outside this repo acts. Name who.
+  When that act is tracked somewhere, point the wake at it (`issueClosed:<owner>/<repo>#<n>`,
+  *Holds* below). When it is not, pair the park with `review-by:<date>`.
+
+**A defer must name its wake condition.** A `deferred:*` label with no `review-by:<date>`,
+no `blockedBy` edge, and no checkable `wake:` (*Holds*, below) is not a defer at all — it
+is a deprioritisation or a `wontfix`, and should be said plainly instead.
+
+`review-by:<date>` is created **on demand**, the same way `group:<key>` is.
+
+**This section defines vocabulary only.** Landing it changes nothing `code-triage`
+writes today: no tracker write in this repo's own tooling emits `deferred:*` or
+`review-by:<date>` yet. Consumer-side rendering of a disposition, and surfacing of an
+expired park, are meant to land before that write does. Why, with the measurement: [ADR 539](../../docs/adr/539-holds-rationale.md). Re-triaging existing silent parks once
+the vocabulary exists is a follow-up, not part of landing the vocabulary.
+
+## Holds — every label that stops a start names its owner and its wake (#360)
+
+The rule: [CONVENTIONS.md, *Holds — every label that stops a start names its owner and its wake (#360)*](../../CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
+
+**The three stay consumer-local. They are not adopted into the convention label set
+([§9](../../CONVENTIONS.md#9-adopting-this)).**
+
+| Consumer hold | What it actually is | The handbook's carrier |
+|---|---|---|
+| "not yet" | a park | `deferred:date` + `review-by:<date>`, or `low-priority` (*Priority*, below) when it only means "later" |
+| "needs rescope" | the issue no longer says what done looks like | fails *Actionable* in `code-triage`'s readiness gate; rewriting the issue is the wake |
+| "waiting on the operator" | a human must act | `needs-decision` for a question (*Decision gate*, below); a hold for an act, such as a credential, a grant or a purchase |
+
+A repo that already uses its own names keeps them.
+What this subsection adds is the rule every hold follows, whatever it is called.
+
+**Declare them in `.github/project.yml`, so no reader has to guess:**
+
+```yaml
+holds: [hold:manual, needs-rescope]     # labels this repo's scheduler treats as start holds
+```
+
+- **Every label listed under `holds:` blocks a start.** `code-triage` reports an issue
+  carrying one as blocked, never as ready.
+- **The list lives in the descriptor.** The descriptor is already the one
+  machine-readable answer to "what is this repo". It is copy-and-own. Changing it is a
+  trunk commit, which moves `code-triage`'s first fingerprint input, so the next ping sees
+  a newly declared hold. The audit checks the list's shape
+  ([project.schema.md, `holds`](../../project.schema.md#holds--optional)).
+- **Absent means none declared.** A label missing from the list is not a hold as far as
+  triage is concerned, whatever its name suggests. Nothing infers a hold from a name.
+
+**Every hold names an owner and a wake condition when it is applied.** This covers the
+declared ones and `deferred:*` alike. Write one comment with two lines, the same shape
+the `Group:`/`Because:` record uses (*Grouping*, below):
+
+```
+Hold: needs-rescope — owner: @maintainer — wake: review-by:2026-10-01
+Because: the import model changed in #88; the parser steps must be rewritten against it.
+```
+
+- **`owner:`** names who clears the hold: a login, or a role the repo's own docs define.
+  It is never blank. An owner is not an assignee: an assignee without `in-progress` is a
+  half-claim ([§5](../../CONVENTIONS.md#5-claiming-work--how-to-say-im-on-this)), so the owner lives on this
+  line.
+- **`wake:`** is drawn from a small **closed** vocabulary (below). Nothing outside it
+  is ever evaluated, and free text is never a wake.
+- **`shape:`** says what the owner is asked for: `ask`, `task` or `wait` (below, #569).
+- **The newest `Hold:` line for a label is the live one.** A new hold posts a new line.
+  Clearing a hold is the owner removing the label once the wake fires. The comment stays
+  as history.
+- **A hold that names no owner, or no wake, is a finding and never ready.** A `wake:`
+  outside the vocabulary names no wake. `code-triage`
+  prints it as a `STALL`, first among its blocked lines. This is the same rule that makes
+  any blocker with no named clearer a stall, and for the same reason: an unbounded park
+  is a silent `wontfix`. A `deferred:*` label that carries its wake but has no `Hold:`
+  line has no named owner, so it is a stall too.
+- **A legacy hold already on record is transcribed, not stalled (#386).** Some holds
+  predate the `Hold:` line: the label, a `review-by:<date>` label, and a reason naming who
+  clears it are all on the issue, just not on one line. Writing that line decides
+  nothing, so `code-triage` writes it: owner from the reason, `wake: review-by:<date>`,
+  and `Because:` summarising the reason with a link to it. It reports the hold as fixed,
+  not as a stall. The `wake:` holds only the date. Conditions on one line are ANDed, so an
+  "or" in the reason belongs in `Because:`. If the date, the reason or the owner is
+  missing, the hold stays a stall for a human.
