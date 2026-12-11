@@ -13165,11 +13165,13 @@ function readForgeCiVerdict(repoAbs, fc, target, trunk) {
   const unread = (detail) => ({ run: null, final: true, verdict: { ok: false, class: SELF_CLEARING, detail } });
   let sha = headOf(target);
   if (!sha) return unread(`${target} not readable on the remote — cannot confirm CI (${engine})`);
-  let run = fc.ciVerdict(sha, { branch: target });
+  // #781: the ship trunk-CI row gives ship-ignore-workflows / ship-gate-workflows and tag-push runs the meaning they have on GitHub.
+  const policy = () => verifyRuns.parsePolicy(projectDoc(repoAbs));
+  let run = fc.ciVerdict(sha, { branch: target, policy: policy() });
   let via = target;
   if (run && run.status === 'none' && target !== trunk) {
     const tSha = headOf(trunk);
-    const tRun = tSha ? fc.ciVerdict(tSha, { branch: trunk }) : null;
+    const tRun = tSha ? fc.ciVerdict(tSha, { branch: trunk, policy: policy() }) : null;
     if (tRun) { run = tRun; sha = tSha; via = `${trunk} (line "${target}" has no runs — ungated, advisory)`; }
   }
   if (!run) return unread(`${engine} commit-status read failed for ${target}@${shortSha(sha)} — cannot confirm CI`);
@@ -13254,7 +13256,7 @@ function classifyCiRun(repoAbs, run, at) {
 /** #682: a forge verdict's not-green contexts, named — '' on GitHub, or when every context is green. */
 function notGreenNote(run) {
   const ng = run && Array.isArray(run.notGreen) ? run.notGreen : [];
-  return ng.length ? ` — not green: ${ng.map((x) => `${x.name} (${x.status === 'completed' ? (x.conclusion || 'none') : x.status})`).join(', ')}` : '';
+  return ng.length ? ` — not green: ${ng.map((x) => `${x.name} (${x.status === 'completed' ? (x.conclusion || 'none') : x.status})${x.refUnread ? ' [its run\'s ref could not be read, so a tag run cannot be told from a branch run — #781]' : ''}`).join(', ')}` : '';
 }
 
 /**

@@ -478,3 +478,67 @@ test('#776 foldRunsIntoRows is pure: unchanged rows come back as the same array,
   assert.strictEqual(forgejo.runNumberFromUrl('https://f/o/r/actions/runs/13'), 13);
   assert.strictEqual(forgejo.runNumberFromUrl('https://ci.example/build/42'), null);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// #781 — the ship trunk-CI row on a forge: ship-ignore-workflows / ship-gate-workflows by workflow name,
+// and a failed tag-push run is not the branch's verdict.
+// ---------------------------------------------------------------------------------------------------
+const verifyRunsLib = require('./verify-runs');
+const POLICY_IGNORE = verifyRunsLib.parsePolicy({ 'ship-ignore-workflows': ['Release (Forgejo)'] });
+const MIXED = [
+  stUrl(1, 'CI / Build (push)', 'success', 5),
+  stUrl(2, 'Release (Forgejo) / Build and attach the installable bundles (push)', 'failure', 7),
+];
+const verdictWith = (sts, runs, policy) => forgejo.withFetcher(runsFetcher(sts, runs), () => forgejo.create('/r', ENG).ciVerdict(SHA, { policy }));
+
+test('#781 a failing context of an ignored workflow is set aside by name and the sha reads green', () => {
+  const runs = [wrun(5, 'ci.yml', 'push', 'success', { prettyref: 'main' }), wrun(7, 'release.yml', 'push', 'failure', { prettyref: 'v1.2.3' })];
+  const v = verdictWith(MIXED, runs, POLICY_IGNORE);
+  assert.strictEqual(v.status, 'completed');
+  assert.strictEqual(v.conclusion, 'success');
+  assert.strictEqual(v.notGreen, undefined);
+  assert.strictEqual(v.setAside.length, 1);
+  assert.match(v.setAside[0].workflowName, /^Release \(Forgejo\) \//);
+  assert.strictEqual(v.setAside[0].why, 'ship-ignore-workflows');
+  // without a policy (every other caller) nothing changes: the same sha is red
+  assert.strictEqual(verdictWith(MIXED, runs, null).conclusion, 'failure');
+});
+
+test('#781 ship-gate-workflows, when declared, sets aside every workflow outside it', () => {
+  const gate = verifyRunsLib.parsePolicy({ 'ship-gate-workflows': ['CI'] });
+  const v = verdictWith(MIXED, [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'release.yml', 'push', 'failure')], gate);
+  assert.strictEqual(v.conclusion, 'success');
+  assert.strictEqual(v.setAside[0].why, 'not in ship-gate-workflows');
+  // a failure INSIDE the gate list still reads red
+  const red = verdictWith([stUrl(1, 'CI / Build (push)', 'failure', 5)], [wrun(5, 'ci.yml', 'push', 'failure')], gate);
+  assert.strictEqual(red.conclusion, 'failure');
+});
+
+test('#781 a failed tag-push run of a non-ignored workflow is set aside as not-trunk, and named', () => {
+  const none = verifyRunsLib.parsePolicy({});
+  const runs = [wrun(5, 'ci.yml', 'push', 'success', { prettyref: 'main' }), wrun(7, 'release.yml', 'push', 'failure', { ref: 'refs/tags/v1.2.3', prettyref: 'v1.2.3' })];
+  const v = verdictWith(MIXED, runs, none);
+  assert.strictEqual(v.conclusion, 'success');
+  assert.match(v.setAside[0].why, /^tag-push run of v1\.2\.3/);
+});
+
+test('#781 a branch-push failure stays red; an unreadable ref stays red and is flagged; a tag run beside a branch run of the same workflow stays counted', () => {
+  const none = verifyRunsLib.parsePolicy({});
+  const branchRed = verdictWith(MIXED, [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'release.yml', 'push', 'failure', { ref: 'refs/heads/main' })], none);
+  assert.strictEqual(branchRed.conclusion, 'failure');
+  assert.strictEqual(branchRed.setAside, undefined);
+  const unknown = verdictWith(MIXED, [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'release.yml', 'push', 'failure')], none);
+  assert.strictEqual(unknown.conclusion, 'failure');
+  assert.strictEqual(unknown.notGreen[0].refUnread, true);
+  const both = verdictWith(MIXED, [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'release.yml', 'push', 'failure', { ref: 'refs/tags/v1' }), wrun(6, 'release.yml', 'push', 'success', { ref: 'refs/heads/main' })], none);
+  assert.strictEqual(both.conclusion, 'failure'); // the status may be the tag run's overwrite of a branch run: unknowable, so red
+});
+
+test('#781 setAsideForTrunk is pure and reads the workflow name off the context (a job name holding a slash does not matter)', () => {
+  const rows = [forgejo.statusRow(SHA, { context: 'Deploy / a / b (push)', status: 'failure' }), forgejo.statusRow(SHA, { context: 'CI / t (push)', status: 'success' })];
+  const copy = JSON.stringify(rows);
+  const r = forgejo.setAsideForTrunk(rows, null, { policy: { gate: null, ignore: ['Deploy'] }, sha: SHA });
+  assert.deepStrictEqual(r.counted.map((x) => x.workflowName), ['CI / t (push)']);
+  assert.strictEqual(r.setAside.length, 1);
+  assert.strictEqual(JSON.stringify(rows), copy);
+});
