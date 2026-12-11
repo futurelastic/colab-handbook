@@ -1579,36 +1579,12 @@ contract](#5-claiming-work--how-to-say-im-on-this), item 4. Its label, receipt a
 
 Why a park needed its own carrier: [ADR 279](docs/adr/279-disposition-park-rationale.md).
 
-The four situations, and where each fact lives:
-
-| Situation | Signal |
-|---|---|
-| Needs a human answer | `needs-decision` (unchanged, see *Decision gate* below) |
-| Blocked by another issue | `blockedBy` edge (*Readiness*, above) — do **not** also clear `deps-checked` |
-| Waiting on a date / measurement / external party | `deferred:<kind>` + `review-by:<date>` |
-| Not code delivery | a non-code `delivery:*` value — `content`/`ops`/`elsewhere`/`design` (*Delivery type*, below) |
-
-Three fixed `deferred:*` kinds, each naming what the park is waiting on:
-
-- **`deferred:date`** — parked until a specific date. Pair with `review-by:<date>`.
-- **`deferred:measurement`** — parked until a metric crosses a threshold. Name the metric
-  and the threshold on the issue. A machine must be able to take the measurement. A check
-  only a person can run goes on the `Human verify:` issue instead (*Human verify*, above).
-- **`deferred:external-party`** — parked until someone outside this repo acts. Name who.
-  When that act is tracked somewhere, point the wake at it (`issueClosed:<owner>/<repo>#<n>`,
-  *Holds* below). When it is not, pair the park with `review-by:<date>`.
-
-**A defer must name its wake condition.** A `deferred:*` label with no `review-by:<date>`,
-no `blockedBy` edge, and no checkable `wake:` (*Holds*, below) is not a defer at all — it
-is a deprioritisation or a `wontfix`, and should be said plainly instead.
-
-`review-by:<date>` is created **on demand**, the same way `group:<key>` is.
-
-**This section defines vocabulary only.** Landing it changes nothing `code-triage`
-writes today: no tracker write in this repo's own tooling emits `deferred:*` or
-`review-by:<date>` yet. Consumer-side rendering of a disposition, and surfacing of an
-expired park, are meant to land before that write does. Why, with the measurement: [ADR 539](docs/adr/539-holds-rationale.md). Re-triaging existing silent parks once
-the vocabulary exists is a follow-up, not part of landing the vocabulary.
+A park is recorded where the tracker reads it, as one of a few fixed kinds — a date, a measurement a
+machine can take, or an outside party — and every park names the condition that wakes it. A park with
+no checkable wake is a deprioritisation or a won't-fix, and is said plainly instead — the [claims and
+decisions contract](#5-claiming-work--how-to-say-im-on-this), item 5. The four situations and where
+each fact lives, the three `deferred:*` kinds and `review-by`:
+[`tools/docs/readiness.md`](tools/docs/readiness.md#disposition--a-park-must-name-its-wake-condition-279).
 
 How this generalises the `Ask:` line: [ADR 279](docs/adr/279-disposition-park-rationale.md).
 
@@ -1616,67 +1592,13 @@ How this generalises the `Ask:` line: [ADR 279](docs/adr/279-disposition-park-ra
 
 The three hold kinds that recur in adopting repos, and the measurements behind this subsection: [ADR 360](docs/adr/360-holds-rationale.md).
 
-**The three stay consumer-local. They are not adopted into the convention label set
-([§9](#9-adopting-this)).**
-
-| Consumer hold | What it actually is | The handbook's carrier |
-|---|---|---|
-| "not yet" | a park | `deferred:date` + `review-by:<date>`, or `low-priority` (*Priority*, below) when it only means "later" |
-| "needs rescope" | the issue no longer says what done looks like | fails *Actionable* in `code-triage`'s readiness gate; rewriting the issue is the wake |
-| "waiting on the operator" | a human must act | `needs-decision` for a question (*Decision gate*, below); a hold for an act, such as a credential, a grant or a purchase |
-
-A repo that already uses its own names keeps them.
-What this subsection adds is the rule every hold follows, whatever it is called.
-
-**Declare them in `.github/project.yml`, so no reader has to guess:**
-
-```yaml
-holds: [hold:manual, needs-rescope]     # labels this repo's scheduler treats as start holds
-```
-
-- **Every label listed under `holds:` blocks a start.** `code-triage` reports an issue
-  carrying one as blocked, never as ready.
-- **The list lives in the descriptor.** The descriptor is already the one
-  machine-readable answer to "what is this repo". It is copy-and-own. Changing it is a
-  trunk commit, which moves `code-triage`'s first fingerprint input, so the next ping sees
-  a newly declared hold. The audit checks the list's shape
-  ([project.schema.md, `holds`](project.schema.md#holds--optional)).
-- **Absent means none declared.** A label missing from the list is not a hold as far as
-  triage is concerned, whatever its name suggests. Nothing infers a hold from a name.
-
-**Every hold names an owner and a wake condition when it is applied.** This covers the
-declared ones and `deferred:*` alike. Write one comment with two lines, the same shape
-the `Group:`/`Because:` record uses (*Grouping*, below):
-
-```
-Hold: needs-rescope — owner: @maintainer — wake: review-by:2026-10-01
-Because: the import model changed in #88; the parser steps must be rewritten against it.
-```
-
-- **`owner:`** names who clears the hold: a login, or a role the repo's own docs define.
-  It is never blank. An owner is not an assignee: an assignee without `in-progress` is a
-  half-claim ([§5](#5-claiming-work--how-to-say-im-on-this)), so the owner lives on this
-  line.
-- **`wake:`** is drawn from a small **closed** vocabulary (below). Nothing outside it
-  is ever evaluated, and free text is never a wake.
-- **`shape:`** says what the owner is asked for: `ask`, `task` or `wait` (below, #569).
-- **The newest `Hold:` line for a label is the live one.** A new hold posts a new line.
-  Clearing a hold is the owner removing the label once the wake fires. The comment stays
-  as history.
-- **A hold that names no owner, or no wake, is a finding and never ready.** A `wake:`
-  outside the vocabulary names no wake. `code-triage`
-  prints it as a `STALL`, first among its blocked lines. This is the same rule that makes
-  any blocker with no named clearer a stall, and for the same reason: an unbounded park
-  is a silent `wontfix`. A `deferred:*` label that carries its wake but has no `Hold:`
-  line has no named owner, so it is a stall too.
-- **A legacy hold already on record is transcribed, not stalled (#386).** Some holds
-  predate the `Hold:` line: the label, a `review-by:<date>` label, and a reason naming who
-  clears it are all on the issue, just not on one line. Writing that line decides
-  nothing, so `code-triage` writes it: owner from the reason, `wake: review-by:<date>`,
-  and `Because:` summarising the reason with a link to it. It reports the hold as fixed,
-  not as a stall. The `wake:` holds only the date. Conditions on one line are ANDed, so an
-  "or" in the reason belongs in `Because:`. If the date, the reason or the owner is
-  missing, the hold stays a stall for a human.
+Every hold that stops a start names its owner and a checkable wake when it is applied, and the
+newest record for a label is the live one; a hold with no owner or no wake is a stall and never
+ready — the [claims and decisions contract](#5-claiming-work--how-to-say-im-on-this), item 5. A repo
+declares which labels are start holds in its descriptor ([`holds`](project.schema.md#holds--optional));
+absent means none declared, and nothing infers a hold from a name. The consumer-hold map, the
+`Hold:` record, the descriptor line and how a legacy hold is transcribed:
+[`tools/docs/readiness.md`](tools/docs/readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
 
 ###### The `wake:` vocabulary — a wake a scheduler can check (#382)
 
@@ -1839,110 +1761,36 @@ paths; it stays red everywhere else. How ship reads it:
 
 #### Scheduled drivers — provenance and autonomy meet a caller that is not a person
 
-A **scheduled driver** — a per-repo autopilot waking on a cadence, shipping finished
-branches, triaging the backlog, starting sessions for ready groups — breaks the
-assumption that the caller is a person or an agent a person is watching. Nothing above
-stops applying; this is what a scheduler must additionally honour.
+A **scheduled driver** — a per-repo autopilot waking on a cadence — breaks the assumption that the
+caller is a person or an agent a person is watching. Nothing above stops applying; a driver also keeps
+these rules, whatever tool runs it:
 
-**It inherits the provenance gate, re-applied on every tick, not filtered once:**
+- It re-applies the provenance gate on every tick, never once: it starts nothing an agent filed on its
+  own initiative, nothing that is an epic, and nothing waiting on a person's decision. Only a person
+  recording the decision admits an issue past that; the driver never infers an answer from content,
+  age or a repeated proposal, and the absence of the waiting mark is never an answer.
+- It starts work only by opening ordinary sessions, which claim, label, comment and land through the
+  usual route; the driver does none of those acts itself.
+- **[Hard C5c.drivers.35 — refuse: a driver landing on trunk outside the granted route]** It lands on
+  trunk only where the repo granted it that autonomy, or where the landing route itself measures the
+  change as documentation only, and under the same gates as any other caller. A red trunk with no
+  proven cure and no valid grant is human-gated, not self-clearing: the driver parks, says so once and
+  stops, and never mints a grant.
+- **[Hard C5c.drivers.36 — refuse: a driver promoting or tagging outside the release routes]** It
+  never promotes and never tags, except the release workflow's two route commands, each of which
+  refuses on any failed condition; a refusal is the run's whole output, never a reason to retry around
+  it. A final that deploys production stays the human step unless the operator granted that repo an
+  automatic final, and a candidate a person put on hold is held for the workflow too.
+- **[Hard C5c.drivers.37 — refuse: a driver moving a branch of a repository its owner holds]** On a
+  repo declaring an owner outside the fleet it reports state and does nothing more; an open delivery
+  request reads as waiting on the owner, stated once, never re-announced.
+- It tells a self-clearing blocker (a temporarily red CI, an outage, a regenerable conflict) from a
+  human-gated one (no granted autonomy, an unresolved new migration, an agent-filed issue, a claim held
+  by someone else); a human-gated one is stated once and parked, never re-announced each cycle. A
+  migration grant is the one human-gated blocker it may watch clear, and only a person mints it.
 
-- `agent-filed` issues are excluded from what a scheduler starts, every run.
-- `epic`-labelled issues are excluded.
-- `needs-decision` issues are excluded — no human has answered the blocking question — even
-  if the work item itself is human-filed,
-  unblocked, and a genuine leaf task.
-- **The only admission is a human act recording the decision** (`colab decision --record`,
-  above) — a scheduler may never infer an answer from content, age, or repeat proposal,
-  and never treats the label's mere absence as an answer: it checks for
-  `decision-recorded` or the live comment marker. The converse
-  holds too: `needs-decision` *beside* `decision-recorded` is not an admission. It is
-  resolved by the pair rule in *Decision gate* (above), and anything but a proven
-  interrupted write stays excluded.
-- An `agent-filed` issue whose `Ask:` reads `ruling` or `permission` is excluded, for the
-  same reason `needs-decision` is.
-
-**A scheduler starts work only by spawning ordinary sessions** (`code-triage` →
-`code-start` → work → `code-wrap` → where granted, `code-ship`) — it may not claim,
-label, comment, or merge directly.
-
-**[Hard — gate: colab ship refuses]** **It may complete a trunk merge only where the repo has granted `autonomy: auto-trunk`
-— or where `colab ship` itself measures the change as
-[docs-only](#autonomy--the-docs-only-exception-345) — and only through `colab ship`**, subject to the identical gates as any other caller (CI
-green, a proven cure, or a valid CI grant, no new migrations or a valid migration grant
-of a role the repo accepts ([*Migration exemption*](#migration-exemption--a-narrow-door-through-no-new-migrations-opened-by-a-role-98-402)),
-no hand-merge conflict, no `--force`). Without a proven cure or the grant, `ship`
-refuses and a human runs Phase B.
-
-**[Hard — gate: colab ci-grant refuses]** **A genuinely red trunk with no proven cure and no valid CI grant is human-gated, not
-self-clearing** — a scheduler must not queue and wait on it; it parks, states it once,
-and stops. A scheduler never mints a ci-grant itself either way — only the cure rule's
-mechanical door is available to it unattended, exactly as it is to any other caller. On a
-repo declaring `ci-grant: reviewer`, a coordinator session that has reviewed the cure may
-mint a `ci-reviewer` grant ([*Red-trunk exemption*](#red-trunk-exemption--the-one-shot-door-through-trunk-ci-green-105),
-#504); the scheduler only reads it, through `colab ship`, like any other grant.
-
-**[Hard — gate: colab refuses any tag or promotion outside the release routes]** **Never promotes, on any repo, on any tier — except the release workflow, through `colab
-promote --auto`, on a repo declaring `deploy: tag` and `promotion: main-loop` (#440)** — **and
-never tags by any path but the release workflow's two commands.** A **release workflow**
-(#420) is the one scheduled caller that may tag: it may run `colab release cut --auto` and
-`colab release finalize --auto`, unattended, because both **refuse on any failed
-condition** — the route ([§6, *Release routes*](#6-releases)) is the permission, each
-command measures it on the exact commit, and a refusal is the run's whole output, never a
-reason to retry around it. Nothing else a scheduler runs tags: not the driver directly,
-not `colab ship`, not a hand-typed `git tag`. **It may never finalize a tag on a
-`deploy-tag` route** — where the tag deploys production, the final is the one human click
-the routes keep, and `finalize --auto` stops at *candidate ready* there by construction —
-**unless the operator granted that repo an automatic final** ([§6, *An operator-granted
-automatic final*](#6-releases), #441): a recorded human ruling, re-read on every run, which
-adds conditions (no ungranted migration) and is revoked the moment it is reopened. On a repo
-the operator moved to route `deploy-tag-fast` under the same kind of grant (#446),
-`cut --auto` itself tags the final on a green head and the same run deploys it ([§6, *A final
-on every green head*](#6-releases)).
-A candidate a human has put `release-hold` on is held for the workflow exactly as it is for
-a person.
-The handbook ships one to copy, [`templates/release-auto.yml`](templates/release-auto.yml)
-(#425): cut on a green CI run on `main`, finalize daily, and **publish in the same run**; an hourly
-run re-tries only a refused cut, once the fetched colab CLI has moved (#547). It reads and creates
-tags and writes no commit. The same file fits `trunk: main` and `trunk: dev` + `deploy: tag` (#429):
-on the latter `main` moves only when trunk is promoted, so the promotion's green CI run is the
-trigger, and the CLI cuts only when `main`'s head is a promotion of trunk.
-
-**On a private repo the release workflow runs on the repo's own runners (#453).** Its
-jobs run on the self-hosted label the repo's CI already uses; `ubuntu-latest` is right
-only on a public repo. The npm publish job is the one exception, hosted
-everywhere because npm trusted publishing requires it, and it only ever runs on a public
-repo (below). The label is a literal edit point in the template, not an expression keyed
-on visibility. The audit flags a private repo whose release
-workflow still runs a hosted job and names the label its other workflows use (advisory;
-unreadable visibility reports nothing).
-
-**Who promotes is `promotion:`, and the release workflow honours it (#440).** Where a
-`deploy: tag` repo declares `promotion: main-loop`, the workflow's daily run first runs
-`colab promote --auto`: when trunk's head CI is green and trunk is ahead of `main`, it
-merges trunk into `main` (`--no-ff`) and pushes, then dispatches CI on `main`, and that run's green completion cuts the candidate as it would for a human
-promotion. So a candidate needs no human; the final tag, which deploys, still does.
-Everywhere else `--auto` is a recorded no-op — `promotion: human` or absent, `deploy:
-push-main` (the promotion *is* the deploy), `manual` (it signals a human deploy),
-`none`, and `trunk: main` (nothing to promote). `COLAB_HUMAN` changes nothing in either
-direction.
-
-Why, with the measurements: [ADR 440](docs/adr/440-scheduled-drivers-rationale.md).
-
-**[Hard — gate: colab refuses to move an owner's branch]** **Never acts on an owner's branch.** On a repo declaring `owner:` (a repo the fleet does
-not own, #394), a scheduler may run `colab deliver --dry` and report its state, and nothing
-more: opening or editing the delivery PR needs a human, and no colab command moves the
-owner's branch at all ([§9, *Working in a repo you don't own*](#working-in-a-repo-you-dont-own)).
-An open delivery PR reads as **waiting on the owner** — human-gated, stated once, never
-re-announced — not as work waiting to ship.
-
-A scheduler must tell a **self-clearing** blocker (temporarily red CI, a billing outage,
-a regenerable merge conflict) apart from a **human-gated** one (no `auto-trunk` grant, an
-unresolved new migration, an `agent-filed` label still on, a claim held by someone else).
-For a human-gated blocker it states it once and parks — never re-announcing the same
-unmet gate every cycle. A migration grant is the one human-gated blocker a driver may
-watch for clearing without a person acting again mid-cycle — whichever role it carries,
-the grant itself is still only ever minted by a human (`COLAB_HUMAN=1`), and a reviewer
-grant clears the gate only where the repo's policy accepts that role.
+The release workflow template, the runner label, the promotion cell and each gate's mechanics:
+[`tools/docs/scheduled-drivers.md`](tools/docs/scheduled-drivers.md#scheduled-drivers--provenance-and-autonomy-meet-a-caller-that-is-not-a-person). Why: [ADR 440](docs/adr/440-scheduled-drivers-rationale.md).
 
 #### Grouping — issues that change the same logic share one branch
 
@@ -1970,32 +1818,13 @@ all); on exactly one open issue = **spent** (remove it); absent = **ungrouped or
 triaged** — never evidence the ground is clear. Whoever breaks a group removes the label
 from the members it no longer covers.
 
-`code-triage` writes the label; `code-start` reads it before branching. **`colab ship`'s
-B4 tears down the label OBJECT (not just an issue's use of it) once every member is
-closed** (#82). Deletion removes it from future queries only — never touches closed issues'
-own timelines or the durable `Because:` comment. Only `group:*` labels are ever in scope
-— never the operational set (`in-progress`, `deps-checked`, `agent-filed`, `epic`).
-
-**The label is a serialisation contract, so the group is ONE unit of work.** It is
-realized as one branch — always, on
-[`writes: isolated`](#writes--the-trunk-direct-veto-and-the-two-things-that-make-a-branch-mandatory);
-on a repo permitting trunk-direct, either one branch or one attended trunk-direct
-place-claim. **A second live branch across a group's members is a finding, never a
-spawn.** Two enforcement points, and neither may be mistaken for the other:
-
-- **triage prevents and names** — a triage pass never offers a `start:` line that would
-  mint a second branch in a group, and it names every second live branch it can see at
-  pass time as a finding, with the **carrier** branch and the **rebase order** so the
-  members can be landed one at a time.
-- **ship orders** — a ship lands one member branch at a time against a re-fetched base,
-  and **never merges a sibling member's branch to borrow its unmerged fix**: sequence
-  behind it or group onto it.
-
-`code-start` is not a third enforcement point — it is the reader that honours the offer.
-
-**Triage sees pass time only.** A second branch created after a pass ends is invisible to
-that pass and is caught on the **next**: a newly-pushed sibling ref moves `code-triage`
-§0's branch digest, so the next ping cannot short-circuit and takes a full pass.
+The label is a serialisation contract, so the group is one unit of work, realised as one branch —
+always where the repo isolates writes, and on a repo permitting trunk-direct either one branch or
+one attended trunk-direct place-claim. A second live branch across a group's members is a finding,
+never a spawn: triage prevents and names it, and ship lands one member at a time against a
+re-fetched base and never merges a sibling's branch to borrow its unmerged fix. How the label is
+read, torn down and enforced:
+[`tools/docs/epics.md`](tools/docs/epics.md#grouping--issues-that-change-the-same-logic-share-one-branch).
 
 Why, the alternatives rejected, and why a shared file alone no longer groups: ADR
 [316](docs/adr/316-grouping-measured-incident-rationale.md), [316 (enforcement)](docs/adr/316-group-serialisation-enforced-at-triage-and-ship.md), [630](docs/adr/630-shared-files-start-in-parallel.md).
@@ -2045,21 +1874,11 @@ convention label set (unlike `tracking`) because an unattended driver's decision
 on it. An epic still gets closed and referenced exactly as any other issue once its
 children finish.
 
-**A container closes with its last child (#371).** A child's merge closes the child. So
-`colab ship`, after it closes an issue, reads the issue's native parent and closes it in
-the same step, with an evidence comment, when all of these hold:
-
-- it carries the `epic` label;
-- it has native sub-issues, and every one of them is closed;
-- its body lists no unticked checklist item (`- [ ]`);
-- its body states no `Done when` acceptance — a `Done when:` line or heading (#713);
-- it is not a release tracking record, which `colab release finalize` closes.
-
-Then it asks the same question of that parent's own parent. Any other shape is left open.
-A parent whose sub-issues are all closed but which has no `epic` label, or which still lists an unticked item, is reported as a finding for a human.
-An epic stating `Done when` stays open with one comment asking the coordinator to check that line and close if met: every *filed* child closed is not the end state holding.
-A hand-written checklist with no native sub-issues is never closed this way (`code-ship` B2c). `code-sweep` §5 closes containers whose
-last child closed by some other route, using the same conditions (`tools/lib/container-close.js`).
+**A container closes with its last child (#371).** Landing a child closes it, and the container above
+it closes in the same step when it is an `epic`, every native sub-issue is closed, its body lists no
+unticked item and states no `Done when`, and it is not a release tracking record; any other shape is
+left open and reported. The conditions, the step that runs them and the sweep that catches the rest:
+[`tools/docs/epics.md`](tools/docs/epics.md#epics--a-container-is-not-a-start-candidate).
 
 **A container never carries a `delivery:*` label (#371).** `code-triage` reports one as a finding in its epic bucket.
 
@@ -2118,51 +1937,12 @@ it is ruled otherwise, this paragraph changes, and nothing else here needs to.*
    from or ships into it today, so a fix on an older version is a human-run procedure
    until one does.
 
-**How a switch is declared — the part a check reads.** One marker, in the family of
-`colab:evidence` / `colab:grade` / `colab:disposition` (*Rules*, above), on its own line
-in the **epic's body**:
-
-```md
-<!-- colab:switch name=bulk-import -->
-<!-- colab:switch name=bulk-export needs=bulk-import -->
-```
-
-and one on each of the two children that change the switch's existence, in **their**
-bodies — `role=add` on the first child, `role=remove` on the last:
-
-```md
-<!-- colab:switch name=bulk-import role=add -->
-<!-- colab:switch name=bulk-import role=remove -->
-```
-
-- **`name`** matches `^[a-z0-9][a-z0-9-]*$` and is **the literal identifier the code
-  reads**, so `git grep <name>` finds every read site.
-- **`needs`** (epic marker only, optional, comma-separated names) is rule 3's
-  declaration; the `blocked_by` edge is its enforcement. A `needs` with no matching edge,
-  or an edge with no `needs`, is a finding.
-- **`role`** (child marker only) is a **closed** set of two — `add` · `remove` — read by
-  equality. A child with no marker is an ordinary child of the epic.
-- **Read the way the rest of the family is read**: an unrecognised token, a malformed
-  name, or two markers on one issue disagreeing all mean **"not cleared"** — reported,
-  never defaulted. An epic with no marker is **not** declared single-merge; it is simply
-  undeclared, and whether it should have a switch is a question, not an answer.
-- **A marker quoted inside code is not a marker.** Text in an inline code span or a
-  fenced block — like the examples above, or prose that names the family as
-  `` `<!-- colab:switch -->` `` — is documentation and is never read as a marker (#466).
-
-From these a check derives everything rule 6 and the release cut need, with no other
-record: a switch **exists** once its `role=add` child is closed by a merge, it is
-**finished** once its `role=remove` child is, it is **unfinished** in between, and its
-**age** is that `add` child's close date. How the code reads a switch — an environment
-variable, a config file, a build flag — is the repo's own, as its stack is; this
-subsection fixes only that one selector chooses between the two configurations, that
-its absence means release, and that each switch's identifier is its declared `name`.
-
-Two checks read these markers (#340). `code-triage` §2 reports each epic's switch state
-along with rule 3's and rule 6's findings, as findings and never as blockers. `code-ship`
-B1c grades a switched epic's children against rules 1, 2 and 5: an `add` or ordinary child
-must be dark with the switch off, and the `remove` child must remove the switch completely
-and perform the destructive steps it deferred.
+**How a switch is declared.** One marker in the epic's body names the switch and what it needs, and
+one marker on each of the two children that add and remove it; a marker that is unrecognised, malformed
+or in disagreement means "not cleared", never a default. Everything the rules above need — whether a
+switch exists, is finished, its age — is derived from those markers and the children's close dates.
+The marker syntax, how it is read and the two checks that read it:
+[`tools/docs/epics.md`](tools/docs/epics.md#switched-epics--concurrent-unfinished-features-336).
 
 Why, with the measurements: [ADR 127](docs/adr/127-epics-switched-epics-and-scope-rationale.md).
 
@@ -2206,25 +1986,12 @@ that marker too (#380).
 lands in a different repository than the one the issue lives in. It routes as
 `content`/`ops` do.
 
-**A `delivery:*` value outside these six has no handbook meaning (#366).** The measured
-case is `delivery:elsewhere-partial`. One consumer tracker uses it, and nobody has stated
-what it means there. The handbook does not adopt it with a guessed meaning, because a
-value copied from one consumer's usage is the drift
-[*Upstream*](#upstream--a-consumer-that-changes-what-a-convention-means-files-it-here-362)
-exists to prevent. So it is **consumer-local**, and it works like this:
-
-- **The classifier reads it as not asked.** `deliveryType()` knows only the provisioned
-  values. An issue whose only `delivery:*` label is an undefined value classifies exactly
-  like an unlabelled one: no lane, startable by a code session. Next to a provisioned
-  value, the provisioned value alone decides the lane.
-- **`handbook-sync` reports it as `value` drift, not as a gap.** It is drift until the
-  consumer declares it in its `Local divergences:` list with a handbook issue that states
-  its meaning. If the consumer wants it adopted, it files that issue, and adoption is
-  ruled on the stated meaning.
-- **The shape it seems to name has a handbook answer: split the issue.** When part of the
-  deliverable is code in another repository and part is here, file two issues. One carries
-  `delivery:elsewhere`. The other goes in the ordinary lane. Link them with a `blocked_by`
-  edge only where one needs the other's output.
+**A `delivery:*` value outside these six has no handbook meaning (#366).** It is consumer-local: read as
+not asked, reported as drift until the consumer declares it with the meaning it gives it, and never
+adopted on a guess. The shape it seems to name — part of the deliverable is code in another repository —
+has a handbook answer: split the issue, one `delivery:elsewhere` and one in the ordinary lane, linked
+by a dependency edge only where one needs the other's output. The classifier and drift reading:
+[`tools/docs/delivery.md`](tools/docs/delivery.md#delivery-type--route-not-start-112).
 
 Why, with the measurements: [ADR 112](docs/adr/112-delivery-type-and-priority-rationale.md).
 
@@ -2269,25 +2036,11 @@ Why: [ADR 112](docs/adr/112-delivery-type-and-priority-rationale.md).
 `.plans/issue-<N>.md`, in the **main checkout, outside any worktree**. Git-excluded, **never committed**. Anything
 worth keeping past the session moves to the Issue at wrap.
 
-**The directory is a setting, and it is not under `.claude/` (#488).** `COLAB_PLANS_DIR`
-overrides `.plans` (relative to the main checkout, or absolute); `COLAB_BRIEFS_DIR` does
-the same for dispatch briefs, default `.briefs`. **Writers write only the configured
-dir. Readers** (`code-wrap`'s hand-off check, `code-ship`'s grade and teardown, `colab
-ship`'s plan journal) **read the configured dir first, then the legacy
-`.claude/plans/`**, for one transition; teardown deletes the plan wherever it found it.
-Old files are never moved. `colab worktree new` and `colab adopt --local` hide the
-configured dirs and the legacy one in the clone's shared `.git/info/exclude`, and a
-scratch file left inside a worktree never makes its teardown refuse
-(`tools/lib/scratch-dirs.js`).
-
-**Resolved via an absolute path, never bare relative (#113):**
-
-```sh
-MAIN_REPO="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
-case "${COLAB_PLANS_DIR:-.plans}" in /*) PLANS_DIR="$COLAB_PLANS_DIR" ;; *) PLANS_DIR="$MAIN_REPO/${COLAB_PLANS_DIR:-.plans}" ;; esac
-PLAN="$PLANS_DIR/issue-<N>.md"                       # write here
-LEGACY_PLAN="$MAIN_REPO/.claude/plans/issue-<N>.md"  # read here too, after $PLAN (#488 transition)
-```
+**The directory is a setting, and it is not under `.claude/` (#488).** Writers write only the
+configured directory; readers read it first and the legacy one for one transition, and teardown deletes
+the plan wherever it found it. Resolve it from the main checkout by an absolute path, never bare
+relative (#113). The settings, the resolution and the scratch-directory hiding:
+[`tools/docs/planning.md`](tools/docs/planning.md#planning--a-plan-file-that-outlives-one-command-and-who-drafts-it-94).
 
 **Three rungs, the middle the default:**
 
@@ -2332,24 +2085,12 @@ branch, worktree, or clean tree needed.
 **Step 2 — the write is its own coding unit**: own Issue, claim, branch off trunk in a
 worktree, wrapped normally — never under a typo fix's exemption from ceremony.
 
-**The collision unit is the file (the hunk), never the folder** — two sessions each
-adding a new file under one tree cannot conflict:
-
-```sh
-colab holders <path>          # fetches first; refuses to say "clean" if it could not
-```
-
-Empty output (or a nonexistent path) is clean ground; non-empty is information — group
-only when theirs changes the same logic (*Grouping*) or the path is `contention.coupled`.
-`unknown` still means *look*, never *assume clear*.
-
-**It fetches before it enumerates.**
-`--no-fetch` (offline, or a pinned view) still reports holders it *can* see, but
-**refuses** the clean verdict with exit 2 instead of printing it.
-
-No `colab` installed: `git fetch --prune origin` **first**, then `git log --all --not
-origin/<trunk> --source --format='%S' -- <path> | sort -u` — the fetch is not optional
-there either, and every ref it lists is a candidate, not a verdict; check each by hand.
+**The collision unit is the file (the hunk), never the folder** — two sessions each adding a new file
+under one tree cannot conflict. Before writing, check who holds the path: empty is clean ground,
+non-empty is information (group only when theirs changes the same logic or the path is
+`contention.coupled`), and `unknown` still means *look*. The check fetches before it enumerates and
+refuses to say "clean" when it could not. The command and its offline form:
+[`tools/docs/planning.md`](tools/docs/planning.md#writing-a-conclusion-down--the-decision-and-the-document-are-two-units).
 
 **Never write the final artifact in the main checkout** — a throwaway draft in a
 git-ignored scratch directory is fine; the committed version belongs on a branch, in a
