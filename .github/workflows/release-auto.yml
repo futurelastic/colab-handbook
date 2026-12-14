@@ -205,6 +205,16 @@ jobs:
           retry_transient node "$COLAB" release cut --auto ${AT[@]+"${AT[@]}"} ${DRY[@]+"${DRY[@]}"} --json > "$OUT" || rc=$?
           [ -z "$RESTORE" ] || git checkout --quiet "$RESTORE"
           # A verdict is JSON carrying `ok`; anything else is a run that never decided.
+          # #785: a CLI older than the fix prints its progress lines (the `↻ dispatched …` of the heavy
+          # lane, #610) on stdout AHEAD of the document — the verdict is there, behind prose. The
+          # document is the last one the CLI wrote, indented from a `{` alone on its line: take that.
+          if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
+            sed -n '/^{$/,$p' "$OUT" > "$OUT.verdict" 2> /dev/null
+            if jq -e 'has("ok")' "$OUT.verdict" > /dev/null 2>&1; then
+              echo "::notice::colab release cut wrote prose ahead of its verdict (an older CLI, #785) — read the verdict behind it."
+              cat "$OUT.verdict" > "$OUT"
+            fi
+          fi
           if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
             echo "::error::colab release cut produced no verdict (exit $rc)"
             echo "colab release cut produced no verdict (exit $rc) — the reason is in this step's log." >> "$GITHUB_STEP_SUMMARY"
@@ -233,7 +243,16 @@ jobs:
               echo "health-url=$(jq -r '.deploy.healthUrl // ""' "$OUT")" >> "$GITHUB_OUTPUT"
             fi
           elif [ "$(jq -r '.noop' "$OUT")" = "true" ]; then
-            echo "No-op: nothing owed, head already a candidate, inside a declared cadence window, or main's head is not a promotion." | tee -a "$GITHUB_STEP_SUMMARY"
+            # #785: a final route that is waiting on its heavy lane is a normal wait, not a refusal: the
+            # cut has started the lane (or it is running), and ITS completion fires this workflow again
+            # (`on.workflow_run.workflows` names it) to cut at the same sha.
+            if [ "$(jq -r '[.checks[]? | select(.condition == "heavy-lane" and (.ok | not))] | length > 0' "$OUT")" = "true" ]; then
+              WAIT="$(jq -r '[.checks[]? | select(.condition == "heavy-lane") | .detail] | first' "$OUT")"
+              echo "::notice title=Waiting on the heavy lane::$WAIT — this release runs again when the heavy run completes."
+              echo "Waiting on the heavy lane: $WAIT — the heavy run's completion fires this workflow again; nothing for a person to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "No-op: nothing owed, head already a candidate, inside a declared cadence window, or main's head is not a promotion." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
           elif [ "$(jq -r '.ok' "$OUT")" = "true" ]; then
             echo "Verdict ok but nothing created." | tee -a "$GITHUB_STEP_SUMMARY"
           else
