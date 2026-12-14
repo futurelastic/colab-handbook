@@ -1552,7 +1552,7 @@ const WORK_STEP = 'Decide whether this run has work';
  * Runs the decide job's work step against an origin whose tags are `tags` ({ name: sha-key }), with the
  * checkout's origin pointing at it. `sha` picks the commit the event names: 'head', 'old' or a literal.
  */
-function runWork({ event, conclusion = '', sha = 'head', retryRun = 'false', retry = '', tags = {}, noOrigin = false }) {
+function runWork({ event, conclusion = '', sha = 'head', retryRun = 'false', retry = '', tags = {}, noOrigin = false, upstream = 'CI', upstreamEvent = 'push' }) {
   const dir = tmpdir('release-auto-735-');
   const main = path.join(dir, 'main');
   const origin = path.join(dir, 'origin.git');
@@ -1572,7 +1572,7 @@ function runWork({ event, conclusion = '', sha = 'head', retryRun = 'false', ret
   const r = spawnSync('bash', ['-c', stepScript(WORK_STEP)], {
     cwd: main, encoding: 'utf8',
     env: { ...process.env, ...RETRY_ENV, RUNNER_TEMP: dir, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary,
-      EVENT: event, CONCLUSION: conclusion, RUN_SHA: shas[sha] !== undefined ? shas[sha] : sha, RETRY_RUN: retryRun, RETRY: retry },
+      EVENT: event, CONCLUSION: conclusion, RUN_SHA: shas[sha] !== undefined ? shas[sha] : sha, RETRY_RUN: retryRun, RETRY: retry, UPSTREAM: upstream, UPSTREAM_EVENT: upstreamEvent },
   });
   const work = (/^work=(\w+)$/m.exec(fs.readFileSync(out, 'utf8')) || [])[1];
   return { status: r.status, stderr: r.stderr, work, summary: fs.existsSync(summary) ? fs.readFileSync(summary, 'utf8') : '' };
@@ -1643,4 +1643,66 @@ test('#735 wiring: the decide job is a one-commit checkout with no toolchain, th
   assert.match(decide, /^ {6}contents: read\b/m);
   assert.doesNotMatch(decide, /: write\b/, 'the decide job writes nothing');
   assert.match(decide, /- name: Decide whether this run has work\n {8}id: work\n {8}env:/, 'the work step has no if: — it runs on every event, dispatch included');
+});
+
+// ---- #785: the heavy lane's completion re-runs the release ------------------------------------------
+
+test('#785 trigger: workflow_run lists the heavy workflow beside CI, and HEAVY_WORKFLOW names the same one', () => {
+  const m = /workflow_run:\s*\n(?:\s*#.*\n)*\s*workflows:\s*\[([^\]]*)\]/.exec(TEXT);
+  assert.ok(m, 'no workflow_run.workflows list');
+  const names = m[1].split(',').map((x) => x.trim().replace(/^["']|["']$/g, ''));
+  assert.deepStrictEqual(names, ['CI', 'CI (heavy)']);
+  const heavyName = /^name: (.+)$/m.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'ci-node-heavy.yml'), 'utf8'))[1].trim();
+  assert.strictEqual(heavyName, 'CI (heavy)', 'the name the trigger waits on is the heavy template\'s own');
+  assert.match(TEXT, /^ {2}HEAVY_WORKFLOW: "CI \(heavy\)"$/m);
+  assert.match(TEXT, /branches: \[main\]/);
+});
+
+test('#785 decide: a dispatched heavy run that went green starts the release job; its nightly schedule run, or a red one, does not', () => {
+  const dispatched = runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'CI (heavy)', upstreamEvent: 'workflow_dispatch' });
+  assert.strictEqual(dispatched.status, 0, dispatched.stderr);
+  assert.strictEqual(dispatched.work, 'true');
+  const nightly = runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'CI (heavy)', upstreamEvent: 'schedule' });
+  assert.strictEqual(nightly.work, 'false');
+  assert.match(nightly.summary, /only a dispatched heavy run re-runs the release/);
+  assert.strictEqual(runWork({ event: 'workflow_run', conclusion: 'failure', upstream: 'CI (heavy)', upstreamEvent: 'workflow_dispatch' }).work, 'false');
+  // CI itself is unchanged, whatever event started it (a promotion dispatches it, #440).
+  assert.strictEqual(runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'CI', upstreamEvent: 'workflow_dispatch' }).work, 'true');
+  // A sha that already carries its tag is still a no-op for the heavy run too.
+  assert.strictEqual(runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'CI (heavy)', upstreamEvent: 'workflow_dispatch', tags: { 'v2.0.0': 'head' } }).work, 'false');
+});
+
+const VERDICT = { ok: false, noop: true, created: false, tag: null, standing: [], final: false,
+  checks: [{ condition: 'heavy-lane', ok: false, detail: 'no heavy run at main@abc1234 yet — start it: gh workflow run ci-heavy.yml --ref main' }] };
+
+test('#785 cut: prose ahead of the verdict (an older CLI) is read past; the verdict behind it decides, not "no verdict"', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const fx = cutShaFixture();
+  const prose = '  ↻ dispatched ci-heavy.yml on main at abc1234 (#610) — wait with `gh run watch`.\n';
+  fs.writeFileSync(fx.stub, [
+    "const a = process.argv.slice(2);",
+    "if (a.includes('--help')) return;",
+    `process.stdout.write(${JSON.stringify(prose + JSON.stringify(VERDICT, null, 2) + '\n')});`,
+  ].join('\n'));
+  const r = runStep(CUT, { cwd: fx.repo, env: { COLAB: fx.stub, EVENT: 'workflow_dispatch', RUN_SHA: '' } });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /produced no verdict/);
+  assert.match(r.stdout, /::notice::colab release cut wrote prose ahead of its verdict/);
+});
+
+test('#785 cut: a final route waiting on its heavy lane is a notice that says the run re-fires — not a warning, not an error', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const fx = cutShaFixture();
+  fs.writeFileSync(fx.stub, ["const a = process.argv.slice(2);", "if (a.includes('--help')) return;", `process.stdout.write(${JSON.stringify(JSON.stringify(VERDICT, null, 2) + '\n')});`].join('\n'));
+  const r = runStep(CUT, { cwd: fx.repo, env: { COLAB: fx.stub, EVENT: 'workflow_dispatch', RUN_SHA: '' } });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::notice title=Waiting on the heavy lane::no heavy run at main@abc1234 yet/);
+  assert.match(r.stdout, /runs again when the heavy run completes/);
+  assert.doesNotMatch(r.stdout, /::(warning|error)/);
+});
+
+test('#785 cut: output that holds no verdict anywhere still fails the step', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const fx = cutShaFixture();
+  fs.writeFileSync(fx.stub, ["const a = process.argv.slice(2);", "if (a.includes('--help')) return;", "process.stdout.write('boom\\n');"].join('\n'));
+  const r = runStep(CUT, { cwd: fx.repo, env: { COLAB: fx.stub, EVENT: 'workflow_dispatch', RUN_SHA: '' } });
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stdout, /::error::colab release cut produced no verdict/);
 });

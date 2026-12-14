@@ -2198,7 +2198,21 @@ function announceCarried(repoAbs, { tagNames, exclude, version, sha, early = nul
   return { range: `${prev}..${version}`, issues: nums, posted, skipped };
 }
 
+/**
+ * #785: `--json` makes stdout ONE document — the verdict. Everything else the cut says on the way
+ * (the `↻ dispatched ci-heavy.yml …` line of #610, a channel note) goes to stderr, so a caller that
+ * redirects stdout to a file and reads it as JSON (the release workflow's `jq -e 'has("ok")'`) never
+ * sees prose ahead of the document. Before this, a refusal that dispatched the heavy lane crashed the
+ * run with "no verdict (exit 0)" although the verdict was printed — just after the dispatch line.
+ */
 function cmdReleaseCut(argv) {
+  if (!argv.includes('--json') || argv.includes('-h') || argv.includes('--help')) return releaseCutRun(argv);
+  const was = PRINT_TO_STDERR;
+  PRINT_TO_STDERR = true;
+  try { return releaseCutRun(argv); } finally { PRINT_TO_STDERR = was; }
+}
+
+function releaseCutRun(argv) {
   const opts = parseArgs(argv, {
     values: { '--repo': 'repo', '--bump': 'bump', '--reason': 'reason', '--sha': 'sha' },
     flags: { '--dry': 'dry', '--json': 'json', '--auto': 'auto', '-h': 'help', '--help': 'help' },
@@ -2420,7 +2434,7 @@ function cmdReleaseCut(argv) {
   }
 
   if (opts.json) {
-    print(JSON.stringify({
+    process.stdout.write(JSON.stringify({
       repo: shortRepo(repoAbs), sha, ...(sha !== head ? { head } : {}), ...(offTrunk ? { trunk } : {}), lastFinal, suggestion, dry: !!opts.dry, auto: !!opts.auto,
       ok: verdict.ok, noop: !!verdict.noop, standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
       overridden: verdict.overridden, signals: verdict.signals ? verdict.signals.lines : null, checks: verdict.checks,
@@ -2429,7 +2443,7 @@ function cmdReleaseCut(argv) {
       final: !!verdict.final, route: verdict.route || null,
       deploy: verdict.final && verdict.healthGate ? { healthUrl: verdict.healthGate.url, rollback: verdict.healthGate.rollback } : null,
       grant: verdict.grant || null, handoff, ...(fast || library ? { announced } : {}),
-    }, null, 2));
+    }, null, 2) + '\n');
     return verdict.ok || verdict.noop ? 0 : 1;
   }
 

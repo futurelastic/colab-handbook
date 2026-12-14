@@ -1227,3 +1227,37 @@ test('#733 candidate route, by hand: a refused destructive cut opens the trackin
   assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1']);
   assert.doesNotMatch(fx.writes(), /^close /m, 'a candidate route keeps the record open for release finalize');
 });
+
+// ---- #785: --json is one document — the heavy-lane dispatch line never precedes it -----------------
+
+test('#785 deploy-tag-fast --auto: the cut that dispatches the heavy lane writes the verdict alone on stdout; the dispatch line goes to stderr', () => {
+  const heavyYml = 'name: CI (heavy)\non:\n  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n';
+  const fx = fastFixture({ files: { '.github/workflows/ci-heavy.yml': heavyYml } });
+  const dispatched = path.join(fx.root, 'dispatched.log');
+  const ghPath = path.join(fx.bin, 'gh');
+  const lines = fs.readFileSync(ghPath, 'utf8').split('\n');
+  lines.splice(3, 0, `if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then echo "$*" >> "${dispatched}"; exit 0; fi`);
+  fs.writeFileSync(ghPath, lines.join('\n'), { mode: 0o755 });
+  const r = cut(fx, ['--auto']);
+  assert.ok(fs.existsSync(dispatched), `the heavy lane was not dispatched: ${r.out}${r.err}`);
+  assert.match(fs.readFileSync(dispatched, 'utf8'), /workflow run ci-heavy\.yml --ref main/);
+  // The whole of stdout parses as the verdict — no prose ahead of it (the crash was `jq` reading this file).
+  assert.doesNotThrow(() => JSON.parse(r.out), r.out);
+  assert.ok(r.body && 'ok' in r.body, r.out);
+  assert.match(r.err, /↻ dispatched ci-heavy\.yml on main at [0-9a-f]+/);
+  assert.doesNotMatch(r.out, /dispatched/);
+  // A final route waiting on its heavy lane is the route holding: a no-op, exit 0, the row says why.
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.noop, true);
+  const row = r.body.checks.find((c) => c.condition === 'heavy-lane');
+  assert.ok(row && row.ok === false, JSON.stringify(r.body.checks));
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'nothing is tagged before the heavy lane is green');
+});
+
+test('#785 a --json run that fails before a verdict keeps stdout free of prose too (the UserError goes to stderr)', () => {
+  const fx = fixture();
+  const r = cut(fx, ['--sha', 'not-a-sha']);
+  assert.strictEqual(r.code, 1);
+  assert.strictEqual(r.out, '');
+  assert.match(r.err, /--sha takes a commit sha/);
+});
