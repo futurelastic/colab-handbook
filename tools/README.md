@@ -1211,10 +1211,13 @@ So never run these commands from the workflow that runs the suite: that suite wo
 flight, a red run the next merge fixes), `release-hold` (a deliberate human veto is the system working),
 and any condition that failed because a **read** failed — an unread bump signal, issue list, manifest
 list, grant, or diff — which the next run reads again. Empty on `ok` and on a no-op. The release
-workflow turns a non-empty `standing` into an `::error title=Release stalled::` annotation and a
-summary banner, and still exits 0: a red release run at main's head makes trunk not-green and refuses
-the very ship that clears the stall. `colab release-status` flags the commonest case on its own,
-`headCandidate.state: no-final` — candidates automatic, no final tag at all.
+workflow turns a non-empty `standing` into an `::error title=Release stalled::` annotation naming the
+refusing condition and detail (for `prerelease-trigger`, the workflow whose tag trigger refuses), a
+summary banner, and a failed run (#784) — a stall must not sit green for days. A red release run no
+longer blocks the ship that clears it: `colab ship` sets `workflow_run`/`schedule` runs aside from the
+CI it reads (#503, `tools/lib/verify-runs.js`). A transient refusal stays a warning and green.
+`colab release-status` flags the commonest case on its own, `headCandidate.state: no-final` —
+candidates automatic, no final tag at all.
 
 **`--auto` (#422)** is the release workflow's mode: the bump is computed with no human input and
 `--bump`/`--reason` are refused beside it. Since the last final tag — fixes and chores → patch (any

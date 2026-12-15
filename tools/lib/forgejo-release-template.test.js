@@ -3,7 +3,7 @@
  * #681: templates/forgejo-release-auto.yml — the Forgejo dialect of the release workflow. Pins what
  * makes it a Forgejo workflow (no workflow_run, no permissions blocks, full-URL uses, runner label
  * from a variable, no step summary, no jq/gh) and runs its verdict reader for real: a missing verdict
- * fails the step, a refusal stays green with a warning, a cut says so.
+ * fails the step, a transient refusal stays green with a warning, a standing one fails it, a cut says so.
  */
 
 const test = require('node:test');
@@ -82,14 +82,14 @@ test('#681 the verdict reader: no verdict (missing, not JSON, no ok) fails the s
   }
 });
 
-test('#681 the verdict reader: a refusal is a warning and exits 0; a standing one is a stall error, still 0', () => {
+test('#681 / #784 the verdict reader: a transient refusal is a warning and exits 0; a standing one is a stall error and fails the step', () => {
   const checks = [{ condition: 'ci-green', ok: false, detail: 'run for main@abc: status=completed conclusion=failure' }, { condition: 'manifest', ok: true, detail: 'ok' }];
   const r = read({ ok: false, noop: false, created: false, sha: 'abc', checks, standing: [] });
   assert.strictEqual(r.status, 0, r.stdout);
   assert.match(r.stdout, /::warning::colab release cut refused: ci-green — run for main@abc: status=completed conclusion=failure/);
   assert.match(r.stdout, /✗ ci-green/);
   const s = read({ ok: false, created: false, sha: 'abc', checks, standing: ['ci-green'] });
-  assert.strictEqual(s.status, 0);
+  assert.notStrictEqual(s.status, 0, 'a standing refusal must not conclude green');
   assert.match(s.stdout, /::error title=Release stalled::/);
 });
 

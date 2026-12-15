@@ -256,18 +256,21 @@ jobs:
           elif [ "$(jq -r '.ok' "$OUT")" = "true" ]; then
             echo "Verdict ok but nothing created." | tee -a "$GITHUB_STEP_SUMMARY"
           else
-            # #467: a refusal no later run clears by itself (no first final, a malformed marker, a
-            # wrong manifest) is a STALL — an error annotation and a summary banner, still exit 0: a red
-            # release run at main's head would make trunk not-green and refuse the very ship that fixes it.
+            # #467 / #784: a refusal no later run clears by itself (a deploy workflow that fires on a
+            # pre-release tag, no first final, a malformed marker, a wrong manifest) is a STALL — an
+            # error annotation naming what refused, a summary banner, AND a failed step so the run is
+            # red and the stall cannot pass unnoticed for days. A red release run no longer blocks the
+            # ship that fixes it: #503 sets workflow_run/schedule runs aside from the CI ship reads.
             STANDING="$(jq -r '(.standing // []) | join(", ")' "$OUT")"
             if [ -n "$STANDING" ]; then
               echo "::error title=Release stalled::colab release cut refused on a condition that does not clear by itself: $(jq -r '. as $v | [$v.checks[]? | select(.ok | not) | select(.condition as $c | any(($v.standing // [])[]; . == $c)) | "\(.condition) — \(.detail)"] | join("; ")' "$OUT")"
               {
                 echo "#### ⚠ Release stalled"
                 echo
-                echo "\`colab release cut --auto\` refused on **$STANDING** — the next run refuses the same way until a human acts (the ✗ rows above say what). The run stays green on purpose, so it never blocks the ship that fixes it."
+                echo "\`colab release cut --auto\` refused on **$STANDING** — the next run refuses the same way until a human acts (the ✗ rows above say what). This run fails on purpose so the stall is visible; release runs are set aside from the CI \`colab ship\` reads (#503), so it does not block the ship that fixes it."
                 echo
               } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
             else
               # #545: condition AND detail — the name alone hid which file and statement refused, so a
               # false refusal could not be told from a real one without re-running the cut by hand.

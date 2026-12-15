@@ -42,10 +42,14 @@
 # this file's base name (`release-auto` for release-auto.yml), and never fold these steps into the
 # workflow that runs your test suite: that suite's statuses would be ignored with it.
 #
-# A REFUSAL IS NOT A FAILURE. `colab release cut --auto` refusing (nothing owed, a check failed) is
-# the ordinary output of most runs: it is printed as a warning and the job stays green, because a
-# red run at main's head reads as "main not green" to `colab ship`. A FAILED CLI STEP FAILS THE
-# JOB: no verdict at all (a crash, bad flags, a CLI too old for Forgejo) is a red run, and a missing
+# A TRANSIENT REFUSAL IS NOT A FAILURE. `colab release cut --auto` refusing on a condition a later
+# run can clear (nothing owed, CI not green yet) is the ordinary output of most runs: it is printed
+# as a warning and the job stays green. A STANDING refusal (#467) — one no later run clears by
+# itself (a deploy workflow that fires on a pre-release tag, #784; no first final; a malformed
+# marker; a disagreeing manifest) — is an `::error title=Release stalled::` annotation naming the
+# condition and detail and a FAILED job, so a stall cannot sit green for days; a red release run is
+# set aside from the verifying CI ship reads (#503, #681). A FAILED CLI STEP FAILS THE JOB: no
+# verdict at all (a crash, bad flags, a CLI too old for Forgejo) is a red run, and a missing
 # verdict is never read as "no candidate cut". CI that is red at the sha is not a candidate (exit 0,
 # said so); CI still running when the wait's deadline passes is a warning — the next run cuts it.
 #
@@ -215,6 +219,9 @@ jobs:
               else if (v.published) console.log(v.published.detail);
             } else if (v.noop) console.log("No-op: nothing owed, or a later commit already carries a candidate.");
             else if (v.ok) console.log("Verdict ok but nothing created.");
-            else if ((v.standing || []).length) console.log("::error title=Release stalled::colab release cut refused on a condition that does not clear by itself (" + v.standing.join(", ") + "): " + fail);
+            else if ((v.standing || []).length) {
+              console.log("::error title=Release stalled::colab release cut refused on a condition that does not clear by itself (" + v.standing.join(", ") + "): " + fail);
+              process.exitCode = 1;
+            }
             else console.log("::warning::colab release cut refused: " + fail);
           ' "$OUT" "$rc"

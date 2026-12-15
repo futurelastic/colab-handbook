@@ -381,8 +381,8 @@ not handed on, and the release job reports it as an error instead of the daily w
 `::error title=Downloads not shipped::` annotation and a summary banner that name the final and
 the status, plus, on github.com, a failing `downloads/<app>` commit status on the final's commit (a forge
 reads CI from commit statuses, so there the annotation stands alone). The job still
-exits 0, for the same reason a standing release refusal does: a red run on `main` would refuse the
-ship that fixes it. The publish job, given a `401` or `403`, fails and names the secret.
+exits 0: the refusal is already visible in its annotation, banner and failing commit status, and
+the next daily run retries it. The publish job, given a `401` or `403`, fails and names the secret.
 
 The installers' own reads (`$SITE/<app>/latest.json` and the files) are made by the person
 installing, not by CI, so this secret does not reach them. An installer for a sign-in site has to

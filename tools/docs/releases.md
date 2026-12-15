@@ -165,7 +165,8 @@ unaffected. A forge repo that has one fails the heavy condition closed (`unread`
 **The workflow** is [`templates/forgejo-release-auto.yml`](../../templates/forgejo-release-auto.yml).
 Your CI dispatches it when CI ends green, with `source=ci-completed` and the sha (the job to add is
 in its header). It waits for CI at that sha (`colab ci-wait`) and runs `colab release cut --auto
---sha`. A refusal stays green. A run with no verdict fails.
+--sha`. A transient refusal stays green; a standing refusal is a stall error and fails the run
+(#784). A run with no verdict fails.
 
 ## An operator-granted automatic final (#441)
 

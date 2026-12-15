@@ -1141,15 +1141,24 @@ test('#464 npm-record: a missing Release is a skip, a transient read is retried,
 
 // ---- #467 / #468: a stall is visible without opening the run log; no final says why ------------
 
-test('#467 cut: a standing refusal is an error annotation and a summary banner — and still exit 0', { skip: !HAS_JQ && 'jq not installed' }, () => {
+test('#467 / #784 cut: a standing refusal is an error annotation and a summary banner — and fails the run', { skip: !HAS_JQ && 'jq not installed' }, () => {
   const r = runWithStub(CUT, { exit: 1, stdout: JSON.stringify({ ok: false, noop: false, standing: ['version'], created: false, tag: null, checks: [check('ci-green', true), check('version', false), check('full-suite', false)] }) });
-  assert.strictEqual(r.status, 0, 'a red release run would block the ship that clears the stall');
+  assert.notStrictEqual(r.status, 0, 'a standing refusal must not conclude green and sit unnoticed');
   assert.strictEqual(r.output.tag, undefined);
   assert.match(r.stdout, /::error title=Release stalled::colab release cut refused on a condition that does not clear by itself: version — version detail$/m);
   assert.doesNotMatch(r.stdout, /full-suite — /, 'only the standing conditions are named in the annotation');
   assert.doesNotMatch(r.stdout, /::warning::colab release cut refused/);
   assert.match(r.summary, /#### ⚠ Release stalled/);
   assert.match(r.summary, /refused on \*\*version\*\*/);
+});
+
+test('#784 cut: a prerelease-trigger standing refusal fails the run and names the refusing workflow', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const bad = { condition: 'prerelease-trigger', ok: false, detail: 'a deploy would fire on a candidate tag: deploy-site.yml lines 1-8: tag trigger v*.*.* matches v1.2.0-rc.1' };
+  const r = runWithStub(CUT, { exit: 1, stdout: JSON.stringify({ ok: false, noop: false, standing: ['prerelease-trigger'], created: false, tag: null, checks: [check('ci-green', true), bad] }) });
+  assert.notStrictEqual(r.status, 0);
+  assert.strictEqual(r.output.tag, undefined);
+  assert.match(r.stdout, /::error title=Release stalled::.*prerelease-trigger — a deploy would fire on a candidate tag: deploy-site\.yml/);
+  assert.match(r.summary, /refused on \*\*prerelease-trigger\*\*/);
 });
 
 test('#467 cut: a transient refusal (empty standing, or an older CLI with none) stays a warning', { skip: !HAS_JQ && 'jq not installed' }, () => {
