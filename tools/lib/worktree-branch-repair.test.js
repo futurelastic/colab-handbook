@@ -125,11 +125,56 @@ test('#124: worktree new proceeds normally when the branch name is genuinely new
 
 test('#124: --force does NOT bypass the branch-already-exists refusal (unlike the issue-conflict refusal)', () => {
   const fx = fixture();
+  // A branch WITH history — since #787 an empty leftover ref is reused rather than refused.
   fx.g(fx.work, 'branch', 'fix/forceme-124');
+  const wtDir = path.join(fx.root, 'manual-wt-force');
+  fx.g(fx.work, 'worktree', 'add', wtDir, 'fix/forceme-124');
+  fs.writeFileSync(path.join(wtDir, 'evidence.txt'), 'history that must survive --force\n');
+  fx.g(wtDir, 'add', '-A');
+  fx.g(wtDir, 'commit', '-q', '-m', 'feat: force evidence commit');
+  fx.g(fx.work, 'worktree', 'remove', wtDir, '--force');
 
   const r = colab(fx, ['worktree', 'new', 'fix/forceme-124', '--force', '--repo', fx.work]);
   assert.notStrictEqual(r.code, 0, r.out);
   assert.match(r.err + r.out, /already exists/);
+});
+
+// --- #787 --------------------------------------------------------------------
+
+test('#787: worktree new reuses a leftover local branch with no commits beyond the base, and says so', () => {
+  const fx = fixture();
+  const mainSha = fx.g(fx.work, 'rev-parse', 'main').trim();
+  // Empty leftover: exists only as a local ref at main — no worktree, nothing on origin.
+  fx.g(fx.work, 'branch', 'fix/leftover-787');
+
+  const r = colab(fx, ['worktree', 'new', 'fix/leftover-787', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.err + r.out);
+  assert.match(r.out, /leftover branch .*reused/i);
+  assert.match(r.out, /Worktree ready/);
+  const wtPath = path.join(fx.work, '.worktrees', 'leftover-787');
+  assert.ok(fs.existsSync(wtPath), 'the worktree must be built on the reused branch');
+  assert.strictEqual(fx.g(wtPath, 'rev-parse', '--abbrev-ref', 'HEAD').trim(), 'fix/leftover-787');
+  assert.strictEqual(fx.g(fx.work, 'rev-parse', 'fix/leftover-787').trim(), mainSha,
+    'the reused empty branch must be fast-forwarded to origin/main');
+});
+
+test('#787: worktree new still refuses an empty local branch whose ORIGIN counterpart carries commits', () => {
+  const fx = fixture();
+  const wtDir = path.join(fx.root, 'manual-wt-remote787');
+  fx.g(fx.work, 'worktree', 'add', '-b', 'fix/remote-leftover-787', wtDir, 'main');
+  fs.writeFileSync(path.join(wtDir, 'evidence.txt'), 'remote history that must survive\n');
+  fx.g(wtDir, 'add', '-A');
+  fx.g(wtDir, 'commit', '-q', '-m', 'feat: remote evidence');
+  fx.g(wtDir, 'push', '-q', 'origin', 'fix/remote-leftover-787');
+  fx.g(fx.work, 'worktree', 'remove', wtDir, '--force');
+  // Local ref left empty at main, while origin carries the commit.
+  fx.g(fx.work, 'branch', '-f', 'fix/remote-leftover-787', 'main');
+
+  const r = colab(fx, ['worktree', 'new', 'fix/remote-leftover-787', '--repo', fx.work]);
+  assert.notStrictEqual(r.code, 0, r.out);
+  assert.match(r.err + r.out, /already exists/);
+  assert.match(r.err + r.out, /refus/i);
+  assert.ok(!fs.existsSync(path.join(fx.work, '.worktrees', 'remote-leftover-787')));
 });
 
 // --- #148 --------------------------------------------------------------------

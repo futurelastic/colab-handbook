@@ -6771,26 +6771,6 @@ function cmdWorktreeNew(argv) {
   const wtPath = path.join(repoAbs, worktreeSubdir(config), name);
   if (fs.existsSync(wtPath)) throw new UserError(`Worktree path already exists: ${wtPath}`);
 
-  // ---- REFUSAL: don't cut a fresh branch over one that already has history (#124) ----
-  // `git worktree add -b <branch> origin/<base>` below would happily re-point an EXISTING
-  // branch name at base, discarding whatever commits it already carries — the only signal
-  // being a parenthetical "(base origin/main @ sha)" in the success output that reads as
-  // routine provenance, not a warning. Checked authoritatively (ls-remote, not the local
-  // remote-tracking cache) because the fetch above only refreshes `base`, never this name.
-  // Deliberately NOT overridable by --force: --force there means "take over an issue claim",
-  // and git itself refuses `worktree add -b <name>` when a LOCAL branch of that name already
-  // exists, so there is no safe "proceed anyway" to offer here without first destroying the ref
-  // — which is the operator's call, made explicitly, not a flag's.
-  const existingRef = git.existingBranchRef(repoAbs, branch);
-  if (existingRef) {
-    throw new UserError(
-      `branch "${branch}" already exists (${existingRef.ref} @ ${existingRef.sha}) — refusing to cut ` +
-      `a fresh branch over it, which would silently discard its history.\n` +
-      `  To resume that branch: git worktree add ${wtPath} ${branch}\n` +
-      `  If it is genuinely stale and you want a fresh branch of the same name: delete the ref first ` +
-      `(git branch -D ${branch} / git push ${remote} --delete ${branch}), then re-run this command.`);
-  }
-
   // Never acquired from a file-synced location (CONVENTIONS.md, Place-claims) — the same guard
   // `cmdPlace acquire` and `cmdSolo` run, checked BEFORE step 1 creates anything on disk (unlike
   // the other two, this write site has a git worktree to avoid leaving orphaned). This is the
@@ -6811,8 +6791,60 @@ function cmdWorktreeNew(argv) {
       `  Fix the remote and re-run. To cut from the cached ref anyway, knowingly: ` +
       `git worktree add -b ${branch} ${wtPath} ${remote}/${base}`);
   }
-  const add = git.git(['worktree', 'add', wtPath, '-b', branch, `${remote}/${base}`], repoAbs);
-  if (!add.ok) throw new UserError(`git worktree add failed: ${add.stderr}`);
+  // ---- existing-branch guard (#124, #787) ----
+  // `git worktree add -b <branch> origin/<base>` below would happily re-point an EXISTING branch
+  // name at base, discarding whatever commits it already carries — the only signal being a
+  // parenthetical "(base origin/main @ sha)" in the success output that reads as routine
+  // provenance, not a warning. Checked authoritatively (ls-remote, not the local remote-tracking
+  // cache) because the fetch above only refreshes `base`, never this name. Checked AFTER the fetch
+  // (#787): the ancestor test needs the freshly fetched origin/<base>.
+  //
+  // #787: a leftover branch with NO commits beyond the base has nothing to discard — a torn-down
+  // worktree or a hand-cut branch at base — and refusing it blocks every automated start of its
+  // issue forever. Such a ref (not checked out anywhere, and with no remote counterpart carrying
+  // commits of its own) is REUSED: worktree-add the existing branch, then fast-forward it to
+  // origin/<base>. Any commit not on the base, or a checked-out ref, still refuses exactly as
+  // before. Deliberately NOT overridable by --force: --force there means "take over an issue
+  // claim", and there is no safe destructive "proceed anyway" to offer here.
+  const existingRef = git.existingBranchRef(repoAbs, branch);
+  let reusedLeftover = false;
+  if (existingRef) {
+    const baseRef = `${remote}/${base}`;
+    const localRef = `refs/heads/${branch}`;
+    const isLocal = existingRef.ref === localRef;
+    const isAncestorOfBase = (rev) => !!rev &&
+      git.git(['merge-base', '--is-ancestor', rev, baseRef], repoAbs).ok;
+    const checkedOut = git.worktreeListDetailed(repoAbs).some((w) => w.branch === branch);
+    // Ask origin directly: a local leftover's remote counterpart can carry commits of its own.
+    const lr = git.git(['ls-remote', '--exit-code', remote, localRef], repoAbs);
+    const remoteMissing = !lr.ok && lr.code === 2; // ls-remote --exit-code: 2 = no matching ref
+    const remoteTip = lr.ok && lr.stdout ? (lr.stdout.split(/\s+/)[0] || '') : null;
+    const remoteEmpty = remoteMissing || isAncestorOfBase(remoteTip);
+    const tipEmpty = isLocal ? isAncestorOfBase(localRef) : isAncestorOfBase(remoteTip);
+    if (checkedOut || !tipEmpty || !remoteEmpty) {
+      throw new UserError(
+        `branch "${branch}" already exists (${existingRef.ref} @ ${existingRef.sha}) — refusing to cut ` +
+        `a fresh branch over it, which would silently discard its history.\n` +
+        `  To resume that branch: git worktree add ${wtPath} ${branch}\n` +
+        `  If it is genuinely stale and you want a fresh branch of the same name: delete the ref first ` +
+        `(git branch -D ${branch} / git push ${remote} --delete ${branch}), then re-run this command.`);
+    }
+    reusedLeftover = true;
+    if (!isLocal) {
+      // Remote-only empty leftover: materialize the local branch first (it carries nothing to lose).
+      const f = git.git(['fetch', remote, `+${localRef}:${localRef}`], repoAbs);
+      if (!f.ok) throw new UserError(`git fetch ${remote} ${branch} failed: ${f.stderr}`);
+    }
+    const addExisting = git.git(['worktree', 'add', wtPath, branch], repoAbs);
+    if (!addExisting.ok) throw new UserError(`git worktree add failed: ${addExisting.stderr}`);
+    const ff = git.git(['merge', '--ff-only', baseRef], wtPath);
+    if (!ff.ok) throw new UserError(`could not fast-forward reused branch "${branch}" to ${baseRef}: ${ff.stderr || ff.stdout} — ` +
+      `the new worktree is at ${wtPath}; inspect it (\`git -C ${wtPath} status\`), or remove it (\`git worktree remove ${wtPath}\`) and re-run.`);
+    print(`leftover branch "${branch}" had no commits beyond ${baseRef} — reused it (fast-forwarded to ${baseRef})`);
+  } else {
+    const add = git.git(['worktree', 'add', wtPath, '-b', branch, `${remote}/${base}`], repoAbs);
+    if (!add.ok) throw new UserError(`git worktree add failed: ${add.stderr}`);
+  }
   const baseSha = git.git(['rev-parse', '--short', `${remote}/${base}`], repoAbs).stdout;
 
   // #325: the claim record goes to the remote at cut — before this the first push happened at
@@ -6829,7 +6861,7 @@ function cmdWorktreeNew(argv) {
   if (!lockTake.ok) {
     const why = String(lockTake.stderr || '').split('\n').filter(Boolean).slice(-1)[0] || 'push refused';
     git.git(['worktree', 'remove', '--force', wtPath], repoAbs);
-    git.git(['branch', '-D', branch], repoAbs);
+    if (!reusedLeftover) git.git(['branch', '-D', branch], repoAbs);
     const refs = issues.map((n) => git.claimLockRef(n)).join(' ');
     throw new UserError(`git push ${remoteCheck.remote} ${refs} failed (${why}) — claim NOT taken: the worktree and branch ` +
       'were removed again. The claim lock is the record other machines read (#325, #741); most often another claimant ' +
