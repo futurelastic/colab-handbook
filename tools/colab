@@ -95,6 +95,7 @@ const refsBrake = require('./lib/refs-brake'); // #385
 const localAdopt = require('./lib/local-adopt'); // #393
 const ownerBranch = require('./lib/owner-branch'); // #394
 const humanDoor = require('./lib/ship-human-door'); // #525
+const ownerAnswer = require('./lib/ship-owner-answer'); // #790
 const instructionGate = require('./lib/instruction-gate'); // #588
 const instructionFile = require('./lib/instruction-file'); // #602
 const {
@@ -11736,6 +11737,7 @@ const SHIP_DATA_LOWERING_ROW = 'data: none declared by a person (#762)';
  * serially, through the door. → { ok, detail } | null.
  */
 function shipDataLoweringCheck(repoAbs, target, branch, door) {
+  door = withoutOwnerAnswer(door); // #790
   const v = dataExemption.loweringVerdict(projectDocAt(repoAbs, target), projectDocAt(repoAbs, shipRefFor(repoAbs, branch)));
   if (!v.lowers) return null;
   if (door && door.open) return { ok: true, detail: `${v.reason} — ${door.why}` };
@@ -12026,7 +12028,7 @@ function ciCureTrailerLine(cureVerdict, branch, trunk) {
   return `CI-Cure: branch ${branch} over-red ${trunk}@${shortSha(cureVerdict.redSha)} evidence ${shortSha(cureVerdict.evidenceSha)}${via}${admittedSuffix}${progressSuffix}`;
 }
 
-const HELP_SHIP = `colab ship [--repo <path>] [--worktree <name> | --branch <br> | --direct] [--message "<msg>"] [--refs <N[,M]>] [--keep-worktree] [--delete-branch | --keep-branch] [--adopt | --handoff <ref>] [--answered-by <name>] [--session <id>] [--session-name <s>] [--dry] [--json]
+const HELP_SHIP = `colab ship [--repo <path>] [--worktree <name> | --branch <br> | --direct] [--message "<msg>"] [--refs <N[,M]>] [--keep-worktree] [--delete-branch | --keep-branch] [--adopt | --handoff <ref>] [--answered-by <name>] [--owner-answer] [--session <id>] [--session-name <s>] [--dry] [--json]
        colab ship --batch <b1,b2[@<handoff-ref>][,…]> [--split] [--onto ship-batch/<sha7>] [--repo <path>] [--keep-worktree] [--delete-branch | --keep-branch] [--session <id>] [--session-name <s>] [--dry [--json]]
 
 The ONE sanctioned door for code-wrap Phase B: squash-merge a session branch into the BASE IT WAS
@@ -12050,6 +12052,14 @@ Sequence (each step gated; any failure aborts before the push — the target is 
                         or tuning-only (#561)
                         — or a person runs ship through the human door (#525): a confirmed interactive
                         terminal, or COLAB_HUMAN=1 + --answered-by <name>. An agent shell is no terminal.
+                        — or, with --owner-answer (#790), the owner's own answer to "ship" for THIS change:
+                        COLAB_OWNER_ANSWER_CMD names the owner-answer service (colab appends
+                        --action ship --target <owner/repo>#<lowest carried issue> --json and reads one JSON
+                        document: verified, action, target, answeredBy, expiresAt, consumed, id). The answer
+                        must be verified, for this target, unexpired and unconsumed; it is spent ONCE, right
+                        before the first write, and a refused spend refuses the ship. It does not take an
+                        open needs-decision (#695) nor lower the data bar (#762) — those stay the human door's.
+                        COLAB_HUMAN=1 + --answered-by works as before.
   b. preconditions      target CI alive+green (UNLESS the branch proves the CURE RULE, #281 — no
                         human step needed — OR every issue the branch carries holds a valid
                         \`colab ci-grant\` over trunk's CURRENT red sha, #105 — see below) · no new
@@ -12898,6 +12908,7 @@ function resolveCloseRefsSplit(repoAbs, gh, issues, refsFromFlag, declaredHolds 
  */
 function shipDecisionCheck(repoAbs, gh, issues, door = null, answeredBy = null) {
   if (!gh || !issues.length) return null;
+  door = withoutOwnerAnswer(door); // #790
   const trust = decisionTrust(repoAbs);
   const findings = [];
   const unread = [];
@@ -14371,7 +14382,7 @@ function cmdShipDryJson(opts) {
 
   // ---- (a) AUTONOMY GATE — does NOT short-circuit here; an unattended caller wants the whole table ----
   const autonomyGate = shipAutonomyGate(doc, () => docsOnly.branchChanges(git, repoAbs, target, shipRefFor(repoAbs, sess.branch)),
-    humanDoor.humanDoorFromProcess(process, opts.answeredBy), // #525
+    shipDoor(opts, repoAbs, sess.issues), // #525
     () => configSet.branchTuning(git, repoAbs, target, shipRefFor(repoAbs, sess.branch))); // #561
   autonomyGatePayloadVal = autonomyGatePayload(autonomyGate);
   checks.push({ name: 'autonomy granted', ok: autonomyGate.ok, class: autonomyGate.ok ? null : HUMAN_GATED, detail: autonomyGate.detail });
@@ -14424,7 +14435,7 @@ function cmdShipDryJson(opts) {
   // --direct paths. A batch member passes no human door: the batch has no per-member 🚢 clause to
   // name the person on, so such a member lands serially through the door instead.
   const decisionJson = shipDecisionCheck(repoAbs, gh, sess.issues,
-    opts._batchMember ? null : humanDoor.humanDoorFromProcess(process, opts.answeredBy), opts.answeredBy);
+    opts._batchMember ? null : shipDoor(opts, repoAbs, sess.issues), opts.answeredBy);
   if (decisionJson) {
     checks.push({ name: decisionRecord.SHIP_DECISION_ROW, ok: decisionJson.ok, class: decisionJson.class, detail: decisionJson.detail,
       ...(decisionJson.findings.length ? { questions: decisionJson.findings.map((f) => ({ issue: f.issue, url: f.url, verdict: f.verdict, clear: f.clear })) } : {}) });
@@ -14436,7 +14447,7 @@ function cmdShipDryJson(opts) {
   checks.push({ name: 'no new migrations', ok: migOk, class: migOk ? null : HUMAN_GATED,
     detail: migGate.text });
   const loweringJson = shipDataLoweringCheck(repoAbs, target, sess.branch,
-    opts._batchMember ? null : humanDoor.humanDoorFromProcess(process, opts.answeredBy));
+    opts._batchMember ? null : shipDoor(opts, repoAbs, sess.issues));
   if (loweringJson) checks.push({ name: SHIP_DATA_LOWERING_ROW, ok: loweringJson.ok, class: loweringJson.ok ? null : HUMAN_GATED, detail: loweringJson.detail });
 
   const headBranch = git.git(['rev-parse', '--abbrev-ref', 'HEAD'], repoAbs).stdout;
@@ -14983,7 +14994,7 @@ function cmdShipDirect(opts) {
   // earliest claim — by anyone, so the verdict can only err toward refusing (lib/docs-only.js).
   const since = claims.map((c) => c.created).filter(Boolean).sort()[0];
   const autonomyGate = shipAutonomyGate(doc, () => docsOnly.directChanges(git, repoAbs, trunk, since),
-    humanDoor.humanDoorFromProcess(process, opts.answeredBy)); // #525
+    shipDoor(opts, repoAbs, issues)); // #525
   autonomyGatePayloadVal = autonomyGatePayload(autonomyGate);
   checks.push({ name: 'autonomy granted', ok: autonomyGate.ok, class: autonomyGate.ok ? null : HUMAN_GATED, detail: autonomyGate.detail });
 
@@ -15024,7 +15035,7 @@ function cmdShipDirect(opts) {
       : `${checklistFindings.map((f) => `#${f.issue} (${f.unchecked}/${f.total} unticked)`).join(', ')} — no declared remainder` });
 
   // #695: an open needs-decision on any claimed issue refuses the close — same producer as a branch ship.
-  const decisionDirect = shipDecisionCheck(repoAbs, gh, issues, humanDoor.humanDoorFromProcess(process, opts.answeredBy), opts.answeredBy);
+  const decisionDirect = shipDecisionCheck(repoAbs, gh, issues, shipDoor(opts, repoAbs, issues), opts.answeredBy);
   if (decisionDirect) {
     checks.push({ name: decisionRecord.SHIP_DECISION_ROW, ok: decisionDirect.ok, class: decisionDirect.class, detail: decisionDirect.detail });
     opts.decisionDoorEvidence = decisionRecord.shipDecisionEvidence(decisionDirect);
@@ -15362,6 +15373,38 @@ function shipAutonomyGate(doc, readDocsOnly, door = null, readTuning = null) {
       `${tuning ? `not tuning-only: ${tuning.reason}; ` : ''}human door closed: ${door ? door.why : 'not offered'})` };
 }
 
+/**
+ * #790: the human door for one ship — the TTY / COLAB_HUMAN door of #525, plus the owner-answer door
+ * when `--owner-answer` was passed. The service is asked once per target and the verdict kept on
+ * `opts`, so every precondition row and the go itself read the same answer. The ask has no side
+ * effect (the spend is in shipHumanDoorGo); a closed owner-answer door leaves the other doors as
+ * they were, its reason kept for the refusal.
+ */
+function shipDoor(opts, repoAbs, issues) {
+  let oa = null;
+  if (opts.ownerAnswer) {
+    const remote = git.git(['remote', 'get-url', 'origin'], repoAbs);
+    const target = ownerAnswer.shipTarget(remote.ok ? ownerAnswer.slugFromRemoteUrl(remote.stdout) : null, issues);
+    if (!opts._ownerAnswerRead || opts._ownerAnswerRead.target !== target) {
+      opts._ownerAnswerRead = ownerAnswer.verifyOwnerAnswer({
+        cmd: ownerAnswer.commandFromEnv(process.env), target, now: Date.now(),
+        run: (argv) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { status: r.error ? 127 : r.status, stdout: r.stdout }; },
+      });
+    }
+    oa = opts._ownerAnswerRead;
+  }
+  const door = humanDoor.humanDoorFromProcess(process, opts.answeredBy, oa);
+  if (!door.open && oa && !oa.ok) door.why = `${door.why}; owner-answer door (#790): ${oa.reason}`;
+  return door;
+}
+
+/** #790: an owner's "ship" answer is not a decision and does not lower the data bar — those doors stay shut to it. */
+function withoutOwnerAnswer(door) {
+  return door && door.how === 'owner-answer'
+    ? { open: false, how: null, why: 'an owner answer for "ship" does not take an open decision or lower the data bar — that is the human door (#525, #695, #762)' }
+    : door;
+}
+
 /** #525: the human-door refusal lines — what a person runs, never just "a human must". */
 function shipHumanDoorRefusal(gate, selector) {
   const lines = [];
@@ -15406,6 +15449,19 @@ function shipConfirmAtTerminal(question) {
  */
 function shipHumanDoorGo(gate, opts, what) {
   if (gate.via !== 'human') return true;
+  if (gate.human.how === 'owner-answer') {
+    // #790: the spend, once, right before the first write. A refused spend refuses the ship.
+    const spent = ownerAnswer.consumeOwnerAnswer({
+      cmd: ownerAnswer.commandFromEnv(process.env), target: gate.human.target, id: gate.human.answerId,
+      run: (argv) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { status: r.error ? 127 : r.status, stdout: r.stdout }; },
+    });
+    if (!spent.ok) {
+      process.stderr.write(`✗ The owner's answer could not be spent: ${spent.reason}. Nothing was changed. Ask the owner to answer "ship" again and re-run \`colab ship --owner-answer\`, or use the human door: \`COLAB_HUMAN=1 colab ship … --answered-by "<your name>"\`.\n`);
+      return false;
+    }
+    opts.humanDoorEvidence = humanDoor.humanDoorEvidence(gate.human);
+    return true;
+  }
   if (gate.human.how === 'tty' && !shipConfirmAtTerminal(`Human door (#525): ${what}. This is your go — proceed?`)) {
     process.stderr.write('✗ Not confirmed at the terminal. Nothing was changed.\n');
     return false;
@@ -15554,9 +15610,10 @@ function cmdShip(argv) {
     // repeat (`once`), checked here before any git or GitHub call.
     lists: { '--refs': 'refs' },
     once: true,
-    flags: { '--keep-worktree': 'keepWorktree', '--delete-branch': 'deleteBranch', '--keep-branch': 'keepBranch', '--dry': 'dry', '--json': 'json', '--direct': 'direct', '--adopt': 'adopt', '--split': 'split', '-h': 'help', '--help': 'help' },
+    flags: { '--keep-worktree': 'keepWorktree', '--delete-branch': 'deleteBranch', '--keep-branch': 'keepBranch', '--dry': 'dry', '--json': 'json', '--direct': 'direct', '--adopt': 'adopt', '--split': 'split', '--owner-answer': 'ownerAnswer', '-h': 'help', '--help': 'help' },
   });
   if (opts.help) return print(HELP_SHIP);
+  if (opts.ownerAnswer && opts.batch) throw new UserError('--owner-answer opens the door for ONE ship — a --batch member passes no door (#790); ship the members serially, or drop --owner-answer');
   // --json is scoped to --dry only (#77): a machine-readable READ of the preconditions. Reporting
   // the PERFORMED result of a real ship as JSON is a different, not-yet-built feature (see HELP_SHIP)
   // — refuse the combination rather than silently ignore --json on a real ship.
@@ -15649,7 +15706,7 @@ function cmdShip(argv) {
   // ---- (a) AUTONOMY GATE — granted by the repo file, never by the caller ----
   // #345: …or the branch's diff is documentation only, computed here from git — never asserted.
   const autonomyGate = shipAutonomyGate(doc, () => docsOnly.branchChanges(git, repoAbs, target, shipRefFor(repoAbs, sess.branch)),
-    humanDoor.humanDoorFromProcess(process, opts.answeredBy), // #525
+    shipDoor(opts, repoAbs, sess.issues), // #525
     () => configSet.branchTuning(git, repoAbs, target, shipRefFor(repoAbs, sess.branch))); // #561
   if (!autonomyGate.ok) {
     process.stderr.write(`✗ ${shortRepo(repoAbs)} does not grant auto-trunk (project.yml autonomy: ${autonomyGate.declared}).\n`);
@@ -15721,7 +15778,7 @@ function cmdShip(argv) {
   const migGate = shipMigrationGate(repoAbs, gh, target, sess.branch, sess.issues, { handoffRefs: sess.handoffRefs });
   const migOk = migGate.ok;
   checks.push([migOk ? '✓' : '✗', 'no new migrations', migGate.text]);
-  const lowering = shipDataLoweringCheck(repoAbs, target, sess.branch, humanDoor.humanDoorFromProcess(process, opts.answeredBy));
+  const lowering = shipDataLoweringCheck(repoAbs, target, sess.branch, shipDoor(opts, repoAbs, sess.issues));
   const loweringOk = !lowering || lowering.ok;
   if (lowering) checks.push([loweringOk ? '✓' : '✗', SHIP_DATA_LOWERING_ROW, lowering.detail]);
 
@@ -15735,7 +15792,7 @@ function cmdShip(argv) {
 
   // #695: an open needs-decision on any carried issue refuses before the push — the same producer as
   // --dry --json, read now, whatever the coordinator read earlier in its pass.
-  const decisionResult = shipDecisionCheck(repoAbs, gh, sess.issues, humanDoor.humanDoorFromProcess(process, opts.answeredBy), opts.answeredBy);
+  const decisionResult = shipDecisionCheck(repoAbs, gh, sess.issues, shipDoor(opts, repoAbs, sess.issues), opts.answeredBy);
   const decisionOk = !decisionResult || decisionResult.ok;
   if (decisionResult) {
     checks.push([decisionOk ? '✓' : '✗', decisionRecord.SHIP_DECISION_ROW, decisionResult.detail]);

@@ -104,10 +104,13 @@ reads as startable code work again. So in the **same step** as the ship:
   ```sh
   HV=$(gh issue list --state open --search 'in:title "Human verify:"' --json number -q '.[0].number')
   [ -n "$HV" ] || HV=$(gh issue create --title "Human verify: checks waiting on a person" \
-    --label delivery:ops --body $'Each row is a check only a person can run. Tick it when it passes; a failed row becomes a new bug issue.\n' \
-    | sed 's#.*/##')        # also add this repo's human-wait label from `holds:`, if it declares one
-  gh issue comment "$HV" --body $'- [ ] #'"$N"$' — <steps to run>\n  Evidence wanted: <what the person posts back>'
+    --label delivery:ops --body "$(cat templates/human-verify-issue.md)" \
+    | sed 's#.*/##')        # body = the handbook's templates/human-verify-issue.md; also add this repo's human-wait label from `holds:`, if it declares one
+  gh issue comment "$HV" --body $'- [ ] #'"$N"$' — who: <agent|ops|physical|direction> — <steps to run>\n  Evidence wanted: <what the runner posts back>'
   ```
+  `who:` says which seat runs the row (CONVENTIONS.md §5, *Human verify*, #790): `agent` (default — a
+  browser or CLI check), `ops` (a machine or VM), or an owner class (`physical`, `direction`). Only an
+  owner-class row waits for the owner.
   `code-wrap` normally added this row already (#541): if the `Human verify:` issue has a row
   for `#$N`, do not add a second one.
   Stopping once per finished issue is what this replaces.

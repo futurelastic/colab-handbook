@@ -1165,6 +1165,11 @@ Why, with the measurements: [ADR 491](docs/adr/491-human-verify-rationale.md).
   routed to a person and never started as code. Where the repo declares a `holds:` label
   for human-owned waits, that label goes on too.
 - **A row that fails becomes a new bug issue**, linked to the row's source issue. The source issue stays closed.
+- Every row carries a **`who`**: `agent` (a browser or CLI check an agent session can run),
+  `ops` (a machine, a throwaway VM, an ops agent), or an owner class (`physical`, `direction`).
+  The default is `agent`. **Only a row whose `who` is an owner class waits for the owner**; an
+  `agent` or `ops` row is run by that seat, and the result is posted as the row's evidence. The
+  row shape is [`templates/human-verify-issue.md`](templates/human-verify-issue.md) (#790).
 - The person ticks rows off one sitting at a time. When every row is ticked, they close
   the `Human verify:` issue with `colab close`, and the next ship that needs one files a
   fresh one.

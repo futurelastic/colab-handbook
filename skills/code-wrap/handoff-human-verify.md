@@ -42,10 +42,15 @@ needs Windows" is never what makes a check person-only (`CONVENTIONS.md`
    ```sh
    HV=$(gh issue list --state open --search 'in:title "Human verify:"' --json number -q '.[0].number')
    [ -n "$HV" ] || HV=$(gh issue create --title "Human verify: checks waiting on a person" \
-     --label delivery:ops --body $'Each row is a check only a person can run. Tick it when it passes; a failed row becomes a new bug issue.\n' \
-     | sed 's#.*/##')        # also add this repo's human-wait label from `holds:`, if it declares one
-   gh issue comment "$HV" --body $'- [ ] #'"$N"$' — <exact steps to run>\n  Evidence wanted: <what the person posts back>'
+     --label delivery:ops --body "$(cat templates/human-verify-issue.md)" \
+     | sed 's#.*/##')        # body = the handbook's templates/human-verify-issue.md; also add this repo's human-wait label from `holds:`, if it declares one
+   gh issue comment "$HV" --body $'- [ ] #'"$N"$' — who: <agent|ops|physical|direction> — <exact steps to run>\n  Evidence wanted: <what the runner posts back>'
    ```
+   **Name who runs it (`who:`, #790).** `agent` is the default: a check a browser or CLI test can run
+   (a signed-in page, a command against a real service). `ops` is a machine or throwaway VM. Only the
+   owner classes — `physical` (a device in a hand, a lid, a printer) and `direction` (a judgement of
+   look or fit) — wait for the owner. Pick the lowest seat that can run it; a row filed as `physical`
+   that a browser test could run puts the owner in front of a queue for nothing.
    The row must stand alone: the source issue, the **exact** steps (which build, which device or
    account, what to do, what should happen), and the evidence wanted back. "Verify on a real
    device" is not a row. Someone must be able to run it without opening the source issue's thread.

@@ -362,6 +362,7 @@ templates/docs-lint.mjs
 templates/docs-lint.yml
 templates/forgejo-release-auto.yml
 templates/gotchas-d-README.md
+templates/human-verify-issue.md
 templates/identity-vocabulary.example
 templates/instruction-files.yml
 templates/npx-launcher.mjs

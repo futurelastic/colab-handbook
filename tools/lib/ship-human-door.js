@@ -25,11 +25,19 @@ function isAgentShell(env) {
 }
 
 /**
- * @returns {{ open: boolean, how: 'tty'|'colab-human'|null, why: string }}
+ * @returns {{ open: boolean, how: 'tty'|'colab-human'|'owner-answer'|null, why: string }}
  */
-function humanDoorVerdict({ isTTY, colabHuman, answeredBy, agentShell }) {
+function humanDoorVerdict({ isTTY, colabHuman, answeredBy, agentShell, ownerAnswer = null }) {
   if (colabHuman && answeredBy) {
     return { open: true, how: 'colab-human', why: `COLAB_HUMAN=1, answered by ${answeredBy}` };
+  }
+  // #790: the owner already answered "ship this" through the owner-answer service — verified, for
+  // this target, unexpired, unconsumed (lib/ship-owner-answer.js). Before the refusals below: an
+  // agent shell with no terminal is exactly who this door is for. It carries the answer's id so
+  // the go can spend it once.
+  if (ownerAnswer && ownerAnswer.ok) {
+    return { open: true, how: 'owner-answer', why: `the owner's answer ${ownerAnswer.id}, given by ${ownerAnswer.answeredBy}, for ${ownerAnswer.target}`,
+      answerId: ownerAnswer.id, answeredBy: ownerAnswer.answeredBy, target: ownerAnswer.target };
   }
   if (colabHuman && !answeredBy) {
     return { open: false, how: null, why: 'COLAB_HUMAN=1 also needs --answered-by "<name>"' };
@@ -44,8 +52,9 @@ function humanDoorVerdict({ isTTY, colabHuman, answeredBy, agentShell }) {
 }
 
 /** Read the door's inputs from a real process. */
-function humanDoorFromProcess(proc, answeredBy) {
+function humanDoorFromProcess(proc, answeredBy, ownerAnswer = null) {
   return humanDoorVerdict({
+    ownerAnswer,
     isTTY: !!(proc.stdin.isTTY && proc.stdout.isTTY),
     colabHuman: proc.env.COLAB_HUMAN === '1',
     answeredBy: answeredBy || null,
@@ -62,12 +71,14 @@ function humanDoorCommands(selector) {
   return [
     `at your own terminal:  colab ship${sel}          (asks you to confirm)`,
     `or, non-interactive:   COLAB_HUMAN=1 colab ship${sel} --answered-by "<your name>"`,
+    `or, once the owner has answered "ship" for this change:   colab ship${sel} --owner-answer   (needs COLAB_OWNER_ANSWER_CMD, #790)`,
   ];
 }
 
 /** The clause the 🚢 / ✅ evidence comment carries when the human door opened the gate. */
 function humanDoorEvidence(door) {
   if (!door || !door.open) return '';
+  if (door.how === 'owner-answer') return ` · merged through the owner-answer door (#790): ${door.why}, consumed`;
   return door.how === 'tty'
     ? ' · merged through the human door (#525): a person confirmed at an interactive terminal'
     : ` · merged through the human door (#525): ${door.why}`;
