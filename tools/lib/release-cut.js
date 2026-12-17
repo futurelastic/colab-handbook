@@ -854,10 +854,96 @@ const SQL_DOWN_MARKER = /^\s*--\s*(\+(migrate|goose)\s+down|migrate:down)\b/i;
 const SQL_DOWN_FILE = /\.down\.sql$/i;
 
 /**
+ * #792: blank SQL comments (`--` to end of line, and `/*` block comments) outside `'…'`/`"…"` strings,
+ * keeping every newline so line numbers stay true. Fails CLOSED: a `/*` whose closing marker is not
+ * in `text` (a block comment opened outside the lines read) is left as code, never blanked.
+ */
+function stripSqlComments(text) {
+  const s = String(text);
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "'" || ch === '"') {
+      out += ch;
+      i += 1;
+      while (i < s.length) {
+        const c = s[i];
+        out += c;
+        i += 1;
+        if (c === ch) {
+          if (s[i] === ch) { out += s[i]; i += 1; continue; } // '' inside a SQL string
+          break;
+        }
+      }
+      continue;
+    }
+    if (ch === '-' && s[i + 1] === '-') {
+      while (i < s.length && s[i] !== '\n') { out += ' '; i += 1; }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2);
+      if (end === -1) { out += ch; i += 1; continue; } // fail closed
+      for (let j = i; j < end + 2; j += 1) out += s[j] === '\n' ? '\n' : ' ';
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * #792: a non-`.sql` source file (a declared schema in TypeScript, say) carries its SQL in string
+ * literals and documents rollbacks in `//` or `/*` block comments. Blank source comments while
+ * respecting string literals (`'…'`, `"…"`, `` `…` ``), keeping every newline so line numbers stay
+ * true. Same fail-closed rule as stripSqlComments: a `/*` whose closing marker is absent is read as code.
+ */
+function stripSourceComments(text) {
+  const s = String(text);
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "'" || ch === '"' || ch === '`') {
+      out += ch;
+      i += 1;
+      while (i < s.length) {
+        const c = s[i];
+        out += c;
+        i += 1;
+        if (c === '\\' && i < s.length) { out += s[i]; i += 1; continue; }
+        if (c === ch) break;
+      }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '/') {
+      while (i < s.length && s[i] !== '\n') { out += ' '; i += 1; }
+      continue;
+    }
+    if (ch === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2);
+      if (end === -1) { out += ch; i += 1; continue; } // fail closed
+      for (let j = i; j < end + 2; j += 1) out += s[j] === '\n' ? '\n' : ' ';
+      i = end + 2;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+/**
  * The SQL a migration runs: every line outside a Down section, `--` comment lines (markers included)
  * blanked — Prisma labels its statements `-- DropIndex`. Skipped lines are blanked, not removed, so
  * line numbers stay true and a statement split across lines (`DROP\n  TABLE`) still matches, as it
- * did when the whole file was read. `sections[i]` = the section line i+1 sits in.
+ * did when the whole file was read. `sections[i]` = the section line i+1 sits in. #792: SQL comments
+ * (inline `--` and `/*` blocks, outside quotes) are blanked too; a source file's own `//` and `/*`
+ * comments were already blanked by stripSourceComments before this, and its SQL template strings are
+ * SQL comments the same way.
  */
 function sqlUpText(text) {
   let section = 'pre';
@@ -867,8 +953,8 @@ function sqlUpText(text) {
     else if (SQL_UP_MARKER.test(l)) section = 'up';
     sections.push(section);
     return section === 'down' || /^\s*--/.test(l) ? '' : l;
-  });
-  return { joined: kept.join('\n'), sections };
+  }).join('\n');
+  return { joined: stripSqlComments(kept), sections };
 }
 
 // #709: SQLite cannot widen a CHECK or change a column's type in place, so the documented way
@@ -1111,7 +1197,8 @@ function schemaVerdictCore(changes, since, declared, layout, none, missing) {
   const rebuilds = [];
   // `lineOf` maps a line of `text` to the file's own line — a declared schema file is read by its added lines.
   const noteRebuilds = (path, text, lineOf = (n) => n) => {
-    for (const r of sqlRebuilds(sqlUpText(text).joined)) rebuilds.push({ path, ...r, line: lineOf(r.line) });
+    const read = /\.sql$/i.test(path) ? text : stripSourceComments(text);
+    for (const r of sqlRebuilds(sqlUpText(read).joined)) rebuilds.push({ path, ...r, line: lineOf(r.line) });
   };
   for (const c of migrations) {
     const st = String(c.status || '').charAt(0);
@@ -1165,7 +1252,8 @@ function schemaFileFinding(c) {
   let lines = Array.isArray(c.added) ? c.added : null;
   if (!lines && st === 'A' && typeof c.content === 'string') lines = c.content.split('\n').map((text, i) => ({ line: i + 1, text }));
   if (!lines) return `${c.path}: the lines this change added could not be read — an unread schema change is not an additive one`;
-  const m = sqlDestructive(lines.map((l) => l.text).join('\n'));
+  const raw = lines.map((l) => l.text).join('\n');
+  const m = sqlDestructive(/\.sql$/i.test(c.path) ? raw : stripSourceComments(raw));
   if (!m) return null;
   const at = lines[m.line - 1];
   return `${c.path}:${at ? at.line : '?'}: \`${m.statement}\` added`;
