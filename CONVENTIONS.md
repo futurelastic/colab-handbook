@@ -2275,7 +2275,9 @@ classes it serves, and hosts can change without any workflow changing.
 1. **Need first, then ref.** `e2e`, `browser` and `load` follow the job wherever it runs; any
    other job takes `quick` or `full` on a branch and `trunk` on trunk (one `github.ref` expression).
 2. **Restricted lanes stay outside the classes**: deploy, publish/signing, `xserver`, and the
-   Windows and macOS lanes keep their own labels.
+   Windows and macOS lanes keep their own labels. A job that runs `docker` must name a `docker`
+   label in `runs-on` too (for example `[self-hosted, linux, docker]`) — never rely on a pool
+   label alone, or an image-building deploy matches a docker-less runner and fails at random.
 3. **A repo above ~1,000 job-minutes a day gets a capped lane**: `[self-hosted, <repo-lane>, <class>]`.
 4. **Names are short and lowercase, and never name a machine or a site.**
 5. **The templates still default to `ubuntu-latest`**, which a public repo keeps

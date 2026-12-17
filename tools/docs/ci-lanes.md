@@ -218,7 +218,7 @@ ships `ubuntu-latest`, and each `runs-on` line's `EDIT:` names its class):
 | a service-container job (the Laravel database, the migration round-trip) | `e2e`, on every ref |
 | the heavy lane's suite (`*-heavy.yml`) | `e2e` with service containers, `browser` when browser-driven, else `trunk` |
 | the heavy lane's `plan`, `secrets`, `report`, and the release jobs (`release-tag.yml`, `release-auto.yml`) | `trunk` — they run only on trunk or a tag |
-| deploy, publish/signing, `deploy-xserver.yml`, Windows/macOS builds | their own restricted label, outside the classes |
+| deploy, publish/signing, `deploy-xserver.yml`, Windows/macOS builds | their own restricted label, outside the classes; a job that runs `docker` also names a `docker` label, for example `[self-hosted, linux, docker]`, never a pool label alone |
 
 The ref expression, for a job that takes `trunk` on trunk and `full` elsewhere:
 

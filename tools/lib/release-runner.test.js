@@ -69,6 +69,20 @@ test('the template carries the RUNNERS section and points both EDIT points at it
   assert.match(TEMPLATE, /EDIT: the same label as `release` above — PRIVATE repo → self-hosted/);
 });
 
+test('#789: the deploy EDIT point and RUNNERS state the docker-label rule', () => {
+  const deploy = TEMPLATE.slice(TEMPLATE.indexOf('\n  deploy:\n'));
+  assert.match(deploy, /^ {4}runs-on: ubuntu-latest # EDIT: the runner your deploy needs.*`docker` MUST name a `docker` label.*\[self-hosted, linux, docker\]/m);
+  const runners = TEMPLATE.slice(TEMPLATE.indexOf('# RUNNERS —'), TEMPLATE.indexOf('\nname: Release'));
+  assert.match(runners, /a job that runs `docker` MUST name a `docker` label/);
+  assert.match(runners, /\[self-hosted, linux, docker\]/);
+  const conventions = fs.readFileSync(path.join(REPO_ROOT, 'CONVENTIONS.md'), 'utf8');
+  const classes = conventions.slice(conventions.indexOf('### Runner classes'), conventions.indexOf('### Toolchain versions'));
+  assert.match(classes, /A job that runs `docker` must name a `docker`\s+label in `runs-on`/);
+  for (const f of ['templates/README.md', 'tools/docs/ci-lanes.md']) {
+    assert.match(fs.readFileSync(path.join(REPO_ROOT, f), 'utf8'), /`docker` label/, f);
+  }
+});
+
 test('private repo + template copy unedited → one advisory per hosted job, npm exempt, label suggested from ci.yml', () => {
   const r = reader({ '.github/workflows/ci.yml': CI_SELF, '.github/workflows/release-auto.yml': TEMPLATE });
   const out = rr.findings({ ...r, visibility: 'private' });
