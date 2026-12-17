@@ -63,6 +63,12 @@ picks one shape. Every profile keeps the light lane on session branches; ship, r
   since the cut, and it tests more than a candidate owes — is set aside, as `colab ship` sets it aside
   for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. A candidate whose only
   heavy run is a nightly reads "no heavy run yet" and prints the start command.
+- **On a Forgejo remote the heavy lane is read through the forge (#783).** The workflow file is looked
+  for in `.forgejo/workflows/` first, then `.github/workflows/`; its runs are matched by that file and
+  read from the forge's runs list, because a `workflow_dispatch` run posts no commit status. `colab`
+  does not dispatch it there: the "start it" hint is the forge's dispatch call (`POST
+  …/actions/workflows/<file>/dispatches`, the token named by its env var), never `gh workflow run`. The
+  release rows keep #776's rule — a dispatch run still never clears a failed `ci-green` / `full-suite`.
 - **`exposure: live` without `deploy: tag` may only declare `gated` or `promote`**: `qualify` and
   `release-heavy` allow a heavy-red trunk, and there the promotion deploys it. The audit fails it.
 - **`release-heavy` is the higher-risk choice**: a red found late implicates the whole range, its

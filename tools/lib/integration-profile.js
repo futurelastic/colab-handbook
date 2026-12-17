@@ -37,6 +37,8 @@ const HEAVY_KEY = 'heavy-workflow';
 const PROFILES = Object.freeze(['gated', 'qualify', 'release-heavy', 'promote']);
 const DEFAULT_PROFILE = 'release-heavy';
 const DEFAULT_HEAVY_WORKFLOW = 'ci-heavy.yml';
+const GITHUB_WORKFLOW_DIR = '.github/workflows';
+const FORGEJO_WORKFLOW_DIR = '.forgejo/workflows';
 
 function hasKey(doc, key) {
   return !!doc && Object.prototype.hasOwnProperty.call(doc, key) && doc[key] !== null && doc[key] !== undefined && doc[key] !== '';
@@ -114,15 +116,24 @@ function liveRestriction({ profile, declared, exposure, deploy }) {
 }
 
 /**
+ * #783: the folders the heavy workflow may live in at a sha, in the order they are tried. A GitHub
+ * remote reads `.github/workflows` only; a forge remote tries its own `.forgejo/workflows` first, then
+ * `.github/workflows` (Forgejo runs those too — the folder the adopter already has). Pure.
+ */
+function heavyWorkflowDirs(forge) {
+  return forge ? [FORGEJO_WORKFLOW_DIR, GITHUB_WORKFLOW_DIR] : [GITHUB_WORKFLOW_DIR];
+}
+
+/**
  * The gate a `colab ship` landing must pass under the profile, given the heavy verdict at the
  * candidate. Only `gated` gates a landing; every other profile returns null (ship reads the light
  * lane exactly as before). `docsOnly` landings never wait on CI (#606) and are exempt here too.
  *   → null | { ok, action: 'pass'|'dispatch'|'wait'|'refuse', detail }
  */
-function landingGate({ profile, docsOnly = false, heavyPresent, verdict, file, at }) {
+function landingGate({ profile, docsOnly = false, heavyPresent, verdict, file, at, path }) {
   if (profile !== 'gated' || docsOnly) return null;
   if (!heavyPresent) {
-    return { ok: false, action: 'refuse', detail: `${KEY}: gated, but no .github/workflows/${file} at ${at} — gated lands only on a green heavy run, and there is no heavy lane to run (add one from templates/ci-<stack>-heavy.yml, or name it with ${HEAVY_KEY}:)` };
+    return { ok: false, action: 'refuse', detail: `${KEY}: gated, but no ${path || `${GITHUB_WORKFLOW_DIR}/${file}`} at ${at} — gated lands only on a green heavy run, and there is no heavy lane to run (add one from templates/ci-<stack>-heavy.yml, or name it with ${HEAVY_KEY}:)` };
   }
   const v = verdict || { state: 'unread', why: 'not read' };
   const link = v.url ? ` (${v.url})` : '';
@@ -165,9 +176,23 @@ function takesRefInput(inputs) {
  * declares that input (`input` defaults to `ref`). Without it, `--ref` alone is what checks out the
  * code, which for a tag or a branch head is the same commit.
  */
-function heavyStartCommand({ file, ref, input, inputs }) {
+function heavyStartCommand({ file, ref, input, inputs, forge }) {
+  if (forge) return forgeHeavyStartCommand({ file, ref, input, inputs, forge });
   const base = `gh workflow run ${file} --ref ${ref}`;
   return takesRefInput(inputs) ? `${base} -f ref=${input || ref}` : base;
+}
+
+/**
+ * #783: the forge's start command — `gh workflow run` cannot work on a Forgejo remote. The dispatch API
+ * (`POST /repos/<owner>/<repo>/actions/workflows/<file>/dispatches`), the token named by ENV VAR (never
+ * its value), `inputs.ref` only where the workflow declares it (the same #660 rule), and the web UI as
+ * the other way. `forge` is `{ api, owner, repo, tokenEnv }` (tracker.js engineFromConfig). Pure.
+ */
+function forgeHeavyStartCommand({ file, ref, input, inputs, forge }) {
+  const body = takesRefInput(inputs) ? { ref, inputs: { ref: input || ref } } : { ref };
+  const api = String(forge.api || '').replace(/[/]+$/, '');
+  const url = `${api}/repos/${forge.owner}/${forge.repo}/actions/workflows/${file}/dispatches`;
+  return `curl -fsS -X POST -H "Authorization: token $${forge.tokenEnv || 'FORGEJO_TOKEN'}" -H 'Content-Type: application/json' -d '${JSON.stringify(body)}' ${url}  (or Actions → ${file} → Run workflow in the web UI)`;
 }
 
 /**
@@ -179,11 +204,11 @@ function heavyStartCommand({ file, ref, input, inputs }) {
  * candidate; by hand: the printed command).
  *   → { ok, pending, detail }
  */
-function releaseHeavyCondition({ present, file, verdict, at, ref, inputs }) {
-  if (!present) return { ok: true, pending: false, detail: `no .github/workflows/${file} at ${at} — no heavy lane in this repo, nothing to gate` };
+function releaseHeavyCondition({ present, file, verdict, at, ref, inputs, path, forge }) {
+  if (!present) return { ok: true, pending: false, detail: `no ${path || `${GITHUB_WORKFLOW_DIR}/${file}`} at ${at} — no heavy lane in this repo, nothing to gate` };
   const v = verdict || { state: 'unread', why: 'not read' };
   const link = v.url ? ` (${v.url})` : '';
-  const start = heavyStartCommand({ file, ref: ref || '<the candidate tag>', inputs });
+  const start = heavyStartCommand({ file, ref: ref || '<the candidate tag>', inputs, forge });
   if (v.state === 'green') return { ok: true, pending: false, detail: `heavy lane green at ${at}${link}` };
   if (v.state === 'red') return { ok: false, pending: false, detail: `heavy lane red at ${at}${link} — a final needs it green at this exact sha: re-run it green, or cut a new candidate` };
   if (v.state === 'pending') return { ok: false, pending: true, detail: `heavy lane still running at ${at}${link} — no final until it is green` };
@@ -194,5 +219,5 @@ function releaseHeavyCondition({ present, file, verdict, at, ref, inputs }) {
 module.exports = {
   KEY, HEAVY_KEY, PROFILES, DEFAULT_PROFILE, DEFAULT_HEAVY_WORKFLOW,
   parseProfile, parseHeavyWorkflow, heavyVerdict, withoutScheduledRows, liveRestriction, landingGate, waveVerdict, releaseHeavyCondition,
-  takesRefInput, heavyStartCommand,
+  takesRefInput, heavyStartCommand, heavyWorkflowDirs, GITHUB_WORKFLOW_DIR, FORGEJO_WORKFLOW_DIR,
 };
