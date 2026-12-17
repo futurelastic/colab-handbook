@@ -350,6 +350,49 @@ test('schema #545: an added golang-migrate .down.sql is a rollback file — exem
   assert.strictEqual(upDrop.ok, false);
 });
 
+// ---- #792: comments beside a migration are not statements ---------------------------------------
+
+test('#792 schema: a destructive keyword only inside a source comment is not a finding', () => {
+  const d = ['server/db.ts'];
+  const added = [
+    { line: 20, text: '// rollback: DROP TABLE accounts; PRAGMA user_version = 3' },
+    { line: 21, text: '/* manual rollback:' },
+    { line: 22, text: '   DROP TABLE accounts;' },
+    { line: 23, text: '   ALTER TABLE users RENAME TO users_old; */' },
+    { line: 24, text: 'db.exec(`CREATE TABLE accounts (id INTEGER PRIMARY KEY);' },
+    { line: 25, text: '-- rollback: DROP TABLE accounts;`);' },
+  ];
+  const v = rc.schemaVerdict([{ status: 'M', path: 'server/db.ts', content: null, added }], 'v1.2.0', d);
+  assert.strictEqual(v.ok, true, v.detail);
+  assert.match(v.detail, /none destructive/);
+});
+
+test('#792 schema: a destructive keyword in a real statement still refuses, naming file:line', () => {
+  const d = ['server/db.ts'];
+  const added = [
+    { line: 10, text: '// rollback: DROP TABLE accounts;' },
+    { line: 11, text: 'db.exec(`CREATE TABLE accounts (id INTEGER PRIMARY KEY);' },
+    { line: 12, text: 'DROP TABLE accounts_old;`);' },
+  ];
+  const v = rc.schemaVerdict([{ status: 'M', path: 'server/db.ts', content: null, added }], 'v1.2.0', d);
+  assert.strictEqual(v.ok, false);
+  assert.match(v.detail, /server\/db\.ts:12: `DROP TABLE` added/);
+});
+
+test('#792 schema: an unclosed /* in the added lines is read as code, never open; SQL -- comments are ignored', () => {
+  const d = ['server/db.ts'];
+  const unclosed = [
+    { line: 5, text: '/* opened in a line outside the hunk' },
+    { line: 6, text: 'DROP TABLE legacy;' },
+  ];
+  const v = rc.schemaVerdict([{ status: 'M', path: 'server/db.ts', content: null, added: unclosed }], 'v1.2.0', d);
+  assert.strictEqual(v.ok, false);
+  assert.match(v.detail, /server\/db\.ts:6: `DROP TABLE` added/);
+  const sql = rc.schemaVerdict([{ status: 'A', path: 'prisma/migrations/20261217/migration.sql',
+    content: "CREATE TABLE a (id INT); -- DROP TABLE legacy;\nINSERT INTO a VALUES ('a -- b');\n" }], 'v1.2.0');
+  assert.strictEqual(sql.ok, true, sql.detail);
+});
+
 // ---- switches ---------------------------------------------------------------------------------
 
 const issue = (number, state, body, stateReason = state === 'CLOSED' ? 'COMPLETED' : null) => ({ number, state, stateReason, body });
