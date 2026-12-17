@@ -250,8 +250,11 @@
 #   private / internal repo   `decide`, `release` and `npm-record` run on the trunk class, `[self-hosted,
 #                             trunk]` — the class your ci.yml's trunk jobs use (CONVENTIONS.md §7,
 #                             "Runner classes"); `deploy`, if you enable it, on its own restricted
-#                             deploy label. The runner needs git, node, gh and jq on its PATH
-#                             (GitHub-hosted images have all four).
+#                             deploy label — and a job that runs `docker` MUST name a `docker` label in
+#                             `runs-on` too, e.g. `[self-hosted, linux, docker]`, never a pool label
+#                             alone (a shared pool's label set can match docker-less runners, so an
+#                             image-building deploy fails at random). The runner needs git, node, gh
+#                             and jq on its PATH (GitHub-hosted images have all four).
 #   public repo               `ubuntu-latest` is fine — hosted minutes are free there.
 #   the `npm` job             GitHub-hosted on every repo: npm trusted publishing requires it. It only
 #                             runs on a public repo (a private one is refused outright, #432), so it
@@ -1299,7 +1302,7 @@ jobs:
     name: Deploy the final (deploy-tag-fast)
     needs: release
     if: needs.release.outputs.deploy-tag != ''
-    runs-on: ubuntu-latest # EDIT: the runner your deploy needs — self-hosted on a PRIVATE repo (RUNNERS, above).
+    runs-on: ubuntu-latest # EDIT: the runner your deploy needs — self-hosted on a PRIVATE repo; a job that runs `docker` MUST name a `docker` label too, e.g. [self-hosted, linux, docker], never rely on a pool label alone (RUNNERS, above).
     environment: production # EDIT: the GitHub environment holding your deploy secrets, or remove.
     permissions:
       contents: read # check out the tag
