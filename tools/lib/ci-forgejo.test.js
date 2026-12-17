@@ -542,3 +542,30 @@ test('#781 setAsideForTrunk is pure and reads the workflow name off the context 
   assert.strictEqual(r.setAside.length, 1);
   assert.strictEqual(JSON.stringify(rows), copy);
 });
+
+// ---- #783: the heavy lane's runs on a forge ----------------------------------------------------------
+
+const HSHA = 'c'.repeat(40);
+const hrun = (index, workflow, event, status, extra = {}) => ({ id: 9000 + index, index_in_repo: index, workflow_id: workflow, event, status, commit_sha: HSHA, html_url: `https://forge.example/acme/app/actions/runs/${index}`, created: '2026-12-08T05:00:00Z', ...extra });
+
+test('#783 heavyRowsFromRuns: one workflow file, GitHub run-row shape, finished vs in flight', () => {
+  const rows = forgejo.heavyRowsFromRuns([
+    hrun(1, 'ci-heavy.yml', 'workflow_dispatch', 'success'),
+    hrun(2, 'ci-heavy.yml', 'schedule', 'running'),
+    hrun(3, 'ci.yml', 'push', 'failure'),
+    hrun(4, '.forgejo/workflows/ci-heavy.yml@refs/heads/main', 'workflow_dispatch', 'failure'),
+    hrun(5, 'ci-heavy.yml', 'workflow_dispatch', 'success', { commit_sha: 'd'.repeat(40) }),
+  ], 'ci-heavy.yml', { sha: HSHA });
+  assert.deepStrictEqual(rows.map((r) => [r.databaseId, r.status, r.conclusion, r.event]), [
+    [1, 'completed', 'success', 'workflow_dispatch'],
+    [2, 'in_progress', '', 'schedule'],
+    [4, 'completed', 'failure', 'workflow_dispatch'],
+  ]);
+  assert.strictEqual(rows[0].url, 'https://forge.example/acme/app/actions/runs/1');
+  assert.strictEqual(rows[0].createdAt, '2026-12-08T05:00:00Z');
+});
+
+test('#783 heavyRowsFromRuns: an unreadable list is null (never "no heavy run"); no run of the file is an empty list', () => {
+  assert.strictEqual(forgejo.heavyRowsFromRuns(null, 'ci-heavy.yml'), null);
+  assert.deepStrictEqual(forgejo.heavyRowsFromRuns([hrun(1, 'ci.yml', 'push', 'success')], 'ci-heavy.yml'), []);
+});

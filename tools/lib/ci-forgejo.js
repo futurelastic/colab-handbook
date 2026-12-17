@@ -341,6 +341,50 @@ function setAsideForTrunk(rows, runs, { policy = null, sha = null, refKindOf = (
   return { counted, setAside, unreadRef };
 }
 
+/**
+ * #783: a Forgejo workflow RUN's file name — `workflow_id` is the file (`ci-heavy.yml`); tolerate a
+ * directory prefix or an `@ref` suffix some versions add. '' when it names nothing. Pure.
+ */
+function runWorkflowFile(run) {
+  const w = String((run && run.workflow_id) || '').split('@')[0];
+  return w.split('/').pop() || '';
+}
+
+/**
+ * #783: the heavy lane's runs at `sha` in the GitHub run-row shape `integrationProfile.heavyVerdict` reads
+ * (`{status, conclusion, createdAt, updatedAt, databaseId, workflowName, event, url, headSha}`), from the
+ * Forgejo `workflow_runs` list. A heavy run is found by its workflow FILE (`file`, bare name): a
+ * `workflow_dispatch` run posts no commit status, so the status rows the CI verdict reads can never show
+ * it. Forgejo's run `status` carries the outcome: success / failure / cancelled / skipped are finished,
+ * anything else (running, waiting, blocked …) is in flight. `runs` null (unread) → null, never "none".
+ * `workflowName` is the file, which is how the caller's `name:` filter is bypassed on a forge. Pure.
+ */
+function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
+  if (!Array.isArray(runs)) return null;
+  const want = sha ? String(sha).toLowerCase() : null;
+  const base = String(file || '').split('/').pop();
+  const out = [];
+  for (const r of runs) {
+    if (!r || typeof r !== 'object') continue;
+    if (want && r.commit_sha && String(r.commit_sha).toLowerCase() !== want) continue;
+    if (runWorkflowFile(r) !== base) continue;
+    const st = String(r.status || '').toLowerCase();
+    const done = st === 'success' || st === 'failure' || st === 'cancelled' || st === 'skipped';
+    out.push({
+      workflowName: base,
+      headSha: r.commit_sha || want,
+      event: r.event || null,
+      status: done ? 'completed' : 'in_progress',
+      conclusion: done ? st : '',
+      createdAt: r.created || r.started || null,
+      updatedAt: r.updated || r.stopped || r.created || null,
+      databaseId: r.index_in_repo !== undefined && r.index_in_repo !== null ? r.index_in_repo : (r.id === undefined ? null : r.id),
+      url: r.html_url || null,
+    });
+  }
+  return out;
+}
+
 /** The status rows for `sha` from a sequence of combined-status pages, or null when any page failed. Pure. */
 function rowsFromPages(sha, pages) {
   const rows = [];
@@ -523,6 +567,16 @@ function create(repoAbs, eng) {
     },
 
     /**
+     * #783, not contract: the runs of ONE workflow file at `sha` (heavyRowsFromRuns' shape), or null when
+     * the runs read failed. A dispatched heavy run posts no commit status, so this reads the runs list.
+     */
+    heavyRunsAt: (sha, file) => {
+      const full = fullOf(sha);
+      return full ? heavyRowsFromRuns(runsAt(full), file, { sha: full }) : null;
+    },
+
+
+    /**
      * #681, not contract: the status rows at `sha` (statusRow's shape), or null when the read failed.
      * #776: a failed row is cleared only by a green run of a verifying event (see the header).
      */
@@ -690,5 +744,5 @@ function notGreen(rows) {
     .map((x) => ({ name: x.workflowName || 'unnamed', status: x.status, conclusion: x.conclusion || null }));
 }
 
-module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
+module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, heavyRowsFromRuns, runWorkflowFile, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
   associationFrom, labelAddersFrom, PAGE_LIMIT };

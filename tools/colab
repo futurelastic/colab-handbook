@@ -2317,7 +2317,7 @@ function releaseCutRun(argv) {
   let heavy = null;
   if (fast || library) {
     const lane = heavyLaneAt(repoAbs, doc, sha);
-    heavy = integrationProfile.releaseHeavyCondition({ present: lane.present, file: lane.file, verdict: lane.verdict, at: `main@${shortSha(sha)}`, ref: 'main', inputs: lane.inputs });
+    heavy = integrationProfile.releaseHeavyCondition({ present: lane.present, file: lane.file, verdict: lane.verdict, at: `main@${shortSha(sha)}`, ref: 'main', inputs: lane.inputs, path: lane.path, forge: lane.forge });
     if (lane.present && lane.verdict.state === 'none' && opts.auto && !opts.dry) dispatchHeavyLane(repoAbs, lane.file, 'main', sha, lane.inputs);
   }
 
@@ -2693,7 +2693,7 @@ function readRegressionEdges(repoAbs, num) {
 function releaseHeavyFact(repoAbs, doc, cand) {
   // #772: at a candidate the scheduled nightly is set aside — only the candidate's own runs vouch for it.
   const lane = heavyLaneAt(repoAbs, doc, cand.sha, { vouching: true });
-  return integrationProfile.releaseHeavyCondition({ present: lane.present, file: lane.file, verdict: lane.verdict, at: `${cand.tag}@${shortSha(cand.sha)}`, ref: cand.tag, inputs: lane.inputs });
+  return integrationProfile.releaseHeavyCondition({ present: lane.present, file: lane.file, verdict: lane.verdict, at: `${cand.tag}@${shortSha(cand.sha)}`, ref: cand.tag, inputs: lane.inputs, path: lane.path, forge: lane.forge });
 }
 
 function cmdReleaseFinalize(argv) {
@@ -16995,22 +16995,42 @@ function shipBatchLaneCheck(repoAbs, doc, trunk, target, gh, ciResult = null) {
  */
 function heavyLaneAt(repoAbs, doc, sha, { vouching = false } = {}) {
   const file = integrationProfile.parseHeavyWorkflow(doc).file;
-  const rel = `.github/workflows/${file}`;
+  // #783: on a forge remote the workflow is looked for under `.forgejo/workflows/` first, then
+  // `.github/workflows/`, and its runs are read through the forge's runs API (GitHub's `gh run list` is
+  // GitHub-only, so a forge run was never seen). `lane.path` is what a message names.
+  const forge = forgeCi(repoAbs);
+  const dirs = integrationProfile.heavyWorkflowDirs(!!forge);
+  let rel = dirs[0] + '/' + file;
+  let path = forge ? dirs.map((d) => `${d}/${file}`).join(' (or ') + ')' : rel;
   let present = false, name = rel, inputs = null;
   if (sha) {
     if (!git.git(['cat-file', '-e', `${sha}^{commit}`], repoAbs).ok) git.git(['fetch', '--quiet', git.remoteFor(repoAbs) || 'origin', sha], repoAbs);
-    const show = git.git(['show', `${sha}:${rel}`], repoAbs);
-    if (show.ok) {
+    for (const d of dirs) {
+      const show = git.git(['show', `${sha}:${d}/${file}`], repoAbs);
+      if (!show.ok) continue;
       present = true;
+      rel = `${d}/${file}`; path = rel; name = rel;
       const t = verifyRuns.workflowTriggers(show.stdout);
       if (t && t.name) name = t.name; // GitHub names a workflow with no `name:` by its file path
       inputs = workflowTriggers.workflowDispatchInputs(show.stdout); // #660: which -f flags it accepts
+      break;
     }
   }
-  const rows = present ? git.ghRunsAtCommit(repoAbs, sha) : [];
-  let heavyRows = Array.isArray(rows) ? rows.filter((r) => (r.workflowName || '') === name) : null;
+  let heavyRows;
+  if (!present) heavyRows = [];
+  else if (forge) heavyRows = forge.heavyRunsAt(sha, file); // already this workflow's runs, matched by file
+  else {
+    const rows = git.ghRunsAtCommit(repoAbs, sha);
+    heavyRows = Array.isArray(rows) ? rows.filter((r) => (r.workflowName || '') === name) : null;
+  }
   if (vouching) heavyRows = integrationProfile.withoutScheduledRows(heavyRows); // #772: a nightly at the sha vouches for nothing
-  return { file, name, present, inputs, verdict: integrationProfile.heavyVerdict(heavyRows) };
+  return { file, name, path, present, inputs, forge: forge ? forgeLaneInfo(repoAbs) : null, verdict: integrationProfile.heavyVerdict(heavyRows) };
+}
+
+/** #783: what the forge start command needs — the API base, repo and the NAME of the token's env var. */
+function forgeLaneInfo(repoAbs) {
+  const eng = forgeEngine(repoAbs);
+  return { api: eng.api, owner: eng.owner, repo: eng.repo, tokenEnv: eng.tokenEnv };
 }
 
 /**
@@ -17029,7 +17049,7 @@ function shipHeavyGate(repoAbs, doc, branch, { docsOnlyApplies = false, batchMem
     return { ok: false, action: 'wait', detail: `integration-profile: gated — local ${branch} has commits the remote head ${shortSha(sha)} does not; the heavy lane would test the wrong code (push it)`, sha: null, file: null };
   }
   const lane = heavyLaneAt(repoAbs, doc, sha);
-  const gate = integrationProfile.landingGate({ profile, heavyPresent: lane.present, verdict: lane.verdict, file: lane.file, at });
+  const gate = integrationProfile.landingGate({ profile, heavyPresent: lane.present, verdict: lane.verdict, file: lane.file, at, path: lane.path });
   return { ...gate, sha, file: lane.file, name: lane.name, inputs: lane.inputs };
 }
 
@@ -17039,6 +17059,10 @@ function shipHeavyGate(repoAbs, doc, branch, { docsOnlyApplies = false, batchMem
  * sha by heavyLaneAt); a repo's own copy may not, and GitHub answers an undeclared input with a 422.
  */
 function dispatchHeavyLane(repoAbs, file, ref, sha, inputs) {
+  if (forgeCi(repoAbs)) { // #783: `gh workflow run` cannot reach a forge — print the forge's own start command, never run it
+    warn(`  ${file} is not dispatched from here on a forge remote — start it yourself: ${integrationProfile.heavyStartCommand({ file, ref, input: sha, inputs, forge: forgeLaneInfo(repoAbs) })}`);
+    return false;
+  }
   const d = git.ghWorkflowDispatch(repoAbs, file, ref, integrationProfile.takesRefInput(inputs) ? { ref: sha } : {});
   if (d.ok) print(`  ↻ dispatched ${file} on ${ref} at ${shortSha(sha)} (#610) — wait with \`gh run watch\` (bounded, B1a), then run this command again.`);
   else warn(`  ${file} could NOT be dispatched (${d.detail}) — run it yourself: ${integrationProfile.heavyStartCommand({ file, ref, input: sha, inputs })}`);
@@ -17376,7 +17400,7 @@ function cmdShipBatch(opts) {
   if (verdict && integrationProfile.parseProfile(doc).profile === 'gated') {
     heavyWave = heavyLaneAt(repoAbs, doc, existing.sha);
     if (!heavyWave.present) {
-      print(`✗ ship-batch: integration-profile: gated, but no .github/workflows/${heavyWave.file} at ${existing.ref}@${shortSha(existing.sha)} — a wave lands only on a green heavy run, and there is no heavy lane to run. Nothing landed.`);
+      print(`✗ ship-batch: integration-profile: gated, but no ${heavyWave.path} at ${existing.ref}@${shortSha(existing.sha)} — a wave lands only on a green heavy run, and there is no heavy lane to run. Nothing landed.`);
       print('  Add one: `colab template ci-<stack>-heavy --dest .github/workflows/ci-heavy.yml` (or name yours with heavy-workflow:), land it, then re-run once it is on trunk.');
       return 4;
     }
@@ -19319,9 +19343,9 @@ function cmdPromote(argv) {
     const at = tip ? `${trunk}@${shortSha(tip)}` : trunk;
     let detail;
     if (!lane) { heavyOk = false; detail = `${remote}/${trunk} could not be read`; }
-    else if (!lane.present) { heavyOk = false; detail = `no .github/workflows/${lane.file} at ${at} — integration-profile: promote gates the promotion on the heavy lane, and there is none`; }
+    else if (!lane.present) { heavyOk = false; detail = `no ${lane.path} at ${at} — integration-profile: promote gates the promotion on the heavy lane, and there is none`; }
     else if (lane.verdict.state === 'green') detail = `heavy lane green at ${at}${lane.verdict.url ? ` (${lane.verdict.url})` : ''}`;
-    else { heavyOk = false; detail = `heavy lane ${lane.verdict.state} at ${at} (${lane.verdict.why})${lane.verdict.state === 'none' ? ` — start it: ${integrationProfile.heavyStartCommand({ file: lane.file, ref: trunk, input: tip, inputs: lane.inputs })}` : ''}`; }
+    else { heavyOk = false; detail = `heavy lane ${lane.verdict.state} at ${at} (${lane.verdict.why})${lane.verdict.state === 'none' ? ` — start it: ${integrationProfile.heavyStartCommand({ file: lane.file, ref: trunk, input: tip, inputs: lane.inputs, forge: lane.forge })}` : ''}`; }
     checks.push([heavyOk ? '✓' : '✗', 'heavy lane green (integration-profile: promote, #610)', detail]);
   }
 

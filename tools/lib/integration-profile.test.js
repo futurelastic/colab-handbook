@@ -123,3 +123,22 @@ test('waveVerdict: heavy joins a green light verdict; a heavy red turns the wave
   assert.deepStrictEqual([none.state, none.heavyMissing], ['pending', true]);
   assert.strictEqual(ip.waveVerdict(light, { state: 'pending', why: 'p' }).heavyMissing, false);
 });
+
+// ---- #783: a forge remote's heavy lane ----------------------------------------------------------------
+
+test('#783 heavyWorkflowDirs: a forge tries .forgejo/workflows first, then .github/workflows; GitHub only the latter', () => {
+  const ip = require('./integration-profile');
+  assert.deepStrictEqual(ip.heavyWorkflowDirs(false), ['.github/workflows']);
+  assert.deepStrictEqual(ip.heavyWorkflowDirs(true), ['.forgejo/workflows', '.github/workflows']);
+});
+
+test('#783 heavyStartCommand on a forge: the dispatch API, the token by env-var NAME, inputs only where declared', () => {
+  const ip = require('./integration-profile');
+  const forge = { api: 'https://git.example/api/v1/', owner: 'acme', repo: 'app', tokenEnv: 'MY_TOKEN' };
+  const withRef = ip.heavyStartCommand({ file: 'h.yml', ref: 'main', input: 'abc', inputs: ['ref'], forge });
+  assert.match(withRef, /^curl -fsS -X POST -H "Authorization: token \$MY_TOKEN" /);
+  assert.match(withRef, /-d '\{"ref":"main","inputs":\{"ref":"abc"\}\}' https:\/\/git\.example\/api\/v1\/repos\/acme\/app\/actions\/workflows\/h\.yml\/dispatches /);
+  assert.match(withRef, /Run workflow in the web UI/);
+  assert.match(ip.heavyStartCommand({ file: 'h.yml', ref: 'main', input: 'abc', inputs: ['force'], forge }), /-d '\{"ref":"main"\}'/);
+  assert.doesNotMatch(withRef, /gh workflow/);
+});
