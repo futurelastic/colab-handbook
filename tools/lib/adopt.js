@@ -398,9 +398,17 @@ function releaseRungSteps(ctx = {}) {
 function remainingSteps(ctx = {}) {
   const steps = [];
   if (ctx.migrations) steps.push({ n: 2, text: migrationsStepText(ctx.migrations) });
+  // #704: name the repo in the step-4 hint. `gh repo edit`'s repo is a POSITIONAL argument, not
+  // `-R`, so it ignores `GH_REPO` (unlike `gh repo view`, #701). A bare `gh repo edit --add-topic …`
+  // in a fork checkout — an `upstream` remote, no `gh repo set-default` — edits the UPSTREAM's
+  // topics: a confusing 404 with no admin there, a silent wrong-repo tag with it. The resolved slug
+  // (`tracker-github.pinnedRepo`, the remote every other gh call is pinned to, #658) arrives through
+  // ctx from the CLI layer; a caller with nothing resolved gets the explicit `<owner>/<repo>`
+  // placeholder, never a repo-less form that would follow gh's default.
+  const repoSlug = ctx.repoSlug || '<owner>/<repo>';
   steps.push(
     { n: 3, text: `Create the full label set (${labels.conventionLabelNames().length} names) — \`colab labels --ensure\`, CONVENTIONS.md §9 step 3 (#206)` },
-    { n: 4, text: 'Optional: add the tier topic to the GitHub repo — `gh repo edit --add-topic tier-<b|c|a>`, step 4. Needs repo ADMIN (push access alone gets `HTTP 404 …/topics`); nothing in colab or the audit reads it, so skip it when you are not one (#522)' },
+    { n: 4, text: `Optional: add the tier topic to the GitHub repo — \`gh repo edit ${repoSlug} --add-topic tier-<b|c|a>\`, step 4. Needs repo ADMIN (push access alone gets \`HTTP 404 …/topics\`); nothing in colab or the audit reads it, so skip it when you are not one (#522)` },
   );
   if (ctx.fork) {
     steps.push({ n: 5, text: `Fork of an upstream (${ctx.fork.source === 'flag' ? '--fork' : `remote "${ctx.fork.remote}"`}): do NOT make CLAUDE.md the thin shell — append templates/repo-CLAUDE-block.md at the END of the upstream's CLAUDE.md (create it only if upstream has none), record that append as a fork patch, leave AGENTS.md and the upstream prose untouched, and keep \`instruction-files: upstream\` in .github/project.yml (adopt writes it with the descriptor; add it by hand to one that predates #602) so the instruction-file check leaves the upstream's files unjudged; CONVENTIONS.md §9 "A fork of an upstream", step 5` });
@@ -550,7 +558,7 @@ function detect(io, extra = {}) {
     upstreamAgentFiles,
     inheritedCodeowners,
     migrations,
-    remaining: remainingSteps({ migrations, fork, upstreamAgentFiles, releaseRung }),
+    remaining: remainingSteps({ migrations, fork, upstreamAgentFiles, releaseRung, repoSlug: (extra && extra.repoSlug) || null }),
     optionalUnanswered: optionalUnanswered(cfg), // #533
   };
 }

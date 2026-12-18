@@ -301,17 +301,21 @@ reading either sees the same spelling. Spell them exactly so, everywhere:
      same-repo PR, or `paths-ignore`, leaves a `skipped` or absent run: `colab ship` reads a
      code commit where only `skipped` runs exist as not green, and a docs-only squash with no trunk
      run as `none`.
-  **Fork PRs are opt-in.** A push to a fork never runs a workflow in the base repository, so
-  a repo that takes fork PRs needs `pull_request`. The templates carry it commented out, and
-  every suite job already carries `github.event_name != 'pull_request' ||
-  github.event.pull_request.head.repo.full_name != github.repository`: uncommented, a
-  same-repo PR's run skips every job (its push run tests that head) and a fork PR's run tests
-  (#514). A run that skipped everything concludes `skipped`, and `colab`'s newest-run pick
+  **Fork PRs are opt-in — and this handbook's own `ci.yml` has taken it (#574).** A push to a
+  fork never runs a workflow in the base repository, so a repo that takes fork PRs needs
+  `pull_request`. The templates carry it commented out, and every suite job carries
+  `github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository`.
+  With the trigger live, that term skips a same-repo PR's jobs (its push run already tests that
+  head, so the PR run is a duplicate) while a fork PR's run — which no push run covers — runs the
+  suite (#514). A run whose jobs all skipped concludes `skipped`, and `colab`'s newest-run pick
   treats `skipped` like `cancelled` — it never stands for a workflow that has a run that ran.
-  Uncomment only once every reader of the repo's CI does the same; until then such a repo keeps
-  the trigger and the duplicate (this handbook's own `ci.yml` does). Private repos with forking disabled are not
-  affected. A Laravel copy's heavy suite used to run only on the PR run; it now runs on the
-  push run (`RUN_TESTS: auto`, decided from the descriptor's `trunk:`).
+  Uncomment only once every reader of the repo's CI does the same. This handbook's own `ci.yml` is
+  the one copy that has: `pull_request` is live and its four suite jobs (`gitleaks`, `actionlint`,
+  `instruction-files`, `self-check`) each carry the fork term, so a fork PR concludes `skipped` —
+  neutral to every reader (colab's, and the session dashboard's) — while a same-repo PR still gets
+  the duplicate full run (#574). Private repos with forking disabled are not affected. A Laravel
+  copy's heavy suite used to run only on the PR run; it now runs on the push run (`RUN_TESTS: auto`,
+  decided from the descriptor's `trunk:`).
 - **Say which `none`.** A bare `none` turns a bounded wait into a wait for a run that was
   never coming. A repo whose workflows trigger only on a trunk push and `pull_request` is
   the permanent shape: a wrap pushes a backup branch without opening a PR, so branch CI

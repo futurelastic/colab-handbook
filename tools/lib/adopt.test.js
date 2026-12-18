@@ -248,6 +248,31 @@ test('#449: remainingSteps on a fork with an upstream agent workflow names it fo
   assert.match(five[1].text, /code-start → code-wrap → code-ship/);
 });
 
+// --------------------------------------------------------------- step 4 names the repo (#704)
+
+test('#704: remainingSteps step 4 names the resolved slug — `gh repo edit <owner>/<repo> --add-topic`', () => {
+  const steps = remainingSteps({ repoSlug: 'futurelastic/colab-handbook' });
+  const four = steps.filter((s) => s.n === 4);
+  assert.strictEqual(four.length, 1);
+  assert.match(four[0].text, /`gh repo edit futurelastic\/colab-handbook --add-topic tier-<b\|c\|a>`/);
+});
+
+test('#704: with no slug resolved, step 4 falls back to the explicit <owner>/<repo> placeholder', () => {
+  const steps = remainingSteps();
+  const four = steps.filter((s) => s.n === 4);
+  assert.strictEqual(four.length, 1);
+  assert.match(four[0].text, /`gh repo edit <owner>\/<repo> --add-topic tier-<b\|c\|a>`/);
+  // Never the bare, repo-less form — its POSITIONAL repo follows gh's default and can edit the wrong repo.
+  assert.ok(!/gh repo edit --add-topic/.test(four[0].text), 'a repo-less `gh repo edit --add-topic` would follow gh\'s default');
+});
+
+test('#704: detect() carries extra.repoSlug into the step-4 line', () => {
+  const r = detect(io(), { repoSlug: 'futurelastic/colab-handbook' });
+  const four = r.remaining.filter((s) => s.n === 4);
+  assert.strictEqual(four.length, 1);
+  assert.match(four[0].text, /gh repo edit futurelastic\/colab-handbook --add-topic/);
+});
+
 // --------------------------------------------------------------- releaseRungSteps (#492)
 
 test('#492: releaseRungSteps is silent unless exposure is released', () => {

@@ -13,11 +13,14 @@ on:
     # red after the merge (CONVENTIONS.md §4, "Branch CI"). GitHub-hosted runners, so
     # branch runs never queue ahead of a trunk run (§7, "Self-hosted runners").
     branches: ['**']
-  # `pull_request` stays HERE (#512), unlike the templates: this repo is public and takes
-  # fork PRs, and a push to a fork never runs a workflow in this repo. Same-repo PRs get a
-  # second run for it. The templates' fork-PR opt-in (#514) drops that duplicate; this repo
-  # takes it once the session dashboard's run reader, like colab's, never lets a newer skipped
-  # run shadow one that ran.
+  # `pull_request` stays LIVE here (#512, #574), unlike the templates' commented-out opt-in:
+  # this repo is public and takes fork PRs, and a push to a fork never runs a workflow in this
+  # repo — so without `pull_request` a fork PR gets no run here at all. Every suite job below
+  # carries the fork-PR term (#514), so a fork PR's run skips each of them and concludes
+  # `skipped` — neutral to every reader (colab's `colab ship` / `colab trunk-ci`, the session
+  # dashboard's run reader), none of which lets a newer skipped run shadow one that ran. A
+  # same-repo PR still gets a second, full run for it, duplicating its push run; that duplicate
+  # is the cost of keeping fork PRs covered.
   pull_request:
   # Dispatchable (#599), as every adopter's instruction-files caller must be: a cure branch whose push
   # run cannot show a red trunk job proves it by dispatch (#510) instead of a human ci-grant. `dedupe`
@@ -200,7 +203,7 @@ jobs:
   gitleaks:
     name: Secret scan (gitleaks)
     needs: dedupe
-    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -279,7 +282,7 @@ jobs:
   actionlint:
     name: Schema-lint workflow templates (actionlint)
     needs: dedupe
-    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     env:
       ACTIONLINT_VERSION: "1.7.12"
@@ -335,7 +338,7 @@ jobs:
   instruction-files:
     name: Instruction files
     needs: dedupe
-    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     uses: ./.github/workflows/instruction-files.yml
     with:
       handbook-ref: ${{ github.sha }}
@@ -343,7 +346,7 @@ jobs:
   self-check:
     name: Self-audit + syntax
     needs: dedupe
-    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' }}
+    if: ${{ !cancelled() && needs.dedupe.outputs.tested != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     steps:
       # fetch-depth: 0 so the audit's trunk-existence check can see real local branch
