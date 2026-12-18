@@ -826,11 +826,12 @@ function spentCancelledRuns(runs) {
  * the branch's run must have.
  *
  * `failedRunJobs` / `cancelledRunJobs` are the raw job rows (tagged `workflowName`) of each kind of
- * run. `null` when either is not an array or any job is unfinished (unmeasurable), and when both sets
+ * run; `skippedWorkflows` (#689, optional) the names of the workflows still judged `skipped` at the sha. `null` when either is not an array or any job is unfinished (unmeasurable), and when both sets
  * are empty — the same "nothing red could be named" answer the cure path gives. PURE.
  */
-function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs } = {}) {
+function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs, skippedWorkflows } = {}) {
   if (!Array.isArray(failedRunJobs) || !Array.isArray(cancelledRunJobs)) return null;
+  if (skippedWorkflows !== undefined && !Array.isArray(skippedWorkflows)) return null;
   const failed = failedRunJobs.length ? redJobSet(failedRunJobs) : [];
   if (failed === null) return null;
   if (cancelledRunJobs.some((j) => !j || j.status !== 'completed')) return null;
@@ -842,6 +843,16 @@ function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs } = {}) {
     if (seen.has(jobKey(red))) continue;
     seen.add(jobKey(red));
     out.push(red);
+  }
+  // #689 — a workflow whose run at the sha concluded `skipped` and still decides the verdict (#688
+  // sets aside only one that a verifying run can stand in for) has no failed job to name. It is red at
+  // WORKFLOW level: the entry is named by the workflow, marked `skippedWorkflow`, and proven on the
+  // branch by its own `success` run of the same workflow (ci-grant.js `spentCancelledCuresProven`).
+  const seenWf = new Set();
+  for (const wf of skippedWorkflows || []) {
+    if (typeof wf !== 'string' || !wf || seenWf.has(wf)) continue;
+    seenWf.add(wf);
+    out.push({ name: wf, workflowName: wf, workflowLevel: true, skippedWorkflow: true });
   }
   return out.length ? out : null;
 }

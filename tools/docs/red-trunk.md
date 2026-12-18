@@ -68,11 +68,23 @@ Why, with the measurements: [ADR 105](../../docs/adr/105-red-trunk-exemption-rat
   head. A green sibling workflow does not count, and neither does a branch run that was itself
   cancelled or skipped. A first-attempt cancel stays out, because the re-run is still the next
   step. The cure rule's red set is unchanged and still drops `cancelled`, so the cure path
-  keeps refusing this red (#689 rules on that door). The review record (a fenced
+  keeps refusing this red (#689 rules on that door). **A wholly skipped workflow counts as red
+  here too (#689), at workflow level.** A workflow whose run at the red sha concluded `skipped`
+  has no failed job to name, so the reviewer red set names the workflow itself and
+  `--cures "<workflow>"` matches it. It counts only while it still decides the verdict: a
+  skipped workflow beside a run that verified the code is already set aside (#688) and the sha
+  is not red, so there is nothing to cure. What remains is a sha where nothing but skipped runs
+  exist, a declared `ship-gate-workflows` gate that did not run, or a skipped run with a
+  cancelled attempt. Proof is the same as for a spent cancel: the branch's **own** run of the
+  **same workflow** concluded `success` at the head, with one job of it completed `success`. A
+  branch run that is itself skipped or cancelled proves nothing, and a green sibling workflow
+  does not stand in. An empty red set on any other conclusion still refuses. **The cure rule
+  is not widened:** it still refuses this red, because a branch that may edit the workflow could
+  add a no-op job and certify itself, and that is the owner's call, not the tool's. The review record (a fenced
   `ci-review` block) carries `verdict: pass`, the reviewed `head`, the `red` sha and the
   `cures`. `ship` re-measures all of it — issue, title, opt-in at the merge target, red sha,
-  branch green at exactly that head, cures still red, a spent-cancelled cure still proven on
-  the branch's own run — and honours an optional
+  branch green at exactly that head, cures still red, a spent-cancelled or skipped-workflow cure
+  still proven on the branch's own run — and honours an optional
   `not-before` (a revoke window the host imposes) by reading the grant as *not yet usable*
   until it passes. **Revoking stays human** (`COLAB_HUMAN=1 colab ci-grant <N> --revoke`
   cancels every role). The reviewer identity is declared, not attested — the same caveat as
