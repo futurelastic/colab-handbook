@@ -14010,7 +14010,23 @@ function trunkReviewerRedJobs(repoAbs, trunk, sha) {
   const failedRunJobs = jobsOf(failedRuns);
   const cancelledRunJobs = jobsOf(ciCure.spentCancelledRuns(runs));
   if (failedRunJobs === null || cancelledRunJobs === null) return null;
-  return ciCure.reviewerRedJobSet({ failedRunJobs, cancelledRunJobs });
+  return ciCure.reviewerRedJobSet({ failedRunJobs, cancelledRunJobs, skippedWorkflows: skippedHeadWorkflows(repoAbs, trunk, sha, runsAll) });
+}
+
+/**
+ * #689 — the workflows whose run at `sha` concluded `skipped` AND still decide the verdict: the JUDGED
+ * heads of the verdict's own read (`summarizeRunsForCommit` with the ship gate's verifying policy), so a
+ * wholly skipped workflow that #688 sets aside beside a run that verified the code is never named red.
+ * What stays is the shape no run could stand in for: a sha where nothing but skipped runs exist, a
+ * declared `ship-gate-workflows` gate that did not run, a skipped head with a cancelled attempt. Such a
+ * run has no failed job to name, so the reviewer grant names the workflow itself (ci-cure.js
+ * `reviewerRedJobSet`). The cure rule keeps refusing it. `[]` on any unread row — never a guess.
+ */
+function skippedHeadWorkflows(repoAbs, trunk, sha, runsAll) {
+  if (!Array.isArray(runsAll)) return [];
+  const sum = git.summarizeRunsForCommit(runsAll, sha, { verifying: verifyingPolicy(repoAbs, trunk), heads: true });
+  const heads = sum && Array.isArray(sum.heads) ? sum.heads : [];
+  return [...new Set(heads.filter((h) => h && h.workflowName && h.status === 'completed' && h.conclusion === 'skipped').map((h) => h.workflowName))];
 }
 
 /**

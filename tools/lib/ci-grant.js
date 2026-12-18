@@ -519,6 +519,7 @@ function liveGrantRecords(comments) {
 /** The label a check is named by in `cures:` and in reasons — `workflow / job`, or the bare job
  *  name when the workflow is unknown (tools/lib/ci-cure.js jobLabel). */
 function checkLabel(j) {
+  if (j && j.workflowLevel) return String(j.workflowName || j.name || ''); // #689: a whole workflow is named by itself
   return j && j.workflowName ? `${j.workflowName} / ${j.name}` : String((j && j.name) || '');
 }
 
@@ -558,23 +559,40 @@ function curesAreRed(cures, redJobs) {
  * `matched` is curesAreRed's `matched`; `branchJobs` is every job at the branch head, each tagged with
  * its run's `workflowName`, `runStatus` and `runConclusion` — or null when it could not be read.
  * Returns `{ ok, reason }`; ok without reading anything when no cure names a spent cancelled check.
+ *
+ * #689 — the same proof for a cure naming a WHOLLY SKIPPED workflow (ci-cure.js `reviewerRedJobSet`,
+ * `skippedWorkflow`): trunk's run of it executed nothing, so the branch must carry its own `success` run of
+ * that same workflow (any of its jobs completed `success` in a run concluding `success`). A branch run that
+ * is itself skipped or cancelled proves nothing, and neither does a green sibling workflow.
  */
 function spentCancelledCuresProven(matched, branchJobs) {
-  const wanted = (Array.isArray(matched) ? matched : []).filter((j) => j && j.spentCancelled);
-  if (wanted.length === 0) return { ok: true, reason: '' };
+  const all = (Array.isArray(matched) ? matched : []).filter((j) => j && (j.spentCancelled || j.skippedWorkflow));
+  if (all.length === 0) return { ok: true, reason: '' };
   const rows = typeof branchJobs === 'function' ? branchJobs() : branchJobs;
   if (!Array.isArray(rows)) {
-    return { ok: false, reason: `the branch head's jobs could not be read — ${wanted.map((j) => `\`${checkLabel(j)}\``).join(', ')} never finished on trunk, so only the branch's own run of it can prove the cure, and an unread run proves nothing` };
+    return { ok: false, reason: `the branch head's jobs could not be read — ${all.map((j) => `\`${checkLabel(j)}\``).join(', ')} never ran to a result on trunk, so only the branch's own run of it can prove the cure, and an unread run proves nothing` };
   }
-  const unproven = wanted.filter((red) => !rows.some((b) => b && (b.workflowName || '') === (red.workflowName || '') && b.name === red.name
-    && b.runStatus === 'completed' && b.runConclusion === 'success' && b.status === 'completed' && b.conclusion === 'success'));
-  if (unproven.length) {
-    const seen = (red) => {
-      const same = rows.filter((b) => b && (b.workflowName || '') === (red.workflowName || '') && b.name === red.name);
-      return same.length ? same.map((b) => `run ${b.runConclusion || b.runStatus || '?'} / job ${b.conclusion || b.status || '?'}`).join(', ') : 'no such job at the head';
-    };
-    return { ok: false,
-      reason: `${unproven.map((j) => `\`${checkLabel(j)}\` (${seen(j)})`).join(', ')} never finished on trunk (its re-run was spent cancelled), and the branch's own run of it did not succeed at its head — a cancelled or skipped run proves nothing, on either side` };
+  const sameWf = (b, red) => b && (b.workflowName || '') === (red.workflowName || '');
+  const passed = (b) => b.runStatus === 'completed' && b.runConclusion === 'success' && b.status === 'completed' && b.conclusion === 'success';
+  const seen = (red) => {
+    const same = rows.filter((b) => sameWf(b, red) && (red.workflowLevel || b.name === red.name));
+    return same.length ? same.map((b) => `run ${b.runConclusion || b.runStatus || '?'} / job ${b.conclusion || b.status || '?'}`).join(', ')
+      : (red.workflowLevel ? 'no run of that workflow at the head' : 'no such job at the head');
+  };
+  // #730: a spent cancelled job — the branch's own run of that workflow AND that job must have succeeded.
+  const unproven = all.filter((red) => red.spentCancelled && !rows.some((b) => sameWf(b, red) && b.name === red.name && passed(b)));
+  // #689: a wholly skipped workflow — the branch's own run of the SAME workflow concluded `success`
+  // with at least one job that ran to success (a run whose every job was skipped is itself `skipped`).
+  const unprovenWf = all.filter((red) => !red.spentCancelled && red.skippedWorkflow && !rows.some((b) => sameWf(b, red) && passed(b)));
+  if (unproven.length || unprovenWf.length) {
+    const parts = [];
+    if (unproven.length) {
+      parts.push(`${unproven.map((j) => `\`${checkLabel(j)}\` (${seen(j)})`).join(', ')} never finished on trunk (its re-run was spent cancelled), and the branch's own run of it did not succeed at its head — a cancelled or skipped run proves nothing, on either side`);
+    }
+    if (unprovenWf.length) {
+      parts.push(`${unprovenWf.map((j) => `\`${checkLabel(j)}\` (${seen(j)})`).join(', ')} concluded skipped on trunk (nothing in it ran), and the branch's own run of the same workflow did not succeed at its head — a skipped run proves nothing, on either side`);
+    }
+    return { ok: false, reason: parts.join('; ') };
   }
   return { ok: true, reason: '' };
 }

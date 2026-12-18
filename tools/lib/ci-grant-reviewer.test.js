@@ -289,3 +289,90 @@ test('#730 evaluateShipSet: passes branchJobs through, read at most once per set
   assert.strictEqual(v.ok, true, JSON.stringify(v.missing));
   assert.strictEqual(calls, 1);
 });
+
+// ---- #689: a trunk red that is only a wholly skipped workflow (no failed job to name) ----
+
+const SW = 'deploy-gate';
+const SKIPPED_RED = cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [], skippedWorkflows: [SW] });
+/** The branch head's rows for a run of SW, as tools/colab branchHeadJobs tags them. */
+const wjob = (over = {}) => bjob({ name: 'deploy', workflowName: SW, ...over });
+
+test('#689 reviewerRedJobSet: a wholly skipped workflow is red at workflow level, named by itself; the cure rule\'s set stays empty', () => {
+  assert.deepStrictEqual(SKIPPED_RED, [{ name: SW, workflowName: SW, workflowLevel: true, skippedWorkflow: true }]);
+  assert.strictEqual(cure.redJobSet([{ name: 'deploy', workflowName: SW, status: 'completed', conclusion: 'skipped' }]).length, 0,
+    'the cure rule\'s red set is unchanged — a skipped run still reads empty there, and the cure path keeps refusing it');
+  // Duplicates collapse; unnamed or non-string entries are never a red entry.
+  const dup = cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [], skippedWorkflows: [SW, SW, '', null] });
+  assert.strictEqual(dup.length, 1);
+  // Alongside a failed job it is one more entry, unmarked jobs untouched.
+  const both = cure.reviewerRedJobSet({ failedRunJobs: [{ name: 'test', workflowName: 'CI', status: 'completed', conclusion: 'failure' }],
+    cancelledRunJobs: [], skippedWorkflows: [SW] });
+  assert.deepStrictEqual(both.map((j) => j.name), ['test', SW]);
+});
+
+test('#689 reviewerRedJobSet: nothing red is still null, and a non-array skippedWorkflows is unmeasurable', () => {
+  assert.strictEqual(cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [], skippedWorkflows: [] }), null);
+  assert.strictEqual(cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [], skippedWorkflows: 'x' }), null);
+});
+
+test('#689 curesAreRed: --cures "<workflow>" matches the skipped workflow, by its name alone', () => {
+  const r = ci.curesAreRed([SW], SKIPPED_RED);
+  assert.strictEqual(r.ok, true, r.reason);
+  assert.strictEqual(r.matched[0].skippedWorkflow, true);
+  assert.strictEqual(ci.checkLabel(SKIPPED_RED[0]), SW);
+  // A job label does not name a workflow-level red, and other conclusions still read "red: none".
+  assert.strictEqual(ci.curesAreRed([`${SW} / deploy`], SKIPPED_RED).ok, false);
+  const none = ci.curesAreRed([SW], []);
+  assert.strictEqual(none.ok, false);
+  assert.match(none.reason, /red: none/);
+});
+
+test('#689 spentCancelledCuresProven: a skipped-workflow cure is proven by the branch\'s own success run of the SAME workflow', () => {
+  const m = ci.curesAreRed([SW], SKIPPED_RED).matched;
+  assert.deepStrictEqual(ci.spentCancelledCuresProven(m, [wjob()]), { ok: true, reason: '' });
+  // Any job of the run counts — the cure names the workflow, not a job.
+  assert.strictEqual(ci.spentCancelledCuresProven(m, [wjob({ name: 'other' })]).ok, true);
+});
+
+const UNPROVEN_WF = [
+  ['the branch run of the workflow is itself skipped', [wjob({ runConclusion: 'skipped', conclusion: 'skipped' })], /run skipped \/ job skipped/],
+  ['the branch run of the workflow is cancelled', [wjob({ runConclusion: 'cancelled', conclusion: 'cancelled' })], /run cancelled \/ job cancelled/],
+  ['the run succeeded but every job of it was skipped', [wjob({ conclusion: 'skipped' })], /run success \/ job skipped/],
+  ['only a green sibling workflow ran', [bjob({ workflowName: 'CI' })], /no run of that workflow at the head/],
+  ['the head has no runs at all', [], /no run of that workflow at the head/],
+  ['the branch head could not be read', null, /could not be read/],
+];
+for (const [name, rows, re] of UNPROVEN_WF) {
+  test(`#689 spentCancelledCuresProven refuses a skipped-workflow cure: ${name}`, () => {
+    const m = ci.curesAreRed([SW], SKIPPED_RED).matched;
+    const r = ci.spentCancelledCuresProven(m, rows);
+    assert.strictEqual(r.ok, false);
+    assert.match(r.reason, re);
+  });
+}
+
+test('#689 spentCancelledCuresProven: both kinds named together are each proven, and each refusal is named', () => {
+  const red = cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [{ ...job(), workflowName: W }], skippedWorkflows: [SW] });
+  const m = ci.curesAreRed([`${W} / check`, SW], red).matched;
+  assert.strictEqual(ci.spentCancelledCuresProven(m, [bjob(), wjob()]).ok, true);
+  const half = ci.spentCancelledCuresProven(m, [bjob()]);
+  assert.strictEqual(half.ok, false);
+  assert.match(half.reason, /deploy-gate/);
+  assert.doesNotMatch(half.reason, /instruction-files/);
+});
+
+test('#689 evaluateReviewerIssue (ship): a skipped-workflow cure passes only with the branch proof', () => {
+  const rec = issue({ comments: [reviewComment({ cures: SW })] });
+  const ok = ci.evaluateReviewerIssue(rec, ctx({ redJobs: () => SKIPPED_RED, branchJobs: () => [wjob()] }));
+  assert.strictEqual(ok.ok, true, ok.reason);
+  const skipped = ci.evaluateReviewerIssue(rec, ctx({ redJobs: () => SKIPPED_RED,
+    branchJobs: () => [wjob({ runConclusion: 'skipped', conclusion: 'skipped' })] }));
+  assert.strictEqual(skipped.ok, false);
+  assert.match(skipped.reason, /skipped run proves nothing/);
+  const absent = ci.evaluateReviewerIssue(rec, ctx({ redJobs: () => SKIPPED_RED }));
+  assert.strictEqual(absent.ok, false, 'no branchJobs reader is unmeasured, never a pass');
+  // An empty red set (any other conclusion) still refuses exactly as before.
+  const empty = ci.evaluateReviewerIssue(rec, ctx({ redJobs: () => [], branchJobs: () => [wjob()] }));
+  assert.strictEqual(empty.ok, false);
+  assert.match(empty.reason, /red: none/);
+});

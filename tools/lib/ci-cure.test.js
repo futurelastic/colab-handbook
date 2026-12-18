@@ -489,6 +489,15 @@ test('2b: no red JOB can be named on trunk (e.g. a startup failure) → refuses 
   assert.match(v.reason, /no red JOB could be named/);
 });
 
+test('#689: a wholly skipped trunk workflow still reads an EMPTY red set on the cure path — the reviewer grant, not the cure rule, names it', () => {
+  const rows = [{ name: 'deploy', workflowName: 'deploy-gate', status: 'completed', conclusion: 'skipped' }];
+  const shaped = shapeJobEvidence({ redRunJobs: rows, branchRunJobs: [] });
+  assert.deepEqual(shaped.redJobs, []);
+  const v = redJobsProvenOnBranch({ redJobs: shaped.redJobs, branchJobs: [{ name: 'deploy', workflowName: 'deploy-gate', status: 'completed', conclusion: 'success' }] });
+  assert.equal(v.ok, false, 'a branch run of the same workflow at success does not cure it here');
+  assert.match(v.reason, /no red JOB could be named/);
+});
+
 test('2b ordering: containment before 2b, 2a before 2b, 2b before anti-stacking', () => {
   assert.match(cureVerdict(base({ containsRedSha: false, jobEvidence: null })).reason, /does not contain/);
   assert.match(cureVerdict(base({ evidence: badEvidence(), jobEvidence: null })).reason, /no completed, successful CI run/);
