@@ -9541,7 +9541,12 @@ function adoptGitExtras(repoAbs, opts = {}) {
   // #483: the fork's own owner, from origin's URL — what an inherited CODEOWNERS team is compared to.
   const originUrl = git.git(['remote', 'get-url', 'origin'], repoAbs);
   const ownOrg = originUrl.ok ? codeowners.remoteOwner(originUrl.stdout) : null;
-  return { trunk, trunkSource, hooksPath, hooksDirFiles, trackedFiles, fork: adoptDetectFork(repoAbs, opts), ownOrg, branches: adoptBranchList(repoAbs) };
+  // #704: the resolved `[HOST/]OWNER/REPO` the step-4 hint names — the repo every other gh call is
+  // pinned to (#658), or null when nothing resolves (a caller then prints the `<owner>/<repo>`
+  // placeholder). `gh repo edit`'s repo is a POSITIONAL arg, so GH_REPO does not reach it: without
+  // this, a fork checkout's bare hint would silently follow gh's default and edit the UPSTREAM.
+  const repoSlug = require('./lib/tracker-github').pinnedRepo(repoAbs);
+  return { trunk, trunkSource, hooksPath, hooksDirFiles, trackedFiles, fork: adoptDetectFork(repoAbs, opts), ownOrg, branches: adoptBranchList(repoAbs), repoSlug };
 }
 
 /** #522: every branch name visible here — refs/heads ∪ refs/remotes/<any>/<name> — the same union
