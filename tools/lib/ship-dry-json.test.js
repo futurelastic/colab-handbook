@@ -315,12 +315,51 @@ echo '[]'
 }
 
 function colabWithGh(fx, bin, args) {
+  return colabWithBin(fx, bin, args);
+}
+
+/** Runs `colab` with `bin` first on PATH — for the `gh` stub above and the `git` stub below. */
+function colabWithBin(fx, bin, args) {
   const r = spawnSync('node', [COLAB, ...args], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
       COLAB_HOME: fx.home, COLAB_SESSION: 'sess-dry-json-test', COLAB_SESSION_NAME: '' },
   });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+}
+
+/** The absolute path of the real `git`, resolved before a stub can shadow it on PATH. */
+function realGitPath() {
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    const p = path.join(dir, 'git');
+    try { fs.accessSync(p, fs.constants.X_OK); return p; } catch (_) { /* not here */ }
+  }
+  return 'git';
+}
+
+/**
+ * A `git` stub that fails ONLY the merge-preview worktree add (`worktree add … colab-ship-preview-…`)
+ * with the given stderr, and delegates every other invocation to the real git. `shipMergeConflictCheck`
+ * mints its throwaway checkout with that exact path prefix, so nothing else in the dry-run path is
+ * affected — the property under test is what the check does with the stderr (#797).
+ */
+function fakeGitFailBin(root, stderrLines) {
+  const bin = path.join(root, 'fake-git-bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const real = realGitPath();
+  const print = stderrLines.map((l) => `printf '%s\\n' ${JSON.stringify(l)} >&2`).join('\n');
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh
+first="$1"; second="$2"; hit=""
+for a in "$@"; do
+  case "$a" in *colab-ship-preview-*) hit="$a";; esac
+done
+if [ "$first" = "worktree" ] && [ "$second" = "add" ] && [ -n "$hit" ]; then
+${print}
+  exit 128
+fi
+exec "${real}" "$@"
+`, { mode: 0o755 });
+  return bin;
 }
 
 test('#293: base red + own head green — baseCi reports suspect-green, and it never flips `ok`', () => {
@@ -382,4 +421,59 @@ test('#293: base green — no baseCi payload, no advisory row at all', () => {
   const body = JSON.parse(r.out);
   assert.strictEqual(body.baseCi, null);
   assert.strictEqual(body.checks.find((c) => c.name === 'base CI verdict (advisory, #293)'), undefined);
+});
+
+// --- #797: the merge-preview check no longer keeps only git's first stderr line ---------------
+//
+// #287 moved the other three `worktree add` failure paths to gitFailureLine and missed
+// shipMergeConflictCheck. These two tests pin the fourth path: the `fatal:` line survives (not git's
+// "Preparing worktree …" progress), the temp dir is named, and an ENOSPC maps to human-gated (ask 3)
+// while any other preview failure stays self-clearing.
+
+test('#797: an ENOSPC worktree add names the temp dir, keeps the fatal line, and is human-gated', () => {
+  const fx = fixture(PROJECT_YML_AUTO_TRUNK);
+  fx.g(fx.work, 'checkout', '-q', '-b', 'feat/enospc-77');
+  fs.writeFileSync(path.join(fx.work, 'g.js'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: enospc');
+  fx.g(fx.work, 'checkout', '-q', 'main');
+
+  // The measured #797 shape: git's own progress line first, a generic `fatal:` next, and the actual
+  // errno only on a LATER line — so gitFailureLine alone (the fatal line) would not name ENOSPC.
+  const bin = fakeGitFailBin(fx.root, [
+    'Preparing worktree (detached HEAD 0000000)',
+    'fatal: could not create work tree dir',
+    "unable to create file '/tmp/colab-ship-preview-x/f': No space left on device",
+  ]);
+  const r = colabWithBin(fx, bin, ['ship', '--branch', 'feat/enospc-77', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const row = body.checks.find((c) => c.name === 'no hand-merge conflict');
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.strictEqual(row.class, 'human-gated'); // not self-clearing: a retry changes nothing
+  assert.match(row.detail, /fatal: could not create work tree dir/); // the fatal line survived
+  assert.doesNotMatch(row.detail, /Preparing worktree/);            // not git's progress boilerplate
+  assert.match(row.detail, /colab-ship-preview-/);                 // the temp dir is named
+  assert.match(row.detail, /full or out of inodes/);               // and the cause is called out
+});
+
+test('#797: a non-ENOSPC worktree add failure uses the fatal line and stays self-clearing', () => {
+  const fx = fixture(PROJECT_YML_AUTO_TRUNK);
+  fx.g(fx.work, 'checkout', '-q', '-b', 'feat/collide-78');
+  fs.writeFileSync(path.join(fx.work, 'g.js'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: collide');
+  fx.g(fx.work, 'checkout', '-q', 'main');
+
+  const bin = fakeGitFailBin(fx.root, [
+    'Preparing worktree (detached HEAD 0000000)',
+    "fatal: 'feat/collide-78' is already checked out at '/repo/wt1'",
+  ]);
+  const r = colabWithBin(fx, bin, ['ship', '--branch', 'feat/collide-78', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const row = body.checks.find((c) => c.name === 'no hand-merge conflict');
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.strictEqual(row.class, 'self-clearing'); // unchanged for every non-ENOSPC preview failure
+  assert.match(row.detail, /already checked out at '\/repo\/wt1'/); // the fatal line survived
+  assert.doesNotMatch(row.detail, /Preparing worktree/);
+  assert.match(row.detail, /colab-ship-preview-/); // the temp dir is named on this path too
 });

@@ -14250,7 +14250,19 @@ function shipMergeConflictCheck(repoAbs, target, branch, generated, hasPreShip) 
   const add = git.git(['worktree', 'add', '--detach', tmp, branch], repoAbs);
   if (!add.ok) {
     try { fs.rmdirSync(tmp); } catch (_) { /* best-effort */ }
-    return { ok: false, unknown: true, detail: `could not preview the merge: ${add.stderr.split('\n')[0] || 'worktree add failed'}` };
+    // #797: #287 moved the other three `worktree add` failure paths to gitFailureLine and missed this
+    // one. gitFailureLine picks the `fatal:` line (the only one naming the cause) rather than the
+    // first line — git's own "Preparing worktree …" progress — and the temp dir is named so a full
+    // or inode-exhausted temp filesystem is obvious. The ENOSPC scan reads ALL stderr lines, not
+    // just the fatal one: git's `fatal:` here can be a generic "could not create work tree dir" with
+    // the errno only on a later line.
+    const stderr = add.stderr || '';
+    const why = git.gitFailureLine(stderr) || 'worktree add failed';
+    const enospc = /no space left on device/i.test(stderr);
+    return {
+      ok: false, unknown: true, enospc,
+      detail: `could not preview the merge in ${tmp}: ${why}${enospc ? ' — the temp filesystem is full or out of inodes (ENOSPC)' : ''}`,
+    };
   }
   try {
     const remote = git.remoteFor(repoAbs); // #301
@@ -14555,7 +14567,11 @@ function cmdShipDryJson(opts) {
   // here, and its bare name resolves to nothing (the same gap #589 closed for the cure rule).
   const dryShipRef = shipRefFor(repoAbs, sess.branch);
   const mc = shipMergeConflictCheck(repoAbs, target, dryShipRef, generated, hasPreShip);
-  checks.push({ name: 'no hand-merge conflict', ok: mc.ok, class: mc.ok ? null : (mc.unknown ? SELF_CLEARING : HUMAN_GATED), detail: mc.detail });
+  // #797: an ENOSPC (a full or inode-exhausted temp filesystem) is NOT self-clearing — a retry
+  // changes nothing — so it is human-gated like any other real environment failure, not a transient
+  // read. The closed wire-format class list is honoured: no new "environment" value (#77).
+  checks.push({ name: 'no hand-merge conflict', ok: mc.ok,
+    class: mc.ok ? null : (mc.unknown && !mc.enospc ? SELF_CLEARING : HUMAN_GATED), detail: mc.detail });
 
   // ---- (d) the two checks the machine-facing path was missing entirely ----
   const dryCommits = branchCommits(repoAbs, target, dryShipRef);
