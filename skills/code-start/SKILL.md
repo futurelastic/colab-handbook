@@ -1,9 +1,9 @@
 ---
 name: code-start
-description: "Open a coding session the cheap way: learn the repo's trunk from .github/project.yml, load the feature's context from its GitHub Issue instead of re-reading the codebase, claim the issue so parallel sessions don't collide, then branch off trunk in a worktree — the main checkout stays on trunk at rest, because dev servers, symlinks and LaunchAgents read that working tree and none of them know you branched it. Trigger phrases: 'start coding', 'start a session', 'open a coding session', 'begin work on issue', 'pick up issue', 'claim an issue', 'new worktree', 'set up a session'. Reads a `needs-plan` flag left by code-triage and
-runs code-plan when set, else writes a 3-5 line plan-lite stub. Pairs with code-wrap
-(then code-ship) at the end of the session."
+description: "Open a coding session: read trunk from .github/project.yml, load context from the feature's Issue rather than the codebase, claim it, then branch off trunk in a worktree that leaves the main checkout on trunk. Runs code-plan when triage left a needs-plan flag. Triggers: 'start coding', 'start a session', 'claim an issue', 'new worktree'. Pairs with code-wrap, then code-ship."
 ---
+
+> **Full former `description:` (#799), kept verbatim** — the front-matter value is now the ≤400-byte trigger summary the loader reads; the fuller text it used to carry is kept here, because the rule is move, never drop: Open a coding session the cheap way: learn the repo's trunk from .github/project.yml, load the feature's context from its GitHub Issue instead of re-reading the codebase, claim the issue so parallel sessions don't collide, then branch off trunk in a worktree — the main checkout stays on trunk at rest, because dev servers, symlinks and LaunchAgents read that working tree and none of them know you branched it. Trigger phrases: 'start coding', 'start a session', 'open a coding session', 'begin work on issue', 'pick up issue', 'claim an issue', 'new worktree', 'set up a session'. Reads a `needs-plan` flag left by code-triage and runs code-plan when set, else writes a 3-5 line plan-lite stub. Pairs with code-wrap (then code-ship) at the end of the session.
 
 # code-start — open a session: read marker → load Issue → claim → branch
 
