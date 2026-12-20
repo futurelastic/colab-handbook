@@ -2547,7 +2547,7 @@ function checkReleaseBranch(cfg, trunk, branches, fail, warn, deploy) {
 // a starting point rather than a recommendation", wanting calibration across adopting repos
 // before anything here becomes a hard gate — the goal is a finding with the measured number
 // ("state the condition"), not a build-breaking assertion of a still-uncalibrated one.
-const CLAUDE_MD_MAX_BYTES = thresholdsLib.DEFAULTS["claude-md-kb"] * 1024; // 40 KB by default (#560) — near the handbook's own cited worst case (39 KB / 452 lines)
+const CLAUDE_MD_MAX_BYTES = thresholdsLib.DEFAULTS["claude-md-kb"] * 1024; // 8 KB by default (#560, #800)
 // The per-line multiple ("some small multiple of the [file's] median row", default 6) and its
 // absolute floor (default 2048 bytes — below it, flagging on the multiple alone is noise: tiny
 // medians make everything look huge) live in tools/lib/thresholds.js with the ceiling (#560).
@@ -2738,12 +2738,16 @@ function checkClaudeMdSize(src, warn, limits = thresholdsLib.DEFAULTS) {
   const maxBytes = limits["claude-md-kb"] * 1024;
   const lineMultiple = limits["claude-md-line-multiple"];
   const lineFloor = limits["claude-md-line-floor-bytes"];
-  // #417: measure what is LOADED, not one file. A thin-shell CLAUDE.md (`@AGENTS.md` plus the
-  // by-name tool blocks) is tiny by construction, so measuring it alone would neuter this guard
-  // while a bloated AGENTS.md rides in behind it on every turn. The loaded set is CLAUDE.md plus
-  // every in-repo file it @-imports, recursively (tools/lib/instruction-file.js).
-  const { files } = instructionFile.collectLoaded((p) => src.readFile(p), "CLAUDE.md");
-  if (!files.length) return; // no CLAUDE.md here — a separate concern (project.yml already covers "undescribed")
+  // #417/#800: measure what is LOADED, not one file. The entry is CLAUDE.md where it exists, else
+  // AGENTS.md — a repo whose only instruction file is AGENTS.md is still loaded in full every session,
+  // so measuring only CLAUDE.md would leave it unmeasured. Where CLAUDE.md is a thin shell
+  // (`@AGENTS.md` plus tool blocks), follow its in-repo `@`-imports recursively so a bloated
+  // AGENTS.md cannot ride in behind the tiny shell on every turn. The loaded set is CLAUDE.md (else
+  // AGENTS.md) plus every in-repo file it @-imports, recursively (tools/lib/instruction-file.js).
+  const readable = (p) => { const t = src.readFile(p); return t !== null && t !== undefined; };
+  const entry = readable("CLAUDE.md") ? "CLAUDE.md" : "AGENTS.md";
+  const { files } = instructionFile.collectLoaded((p) => src.readFile(p), entry);
+  if (!files.length) return; // neither an instruction file here — a separate concern (project.yml already covers "undescribed")
 
   let bytes = 0;
   let authoredBytes = 0;
@@ -2765,12 +2769,12 @@ function checkClaudeMdSize(src, warn, limits = thresholdsLib.DEFAULTS) {
       ? ` (of ${bytes} bytes total; ${derivedBytes} bytes are marked colab:derived and excluded — #117)`
       : "";
     const subject = files.length === 1
-      ? "CLAUDE.md is"
-      : `CLAUDE.md plus its @-imports (${files.slice(1).map((f) => f.path).join(", ")}) is`;
+      ? `${entry} is`
+      : `${entry} plus its @-imports (${files.slice(1).map((f) => f.path).join(", ")}) is`;
     warn(
       `${subject} ${authoredBytes} bytes (~${(authoredBytes / 1024).toFixed(1)} KB)${totalNote} — over the ` +
       `${maxBytes / 1024} KB advisory ceiling (#64${maxBytes === CLAUDE_MD_MAX_BYTES ? "" : ", declared in thresholds.claude-md-kb"}). It is loaded in full into every session before ` +
-      `any work starts; if the knowledge belongs in docs/, the ${files.length === 1 ? "CLAUDE.md" : "instruction-file"} change is a pointer, not a copy (code-wrap A2)`,
+      `any work starts; if the knowledge belongs in docs/, the ${files.length === 1 ? entry : "instruction-file"} change is a pointer, not a copy (code-wrap A2)`,
     );
   }
 

@@ -62,8 +62,8 @@ const hasText = (list, rx) => list.some((t) => rx.test(t));
 const all = (r) => [...r.fails, ...r.warns];
 
 const BASE = 'trunk: main\nproduction: null\ndeploy: none\nstack: node\nexposure: self\n';
-// A CLAUDE.md of ~12 KB of ordinary lines: under the 40 KB default, over a declared 10 KB.
-const CLAUDE = { 'CLAUDE.md': '# CLAUDE.md\n\n' + 'A router line that names where the depth lives, nothing more.\n'.repeat(200) };
+// A CLAUDE.md of ~6 KB of ordinary lines: under the 8 KB default, over a declared 4 KB.
+const CLAUDE = { 'CLAUDE.md': '# CLAUDE.md\n\n' + 'A router line that names where the depth lives, nothing more.\n'.repeat(100) };
 // One 3 KB line among short ones: over the default floor (2048) and multiple (6×).
 const LONG_LINE = { 'CLAUDE.md': '# CLAUDE.md\n\n' + 'short line here\n'.repeat(20) + 'x'.repeat(3000) + '\n' };
 
@@ -73,8 +73,8 @@ test('#560: no thresholds block — the defaults decide, no thresholds finding',
 });
 
 test('#560: a declared claude-md-kb lowers the CLAUDE.md ceiling and says it was declared', () => {
-  const r = audit(fixture(`${BASE}thresholds:\n  claude-md-kb: 10\n`, CLAUDE));
-  assert.ok(hasText(r.warns, /over the 10 KB advisory ceiling \(#64, declared in thresholds\.claude-md-kb\)/), r.warns.join(' | '));
+  const r = audit(fixture(`${BASE}thresholds:\n  claude-md-kb: 4\n`, CLAUDE));
+  assert.ok(hasText(r.warns, /over the 4 KB advisory ceiling \(#64, declared in thresholds\.claude-md-kb\)/), r.warns.join(' | '));
   assert.ok(!hasText(r.fails, /thresholds/), r.fails.join(' | '));
 });
 
@@ -88,14 +88,14 @@ test('#560: claude-md-line-floor-bytes / -multiple move the long-line advisory',
 
 test('#560: every malformed thresholds entry fails, and the default still applies', () => {
   for (const [line, rx] of [
-    ['  claude-md-kb: 0', /thresholds\.claude-md-kb must be a whole number ≥ 1, got "0" — using the default 40/],
+    ['  claude-md-kb: 0', /thresholds\.claude-md-kb must be a whole number ≥ 1, got "0" — using the default 8/],
     ['  claude-md-kb: ten', /thresholds\.claude-md-kb must be a whole number/],
     ['  hot-file-count: 1', /thresholds\.hot-file-count must be a whole number ≥ 2/],
     ['  hot-files: 4', /thresholds\.hot-files is not a known threshold/],
   ]) {
     const r = audit(fixture(`${BASE}thresholds:\n${line}\n`, CLAUDE));
     assert.ok(hasText(r.fails, rx), `${line}: ${r.fails.join(' | ')}`);
-    assert.ok(!hasText(r.warns, /advisory ceiling/), `${line}: the default 40 KB must still apply`);
+    assert.ok(!hasText(r.warns, /advisory ceiling/), `${line}: the default 8 KB must still apply`);
   }
 });
 
