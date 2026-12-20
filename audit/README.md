@@ -222,8 +222,8 @@ the handbook's current version, so a scheduled run is self-documenting.
   prose-only, and its own worst-case citation is framed in *lines*, which is blind to
   the failure that actually occurs: a single "pointer" line growing into a full copy of
   the doc it points at. Two independent, advisory (⚠→`warn`, never `fail`) checks:
-  - **Whole-file byte ceiling** — `CLAUDE.md` over 40 KB. It is loaded in full into
-    every session before any work starts.
+  - **Whole-file byte ceiling** — the instruction file (`CLAUDE.md`, else `AGENTS.md`) over 8 KB.
+    It is loaded in full into every session before any work starts.
   - **Per-line ceiling** — any single physical line more than 6x the file's own median
     line **and** over 2048 bytes. That combination (relative *and* absolute) is the
     "pointer became a copy" signature, and it is format-agnostic: a bullet-list router
@@ -243,10 +243,12 @@ the handbook's current version, so a scheduled run is self-documenting.
   start) fails open: the audit warns about the malformed marker separately and counts the
   affected span as authored, so a broken marker can never hide real prose from the ceiling
   it exists to inform.
-  **The loaded set, not one file (#417).** Where `CLAUDE.md` `@`-imports other files (the
+  **The loaded set, not one file (#417, #800).** Where `CLAUDE.md` `@`-imports other files (the
   thin shell over `AGENTS.md`, CONVENTIONS §9 step 5), the byte ceiling is measured over
   `CLAUDE.md` plus every **in-repo** file it imports, recursively (depth 5, each file once),
-  because that is what is loaded. Imports inside code spans or fences, absolute, `~` and
+  because that is what is loaded. Where there is no `CLAUDE.md`, the entry is `AGENTS.md`, so a
+  repo whose only instruction file is `AGENTS.md` is measured too. Imports inside code spans or
+  fences, absolute, `~` and
   repo-escaping paths are not followed; a missing target is ignored. The per-line check and
   derived markers stay per file, and a finding names the file it is about. Resolver:
   `tools/lib/instruction-file.js`.

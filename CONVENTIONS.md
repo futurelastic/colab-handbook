@@ -2522,6 +2522,8 @@ an adoption must leave true, in words that name no tool.
    exists before the first claim is made on it.
 6. **The instruction files keep one shape:** repo prose in `AGENTS.md`; `CLAUDE.md` a thin
    shell that imports it and carries only the blocks tools look up by that name; no block in both.
+   The loaded set stays within its size budget — 8 KB of authored bytes by default, counting every
+   in-repo file the entry `@`-imports (`thresholds.claude-md-kb`, #800); the audit warns past it.
    A fork keeps its upstream's files and appends.
 7. **Going live waits for a deploy target that exists today**, and the path to production is
    committed before anything else changes; the exposure and channel answers are then asked again.
