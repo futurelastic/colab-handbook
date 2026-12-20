@@ -191,6 +191,41 @@ test('#692: a wholly skipped workflow does not decide the batch, unless ship-gat
   assert.match(v.why, /every run that ran was cancelled.*Gated/);
 });
 
+test('#794: a workflow named in ship-ignore-workflows never decides the batch — a queued run does not read it in flight', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI' };
+  const deploy = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' };
+  // A queued ignored run beside a green CI: green, never pending — the #581 lane is not held.
+  const g = sb.combinedVerdict([ci, deploy], { verifying: policy });
+  assert.strictEqual(g.state, 'green');
+  assert.match(g.why, /1 run\(s\): all success/);
+  assert.match(g.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  assert.deepStrictEqual(g.runIds, [1, 2], 'runIds still name every row');
+  // Without the policy the old strict reading holds: the queued row is a real run and reads pending.
+  assert.strictEqual(sb.combinedVerdict([ci, deploy]).state, 'pending');
+});
+
+test('#794: an ignored row decides nothing — a finished failure is dropped, a verifying run still decides', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI' };
+  // A finished ignored FAILURE does not turn the batch red; the verifying run is the verdict.
+  assert.strictEqual(sb.combinedVerdict([ci, { status: 'completed', conclusion: 'failure', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).state, 'green');
+  // An ignored queued run beside a still-in-flight verifying run: pending — the verifying run decides.
+  assert.strictEqual(sb.combinedVerdict([{ ...ci, status: 'in_progress', conclusion: null }, { status: 'in_progress', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).state, 'pending');
+  // A real failure of a VERIFYING workflow still reads red, as before.
+  assert.match(sb.combinedVerdict([{ ...ci, conclusion: 'failure' }, { status: 'in_progress', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).why, /finished failure/);
+});
+
+test('#794: only ignored rows left → none (wait within the grace), never green and never an unclosable hold', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const deploy = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' };
+  const v = sb.combinedVerdict([deploy], { verifying: policy });
+  assert.strictEqual(v.state, 'none');
+  assert.match(v.why, /no run that verifies the code at the batch head yet/);
+  assert.match(v.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  assert.deepStrictEqual(v.runIds, [2]);
+});
+
 test('nextStep: the declined, waiting and building states', () => {
   const base = { enabled: true, wired: true, trunkCi: 'green', eligibleCount: 3, trunkNow: 'abcdef0999' };
   assert.deepStrictEqual(sb.nextStep({ ...base, enabled: false }), { step: 'serial', reason: 'not-enabled' });
@@ -482,6 +517,28 @@ test('laneHold: green holds within the grace after it went green — then it is 
   assert.strictEqual(old.held, false, 'exactly the grace has elapsed');
   assert.match(old.released[0].why, /still not landed .*abandoned/);
   assert.strictEqual(sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: green, settledAtMs: null })] }).held, false);
+});
+
+test('#794: an ignored workflow\'s queued run does not hold the #581 lane — a green verifying run still does', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const rows = (ciMin) => [
+    { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI', updatedAt: new Date(ago(ciMin)).toISOString() },
+    { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' },
+  ];
+  // CI green 20m ago, Deploy queued (an ignored workflow): green-and-abandoned → released, NOT held.
+  const stale = rows(20);
+  const sv = sb.combinedVerdict(stale, { verifying: policy });
+  assert.strictEqual(sv.state, 'green', 'the queued ignored run never reads the batch in flight');
+  const r = sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: sv, settledAtMs: sb.settledAt(stale), builtAtMs: ago(40) })] });
+  assert.strictEqual(r.held, false, 'the ignored queued run does not keep the lane');
+  assert.match(r.released[0].why, /still not landed .*abandoned/);
+  assert.doesNotMatch(r.released[0].why, /in flight/);
+  // CI green 3m ago, Deploy queued: held — its lander lands it within the grace, exactly as before #794.
+  const fresh = rows(3);
+  const fv = sb.combinedVerdict(fresh, { verifying: policy });
+  const held = sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: fv, settledAtMs: sb.settledAt(fresh), builtAtMs: ago(40) })] });
+  assert.strictEqual(held.held, true);
+  assert.match(held.why, /green 3m ago — its lander lands it/);
 });
 
 test('laneHold: graceSec is honoured, and no trunk means nothing is held', () => {

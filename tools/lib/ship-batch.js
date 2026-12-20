@@ -430,6 +430,13 @@ function wiring(fires) {
  * workflow with every job gated on an unset repository variable fires on the batch push, concludes
  * skipped, and read every batch red. Without `opts.verifying` nothing is set aside — a skip reads
  * red, as before; batchGreenCoversTrunk asks that strict reading on purpose.
+ *
+ * #794: a workflow named in `ship-ignore-workflows` does not verify the code (#503) and decides
+ * nothing here — a *queued* one would otherwise read the combined run "in flight" for hours and hold
+ * the #581 trunk lane, while ci-wait already sets it aside. Those rows are dropped before judging, so
+ * the batch verdict and ci-wait read ONE run set. When only ignored rows are left there is no
+ * verifying run yet: read `none` (wait within the grace, then abandoned), never green and never a
+ * hold that cannot clear itself.
  */
 function combinedVerdict(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows : null;
@@ -438,8 +445,11 @@ function combinedVerdict(rows, opts = {}) {
   const attempt = list.reduce((m, r) => Math.max(m, Number(r.attempt) || 1), 1);
   if (list.length === 0) return { state: 'none', attempt, runIds, why: 'no run at the batch head yet' };
   const policy = opts && opts.verifying ? opts.verifying : null;
-  const { judged, skippedOnly } = policy ? setAsideSkippedWorkflows(list, policy) : { judged: list, skippedOnly: [] };
-  const note = verifyRuns.skippedOnlyNote(skippedOnly);
+  const ignored = policy ? list.filter((r) => verifyRuns.setAsideReason(r, policy) === verifyRuns.IGNORE_KEY) : [];
+  const verifying = ignored.length ? list.filter((r) => !ignored.includes(r)) : list;
+  const { judged, skippedOnly } = policy ? setAsideSkippedWorkflows(verifying, policy) : { judged: verifying, skippedOnly: [] };
+  const note = verifyRuns.skippedOnlyNote(skippedOnly) + ignoredNote(ignored);
+  if (!judged.length) return { state: 'none', attempt, runIds, why: `no run that verifies the code at the batch head yet${note}` };
   const bad = judged.find((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'cancelled');
   if (bad) {
     const gated = bad.conclusion === 'skipped' && bad.workflowName && policy && Array.isArray(policy.gate) && policy.gate.includes(bad.workflowName);
@@ -487,6 +497,18 @@ function setAsideSkippedWorkflows(list, policy) {
   const rest = list.filter((r) => !r || !wholly.has(r.workflowName));
   if (!rest.some((r) => !isSkipped(r) && verifyRuns.setAsideReason(r, null) === null)) return unchanged;
   return { judged: rest, skippedOnly: list.filter((r) => r && wholly.has(r.workflowName)) };
+}
+
+/**
+ * #794: the verdict-detail suffix naming the rows combinedVerdict dropped because verify-runs.js marks
+ * their workflow `ship-ignore-workflows` — the same set-aside ci-wait reports (#503), named so a reader
+ * sees why a queued run did not hold the batch. '' when none were dropped.
+ */
+function ignoredNote(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '';
+  const names = list.map((x) => `${x.workflowName || 'unnamed'}${x.databaseId !== null && x.databaseId !== undefined ? ` (run ${x.databaseId})` : ''}`);
+  return ` — ${list.length} run(s) not read, ${verifyRuns.IGNORE_KEY} names their workflow (#503): ${names.join(', ')}`;
 }
 
 /**
