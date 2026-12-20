@@ -40,7 +40,8 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   const ghLog = path.join(root, 'gh.log');
   const statusDir = path.join(root, 'status');
   const seenDir = path.join(root, 'seen');
-  for (const d of [home, statusDir, seenDir]) fs.mkdirSync(d);
+  const extraDir = path.join(root, 'extra');
+  for (const d of [home, statusDir, seenDir, extraDir]) fs.mkdirSync(d);
   const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { encoding: 'utf8' });
@@ -81,7 +82,9 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     '  if [ "$ST" = "none" ]; then echo "[]"; exit 0; fi',
     // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
     '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
-    '  echo "[{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",\\"createdAt\\":\\"2099-01-01T00:00:00Z\\"$UPJ}]"',
+    // #794: extra run rows beside the CI row — a batch head with more than one workflow (fx.setExtra)
+    `  EXTRA=""; if [ -f "${extraDir}/$KEY" ]; then EXTRA=",$(cat "${extraDir}/$KEY")"; fi`,
+    '  echo "[{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",\\"createdAt\\":\\"2099-01-01T00:00:00Z\\"$UPJ}$EXTRA]"',
     '  exit 0',
     'fi',
     'if [ "$1" = "issue" ] && [ "$2" = "view" ]; then',
@@ -109,6 +112,11 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   fx.originSha = (ref) => { try { return g(origin, 'rev-parse', '--verify', '-q', `refs/heads/${ref}`); } catch (_) { return ''; } };
   fx.batchRefs = () => g(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/ship-batch/').split('\n').filter(Boolean);
   fx.setStatus = (branch, line) => fs.writeFileSync(path.join(statusDir, branch.replace(/\//g, '_')), `${line}\n`);
+  // #794: extra run rows the `run list` stub appends beside its CI row — a batch head with a second
+  // workflow (e.g. an ignored one) that a single status line cannot express. `rows` are objects in
+  // the `gh run list --json` shape; the caller supplies each `headSha` (the ref sha).
+  fx.setExtra = (branch, rows) => fs.writeFileSync(path.join(extraDir, branch.replace(/\//g, '_')),
+    (Array.isArray(rows) ? rows : [rows]).map((r) => JSON.stringify(r)).join(','));
   return fx;
 }
 
@@ -980,6 +988,50 @@ test('#581: a just-built batch with no run yet holds; an abandoned or declined o
   const red = laneRow(fx, 'fix/d-14').row;
   assert.strictEqual(red.ok, true);
   assert.match(red.detail, /declined/);
+});
+
+// #794: a workflow named in ship-ignore-workflows does not verify the code (#503) — its run, even a
+// queued one, must not read the batch "in flight" and hold the #581 trunk lane for hours.
+const IGNORE_YML = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n');
+const ignoredRow = (headSha) => ({ headSha, status: 'in_progress', conclusion: null, attempt: 1, databaseId: 9100, workflowName: 'Deploy', createdAt: '2099-01-01T00:00:00Z' });
+
+test('#794: an ignored workflow\'s queued run does not hold the #581 trunk lane on the serial doors', () => {
+  const fx = fixture({ yml: IGNORE_YML });
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  // The batch head carries CI (green 20m ago, abandoned) AND an ignored workflow still queued.
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, ignoredRow(fx.originSha(ref)));
+
+  const { row } = laneRow(fx, 'fix/d-14');
+  assert.strictEqual(row.ok, true, JSON.stringify(row));
+  assert.match(row.detail, /still not landed .*abandoned/);
+  assert.doesNotMatch(row.detail, /in flight/);
+
+  // the serial door moves trunk — the ignored queued run held nothing
+  const s = colab(fx, ['ship', '--branch', 'fix/d-14', '--repo', fx.work]);
+  assert.strictEqual(s.code, 0, s.out + s.err);
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..main`), '1');
+});
+
+test('#794: an ignored workflow\'s queued run does not keep the --batch door from landing its batch', () => {
+  const fx = fixture({ yml: IGNORE_YML });
+  member(fx, 'fix/a-11');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  // CI green AND an ignored workflow queued: without the fix that queued row reads the run pending.
+  const head = fx.originSha(ref);
+  fx.setStatus(ref, 'completed success 1');
+  fx.setExtra(ref, ignoredRow(head));
+
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the batch ref is deleted once it lands');
 });
 
 test('#659: a green foreign batch past the lane grace is cleared and the requested batch built; inside it, still in flight', () => {
