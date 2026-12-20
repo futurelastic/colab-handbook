@@ -1,6 +1,6 @@
 ---
 name: code-wrap
-description: "Close the IMPLEMENTER half of a coding session: distill what you learned back onto the feature's GitHub Issue, update any repo docs the work made stale, run the repo's own quality gate, commit only the deliverable paths, push the session branch as backup — then assert the hand-off contract and stop. Never merges, never touches trunk. That is a separate skill, code-ship, run by a coordinator session once a human says go. Trigger phrases: 'wrap up the session', 'finish coding', 'close the session', 'done coding', 'update the issue'. Pairs with code-start before it and code-ship after it."
+description: "Close the implementer half of a session: distill what you learned onto the Issue, update docs the work made stale, run the repo's quality gate, commit only the deliverable paths, push the branch as backup, then assert the hand-off contract and stop. Never merges or touches trunk. Triggers: 'wrap up the session', 'finish coding', 'close the session', 'done coding', 'update the issue'."
 ---
 
 # code-wrap — close a session: distill → docs → gate → commit → hand off
@@ -46,7 +46,7 @@ and its stop condition, and the commands and tables a run executes. Each step's 
 edge cases, the measurements behind them, worked examples — sits in a reference file next to
 this one, moved there verbatim, and the step names it. **Read a step's reference file before
 you act on that step**; the line here is an index to it, never a substitute. Where they seem
-to differ, the reference file holds the full rule.
+to differ, the reference file holds the full rule. The front-matter `description:` is now a ≤400-byte trigger summary; its fuller former text is kept verbatim in [full-description.md](full-description.md) (#799).
 
 ### Did this session open with `colab solo`? Its exit is different, not thinner
 

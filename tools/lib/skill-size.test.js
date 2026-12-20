@@ -15,6 +15,9 @@
  * edit to the constants above it.
  *
  * Also pinned here, because the split made them structural:
+ *   - #799: the front-matter `description:` is the trigger summary a loader reads to decide
+ *     whether a skill is even relevant, so it pays the same per-run cost the core does — it stays
+ *     at or under DESCRIPTION_MAX_BYTES, with the fuller text moved into the body, never dropped;
  *   - the local-policy hook (#520) sits in its fixed place, near the top of every core;
  *   - every relative file link in skills/ resolves (the audit checks #fragment links only);
  *   - every reference file is linked from its own core — an unlinked one is never read;
@@ -32,6 +35,7 @@ const SPLIT_MAX_LINES = 400;
 const SPLIT_MAX_BYTES = 40 * 1024;
 const UNSPLIT_MAX_LINES = 700;
 const UNSPLIT_MAX_BYTES = 48 * 1024;
+const DESCRIPTION_MAX_BYTES = 400; // #799 — the front-matter trigger summary, counted in UTF-8
 const POLICY_WITHIN = 15; // lines after the frontmatter's closing `---`
 
 // skill name -> { lines, bytes, reason }. Empty is the goal; every entry says why.
@@ -49,6 +53,32 @@ const refFiles = (name) => fs.readdirSync(path.join(SKILLS, name))
 const lineCount = (text) => text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 
 const readCore = (name) => fs.readFileSync(path.join(SKILLS, name, 'SKILL.md'), 'utf8');
+
+// #799: the loader reads the front-matter `description:` as a one-glance trigger summary, so the
+// budget is on that visible text — not on the source line count. The value is usually a single
+// quoted line; if it is a folded scalar split over several lines, join the lines so the byte count
+// is of what the loader sees.
+const frontmatterDescription = (text) => {
+  const fm = text.match(/^---\n([\s\S]*?)\n---/);
+  if (!fm) return null;
+  const lines = fm[1].split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/^description:\s*(.*)$/);
+    if (!m) continue;
+    let v = m[1].trim();
+    if (v.startsWith('"') && !/^".*"$/.test(v)) {
+      const parts = [v.slice(1)];
+      for (let j = i + 1; j < lines.length; j++) {
+        const done = /"\s*$/.test(lines[j]);
+        parts.push(lines[j].replace(/"\s*$/, ''));
+        if (done) break;
+      }
+      v = parts.join(' ');
+    }
+    return v.replace(/^"/, '').replace(/"$/, '').trim();
+  }
+  return null;
+};
 
 test('there are skills to check', () => {
   assert.ok(skills.length >= 5, `found only ${skills.length} skills under ${SKILLS}`);
@@ -68,6 +98,15 @@ for (const name of skills) {
       : 'split it into a core plus reference files (#524) — do not compress procedure to fit';
     assert.ok(lines <= maxLines, `${name}/SKILL.md is ${lines} lines, budget ${maxLines} — ${hint}`);
     assert.ok(bytes <= maxBytes, `${name}/SKILL.md is ${bytes} bytes, budget ${maxBytes} — ${hint}`);
+  });
+
+  test(`${name}: front-matter description within ${DESCRIPTION_MAX_BYTES} bytes`, () => {
+    const desc = frontmatterDescription(readCore(name));
+    assert.ok(desc, `${name}/SKILL.md front matter has no description`);
+    const bytes = Buffer.byteLength(desc);
+    assert.ok(bytes <= DESCRIPTION_MAX_BYTES,
+      `${name} description is ${bytes} bytes, budget ${DESCRIPTION_MAX_BYTES} (#799) — keep it the `
+      + 'one-glance trigger summary and move the fuller text into the body or a reference file, never drop it');
   });
 
   test(`${name}: local-policy hook in its fixed place`, () => {
