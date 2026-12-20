@@ -1430,8 +1430,11 @@ function ghInstalled() {
  */
 function ghRunsForRef(repo, ref, sha, limit = 20) {
   if (!sha) return null;
+  // event is additive (#801): the batch verdict must judge the same run set ci-wait does (#503), and
+  // setAsideReason can only set a row aside by trigger when the row carries its `event`. Without it a
+  // workflow_dispatch run of a non-privileged workflow counted at the batch head.
   const r = gh(['run', 'list', '--branch', ref, '-L', String(limit),
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,attempt'], { cwd: repo });
+    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,attempt'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
