@@ -1,6 +1,6 @@
 ---
 name: code-ship
-description: "Close the COORDINATOR half of a coding session, authorized: verify code-wrap's hand-off contract, grade the diff against the session's plan (or the Issue's stated ask), verify trunk CI is alive and green, harvest every issue the branch carried, squash-merge with Closes #N, post evidence on each issue (including the grade verdict), release every claim, tear the worktree down — and, if a plan file existed, journal one line about its usage and delete it. The release ritual — promotion plus tag on exposure: released, or the promotion itself on exposure: live — is a separate thing, never bundled in, and never authorized by anything below regardless of autonomy. Trigger phrases: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'. Runs after code-wrap: on a repo without `autonomy: auto-trunk`, only once a human says go (or once `colab ship` itself measures the change docs-only, #345) — a dashboard Merge click counts, an agent's own say-so never does; on a repo declaring that grant, the grant itself is the standing go-ahead for the trunk-merge step, re-verified against this skill's own mechanical gates every run."
+description: "Close the coordinator half of a session: verify code-wrap's hand-off contract, grade the diff against the plan or the Issue's ask, confirm trunk CI is green, harvest every issue, squash-merge with Closes #N, post evidence, release claims, tear the worktree down. The release ritual (promotion and tag) is separate. Triggers: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'."
 ---
 
 # code-ship — merge a wrapped session: verify hand-off → grade → CI → squash → evidence → release → teardown
@@ -300,3 +300,9 @@ so explicitly in your report; do not perform it.
 - **Your report names the branch you merged into.** Not "merged" — merged *into what*.
   It is the difference between shipped-to-trunk and parked-on-a-line, and only one of
   those is on its way to users.
+
+## Full former `description:` — kept verbatim (#799)
+
+The front-matter `description:` is now the ≤400-byte trigger summary the loader reads (#799). The fuller text it used to carry is kept here verbatim, because the rule is move, never drop:
+
+> Close the COORDINATOR half of a coding session, authorized: verify code-wrap's hand-off contract, grade the diff against the session's plan (or the Issue's stated ask), verify trunk CI is alive and green, harvest every issue the branch carried, squash-merge with Closes #N, post evidence on each issue (including the grade verdict), release every claim, tear the worktree down — and, if a plan file existed, journal one line about its usage and delete it. The release ritual — promotion plus tag on exposure: released, or the promotion itself on exposure: live — is a separate thing, never bundled in, and never authorized by anything below regardless of autonomy. Trigger phrases: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'. Runs after code-wrap: on a repo without `autonomy: auto-trunk`, only once a human says go (or once `colab ship` itself measures the change docs-only, #345) — a dashboard Merge click counts, an agent's own say-so never does; on a repo declaring that grant, the grant itself is the standing go-ahead for the trunk-merge step, re-verified against this skill's own mechanical gates every run.

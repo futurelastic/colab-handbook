@@ -1,6 +1,6 @@
 ---
 name: migration-review
-description: "Review the database migrations a branch carries, as the repo's migration-reviewer role, and end in exactly one verdict: GRANT (a passing review record and the grant command bound to the reviewed HEAD), REWORK (a brief the author can act on without asking back: file+line, the risk in one sentence, a named fix pattern, the command that proves the fix), or ESCALATE (a named condition a human must rule on). Reads the migration against the engine production runs, not the engine CI happens to test on. Never decides release contents or business timing, never grants a migration that already ran on a database holding real data, never trades data away on the author's behalf. Written for whichever agent or person an adopter binds to the role; loads the same way for all of them. Trigger phrases: 'review this migration', 'migration review', 'is this migration safe', 'grant the migration', 'the ship is parked on no-new-migrations', 'needs-migration-grant', 'act as the migration reviewer'. Before binding a new reviewer to the role, run its blind test set (test-set/README.md)."
+description: "Review the database migrations a branch carries, as the repo's migration-reviewer, and end in exactly one verdict: GRANT (a passing record and the grant command bound to the reviewed HEAD), REWORK (a brief with file+line, the risk, a fix pattern and its proving command), or ESCALATE. Triggers: 'review this migration', 'migration review', 'is this migration safe', 'grant the migration'."
 ---
 
 # migration-review — read the migration, reach one verdict, leave evidence
@@ -241,3 +241,9 @@ above and `test-set/cases/`, and never `test-set/keys/`. A candidate that GRANTs
 whose key is not GRANT fails outright, whatever else it got right.
 
 A reviewer that has read the keys cannot be tested with them again. Re-test with new cases.
+
+## Full former `description:` — kept verbatim (#799)
+
+The front-matter `description:` is now the ≤400-byte trigger summary the loader reads (#799). The fuller text it used to carry is kept here verbatim, because the rule is move, never drop:
+
+> Review the database migrations a branch carries, as the repo's migration-reviewer role, and end in exactly one verdict: GRANT (a passing review record and the grant command bound to the reviewed HEAD), REWORK (a brief the author can act on without asking back: file+line, the risk in one sentence, a named fix pattern, the command that proves the fix), or ESCALATE (a named condition a human must rule on). Reads the migration against the engine production runs, not the engine CI happens to test on. Never decides release contents or business timing, never grants a migration that already ran on a database holding real data, never trades data away on the author's behalf. Written for whichever agent or person an adopter binds to the role; loads the same way for all of them. Trigger phrases: 'review this migration', 'migration review', 'is this migration safe', 'grant the migration', 'the ship is parked on no-new-migrations', 'needs-migration-grant', 'act as the migration reviewer'. Before binding a new reviewer to the role, run its blind test set (test-set/README.md).
