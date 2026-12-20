@@ -1,10 +1,9 @@
 # AGENTS.md — agent entry point
 
 Working in a repo that follows the colab-handbook conventions, or in the handbook
-itself. This is the operational distillation; the normative rules live in
-[`CONVENTIONS.md`](CONVENTIONS.md), which wins where the two disagree — report the
-discrepancy. The prose cut to hold this file to its 8 KB budget (#800) is in
-[`docs/agent-entry.md`](docs/agent-entry.md).
+itself. The normative rules live in [`CONVENTIONS.md`](CONVENTIONS.md), which wins
+where the two disagree — report the discrepancy. Prose cut to hold this file to
+its 8 KB budget (#800): [`docs/agent-entry.md`](docs/agent-entry.md).
 
 ## Before touching anything
 
@@ -22,11 +21,12 @@ discrepancy. The prose cut to hold this file to its 8 KB budget (#800) is in
 ## Hard rules
 
 - **`exposure` is the axis of record; `tier`'s letters are only a legacy read of
-  it.** Gates follow the axis — `none`/`self` → 0, `live` → 1, `released` → 2 — as
-  does trunk (`live` → `dev`; `released` → `dev`, or `main` under `deploy: tag`).
-  Never guess a tier; declaring neither key is the hard failure ("no axis of
-  record"). Labels, not grades: never "upgrade" a
-  repo's exposure (or legacy tier) to be helpful
+  it.** Gates follow the axis — `none`/`self` → 0, `live` → 1, `released` → 2.
+  The axis never fixes trunk's name: where the promotion deploys, trunk is any
+  branch other than `main` (`dev` by default); on a single-branch repo it is the
+  existing default branch, whatever its name. Never guess a tier; declaring
+  neither key is the hard failure ("no axis of record"). Labels, not grades:
+  never "upgrade" a repo's exposure (or legacy tier) to be helpful
   ([§2](CONVENTIONS.md#exposure--what-consumes-a-merge-here)).
 - **Never create a branch named `trunk`** — it is the branch sessions merge into
   (the value of `trunk:`). Read the field, not the letter.
@@ -68,7 +68,8 @@ discrepancy. The prose cut to hold this file to its 8 KB budget (#800) is in
    (a decision, an investigation, an artifact outside the repo); `colab ship`
    switches to evidence-close instead of refusing.
 5. Release your claim — both halves: `gh issue edit <N> --remove-assignee
-   <claimer> --remove-label in-progress` (`@me` only if claimed), even unfinished
+   <claimer> --remove-label in-progress` (`<claimer>` = `@me` only if you claimed
+   it), even unfinished
    ([§5](CONVENTIONS.md#5-claiming-work--how-to-say-im-on-this)).
 
 ## Releases — the ritual follows `exposure`, and none of it is yours to perform
@@ -93,7 +94,7 @@ auto-trunk` completes Phase B through **`colab ship` and no other path** (a refu
 means a human finishes; raw `git push` to trunk is hook-blocked anyway). Without
 it, `colab ship` still completes Phase B for a **docs-only** change (`.md`/`.mdx`/
 `.txt` or under `docs/`, no agent rules/config, no binary/symlink/empty) after a
-secret check, no CI wait
+secret check, no CI wait — ship computes it from the diff, you never assert it
 ([§4](CONVENTIONS.md#docs-only--no-ci-wait-606)). **Neither exception reaches
 promotion, tags, or any deploy** — a tag is automatic only where
 [§6](CONVENTIONS.md#6-releases) says so; `exposure: live` is no loophole.
@@ -101,9 +102,9 @@ promotion, tags, or any deploy** — a tag is automatic only where
 ## Worktrees — the default, because the main checkout stays on trunk
 
 **The main checkout stays on trunk at rest. Always.** Other things read that tree
-(a dev server, a symlink, a LaunchAgent) and none know you branched it — so a
-worktree is the default. A plain branch is allowed only on a repo nothing reads
-from; then **you** own restoring the checkout to trunk. Prefer the CLI:
+and none know you branched it — so a worktree is the default. A plain branch is
+allowed only on a repo nothing reads from; then **you** own restoring the checkout
+to trunk. Prefer the CLI:
 
 ```sh
 colab claim 115 114 113 --worktree import-fixes-115-114-113
@@ -112,9 +113,9 @@ colab worktree rm <name>        # releases all its claims, frees its ports
 ```
 
 - Ports in a repo's `project.yml` `ports:` belong to its trunk dev server — never
-  use them for a worktree.
-- Machine setup (DB clones, dependency symlinks) lives in `.colab/hooks/` and runs
-  automatically — don't replicate it by hand.
+  use them for a worktree, even while the trunk server is down.
+- Machine setup lives in `.colab/hooks/` and runs automatically — don't replicate
+  it by hand.
 - **Tear down when done**; if you cannot, say so in your report.
 - **Never `git stash` in a repo with more than one checkout** — `refs/stash` is
   shared repo-wide, so two sessions can silently swap uncommitted work. Use
@@ -128,14 +129,12 @@ Comment progress onto the Issue; anyone resuming should get full context from
 `gh issue view N` without re-reading the codebase. Distil anything non-obvious (a
 gotcha, a decision, a dead end) onto the Issue before you stop.
 
-- **A comment carries what is true of *this issue*, not of the command that wrote
-  it.** A check's standing "what it can and cannot see" belongs once in the
-  command's docs; the issue-specific payload — what was measured, and when — still
-  belongs.
-- **Do not re-post a conclusion the issue already records.** The **first**
-  "nothing to do" note is real information and gets posted; **new** information
-  always earns a comment; only a repeat writes nothing — the repeat count is
-  telemetry, not Issue content.
+- **A comment carries what is true of *this issue*.** A standing "what a check can
+  and cannot see" belongs once in the command's docs; the issue-specific payload
+  — what was measured, and when — still belongs.
+- **Do not re-post a conclusion the issue already records.** The first "nothing to
+  do" note is real information and gets posted; **new** information always earns a
+  comment; only a repeat writes nothing.
 
 ## When in doubt
 

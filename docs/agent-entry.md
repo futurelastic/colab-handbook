@@ -11,9 +11,12 @@ it ever disagree, `CONVENTIONS.md` wins.
 ## The descriptor and its axes
 
 `trunk:`'s value is the branch a session branches off. The tier letter only ever *correlates* with
-it — it never decides it — which is why `AGENTS.md` says "read the field, not the letter". A
-descriptor that declares only `tier` reads through `tools/lib/axis-authority.js`: `A → released`,
-`C → live`, `B → null`. A bare `tier: B` carries no derivable opinion about what consumes a merge,
+it — it never decides it — which is why `AGENTS.md` says "read the field, not the letter". The axis
+never fixes trunk's name either: where the promotion deploys (Tier C, and two-branch Tier A), trunk
+is any branch other than `main` — `dev` by default, any other name equally conforming; on a
+single-branch repo (Tier B, and tag-gated Tier A) it is the existing default branch, whatever its
+name. A descriptor that declares only `tier` reads through `tools/lib/axis-authority.js`:
+`A → released`, `C → live`, `B → null`. A bare `tier: B` carries no derivable opinion about what consumes a merge,
 and this fleet has all three of `none`, `self` and `released` measured under `B` today, so a guess
 would be wrong a third of the time. Declaring neither key is the one hard failure ("no axis of
 record").
