@@ -2507,6 +2507,11 @@ function releaseCutRun(argv) {
  * tag's own message — the recorded bump, signals and conditions. A page that already exists (the
  * workflow raced us) is left alone. Best-effort: the tag is already on origin, so a failure here is
  * reported, never a reason to undo the cut.
+ *
+ * #803: `release finalize` calls this for the FINAL tag too, on GitHub as on a forge — a final a
+ * person tags has no run to publish it. A page that already exists (release-tag.yml publishes on the
+ * tag push) is left alone, and a create that races that publisher is the same skip — the view above
+ * decides the first, the already-exists answer below the second, so this never fails or overwrites.
  */
 function publishPrerelease(repoAbs, { tag, lastFinal, message, final = false }) {
   // #446: a deploy-tag-fast final is published as a full release, marked latest.
@@ -2529,7 +2534,14 @@ function publishPrerelease(repoAbs, { tag, lastFinal, message, final = false }) 
   fs.writeFileSync(file, notes);
   try {
     const r = host.releaseCreate(tag, { notesFile: file, final });
-    if (!r.ok) return { ok: false, detail: `${kind} NOT published: ${forge ? `POST /releases on ${forgeEngine(repoAbs).host} for` : 'gh release create'} ${tag} failed (${(r.stderr || '').split('\n')[0] || r.code})` };
+    if (!r.ok) {
+      // #803: a second publisher — release-tag.yml on the tag push, release-auto.yml's sweep — may have
+      // created the page between the view above and this create. The API answers "already exists"
+      // (GitHub 422, Forgejo 409): that is the skip case too, never a failure. This call only ever
+      // creates, so a page that is already there is never overwritten here.
+      if (/already[ _]exists/i.test(r.stderr || '')) return { ok: true, detail: `${tag} already has a ${where} Release — left as it is` };
+      return { ok: false, detail: `${kind} NOT published: ${forge ? `POST /releases on ${forgeEngine(repoAbs).host} for` : 'gh release create'} ${tag} failed (${(r.stderr || '').split('\n')[0] || r.code})` };
+    }
     return { ok: true, detail: `published the ${where} ${kind} ${tag}` };
   } finally {
     try { fs.unlinkSync(file); } catch (_) { /* best-effort */ }
@@ -2658,7 +2670,8 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
                         channel (null, or {channel, ok, action, detail} — the stable move, #445),
                         announced (null, or {range, issues, posted, skipped} — the "Released in" comments),
                         grant (null, or {issue, ruledBy} — the operator grant that made this final automatic),
-                        early (null, or {answeredBy, elapsedHours, periodHours, at} — an early human final, #627) }
+                        early (null, or {answeredBy, elapsedHours, periodHours, at} — an early human final, #627),
+                        published (null, or {ok, detail} — the final's Release page, made by this run, #803) }
 
 Needs origin and gh (the tracking issue, runs and edges live on GitHub). Never cuts a candidate, never
 a major, never removes a label or an edge. Exit 0 when finalized (or would be) or candidate-ready; 1
@@ -2670,6 +2683,10 @@ writes no issue on a forge. Under the bar: CI from commit statuses, the trunk wi
 statuses of every commit on main since the period started, no tracking issue opened (the period
 runs from the candidate's tag), no comment, close or "Released in" announcement — and the final's
 release object is published through the forge's /releases API (--json published).
+
+The run that tags a final publishes its Release page itself, on GitHub too (#803) — a final a person
+tags has no run to publish it, and release-auto.yml's sweep exits before it looks when the repo
+declares no downloads:. A page a tag-push workflow already made is left as it is (--json published).
 `;
 
 /** The tracking issue's blocked_by edges as [{number, state, closedAt}], or null when unread. */
@@ -2942,10 +2959,14 @@ function cmdReleaseFinalize(argv) {
         throw new UserError(`git push ${remote} ${cand.version} failed — the local tag was deleted again, nothing is final (${(push.stderr || '').split('\n')[0]})`);
       }
       tagged = true;
-      // #681: on GitHub a workflow publishes the final's Release page (release-tag.yml / release-auto.yml);
-      // a forge's final is a human's run of this command, so the command publishes it. Best-effort: the
-      // tag already stands.
-      if (forge) published = publishPrerelease(repoAbs, { tag: cand.version, lastFinal: releaseTag.latestReleaseTag(repoAbs, { ref: cand.sha, onlyTags: remoteTags }), message, final: true });
+      // #803: the command publishes the final's Release page itself, on GitHub as on a forge — a final a
+      // person tags (early, or a human-final row) has no run to publish it, and release-auto.yml's sweep
+      // exits at "No downloads: block" before it looks for one. Marked latest by finalReleaseArgs. A
+      // second publisher (release-tag.yml on the tag push) races us: a page it already made is left
+      // alone, and a create that races it is the same skip (publishPrerelease) — never a failure or an
+      // overwrite of the first page. Best-effort: the tag already stands, so a failure is a warning with
+      // the by-hand command, never an undo of the final.
+      published = publishPrerelease(repoAbs, { tag: cand.version, lastFinal: releaseTag.latestReleaseTag(repoAbs, { ref: cand.sha, onlyTags: remoteTags }), message, final: true });
     }
     // #445: the `stable` channel names the newest final — moved by the run that tags it, and repaired
     // on the already-final resume (a run that died between the tag push and the move finishes it).
@@ -3011,7 +3032,7 @@ function cmdReleaseFinalize(argv) {
       periodStart: period ? period.start : null, periodEndsAt: period ? period.endsAt : null,
       state: verdict.state, tagged, finalTag: verdict.finalTag, checks: verdict.checks, handoff: verdict.handoff,
       skipped: walk ? skipped : undefined, why, next: why ? why.next : null, announced, grant: verdict.grant || null, early: verdict.early || null, channel,
-      ...(forge ? { published } : {}),
+      published,
     }, null, 2));
   } else {
     print(`colab release finalize${opts.auto ? ' --auto' : ''} — ${shortRepo(repoAbs)} (last final: ${lastFinal || 'none'}${cand ? `, candidate: ${cand.tag}` : ''})`);

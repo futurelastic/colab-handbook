@@ -57,6 +57,19 @@ if (a[0] === 'issue' && a[1] === 'comment') { issue().comments.push({ body: flag
 if (a[0] === 'issue' && a[1] === 'close') { issue().state = 'CLOSED'; save(); out(''); }
 const m = a[0] === 'api' ? /issues\\/([0-9]+)\\/dependencies\\/blocked_by$/.exec(a[1] || '') : null;
 if (m) out(st.edges[m[1]] || []);
+// #803: the Release page finalize publishes itself. view answers from the release log; create
+// records the tag (and whether it was marked latest), and can be told to fail or to race.
+if (a[0] === 'release' && a[1] === 'view') {
+  if ((st.releases || {})[a[2]]) out({ tagName: a[2] });
+  process.stderr.write('release not found\\n'); process.exit(1);
+}
+if (a[0] === 'release' && a[1] === 'create') {
+  if (st.releaseCreateFails) { process.stderr.write(st.releaseCreateFails + '\\n'); process.exit(1); }
+  if (st.releaseCreateRaced) { process.stderr.write('HTTP 422: Validation Failed (Release.tag_name already exists)\\n'); process.exit(1); }
+  st.releases = st.releases || {};
+  st.releases[a[2]] = { latest: a.includes('--latest'), prerelease: a.includes('--prerelease') };
+  save(); out('');
+}
 process.stderr.write('fixture gh: refusing ' + a.join(' ') + '\\n');
 process.exit(1);
 `;
@@ -86,7 +99,7 @@ function fixture(projectYml = AUTO_YML) {
   g('push', '-q', 'origin', 'main', '--tags');
 
   const stateFile = path.join(root, 'gh-state.json');
-  fs.writeFileSync(stateFile, JSON.stringify({ next: 100, issues: [], edges: {}, runsAtCommit: [], runsSince: [], calls: [] }));
+  fs.writeFileSync(stateFile, JSON.stringify({ next: 100, issues: [], edges: {}, runsAtCommit: [], runsSince: [], calls: [], releases: {} }));
   fs.writeFileSync(path.join(bin, 'gh'), GH_STUB, { mode: 0o755 });
   const fx = { root, origin, work, home, bin, g, stateFile };
   commit(fx, 'fix.txt', 'fix: a bug');
@@ -109,8 +122,8 @@ function commit(fx, file, subject) {
   return sha;
 }
 
-function colab(fx, args, { env = {} } = {}) {
-  const r = spawnSync('node', [COLAB, 'release', ...args, '--repo', fx.work, '--json'], {
+function colab(fx, args, { env = {}, json = true } = {}) {
+  const r = spawnSync('node', [COLAB, 'release', ...args, '--repo', fx.work, ...(json ? ['--json'] : [])], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${fx.bin}:${process.env.PATH}`, COLAB_HOME: fx.home, COLAB_SESSION: 'sess-release-finalize-test', GH_STUB_STATE: fx.stateFile, COLAB_HUMAN: '', ...env },
   });
@@ -803,4 +816,84 @@ test('#627 human row: --early is refused — the final is already a human act th
   assert.strictEqual(r.body.state, 'refused', r.out + r.err);
   assert.match(r.body.checks.find((c) => c.condition === 'early-final').detail, /already a human act/);
   assert.ok(!originTags(fx).includes('v1.2.1'));
+});
+
+// ---- #803: the final's GitHub Release page, published by the run that tags it ------------------
+//
+// A person's final (early, or a human-final row) has no run to publish its Release, and
+// release-auto.yml's sweep exits at "No downloads: block" before it looks for one — so the CLI
+// publishes it itself, on GitHub too, marked latest.
+
+test('#803 auto row: a person\'s early final publishes its GitHub Release itself, marked latest', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /published the GitHub release v1\.2\.1/);
+  const created = readState(fx).calls.filter((c) => /^release create v1\.2\.1 /.test(c));
+  assert.strictEqual(created.length, 1, 'the final tag gets its own Release, never the candidate\'s');
+  assert.match(created[0], / --latest( |$)/, 'marked latest');
+  assert.ok(!/--prerelease/.test(created[0]), 'a final is not a pre-release');
+  assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
+});
+
+test('#803 human-final row: the human bar\'s final publishes its Release too', () => {
+  const fx = fixture(HUMAN_YML);
+  const rc = cutCandidate(fx, 1);
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
+});
+
+test('#803: an existing Release is left as it is — no second create, no overwrite', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  // A tag-push workflow (release-tag.yml) got there first.
+  writeState(fx, (s) => { s.releases['v1.2.1'] = { latest: true, prerelease: false, by: 'release-tag.yml' }; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /already has a GitHub Release — left as it is/);
+  assert.ok(!readState(fx).calls.some((c) => /^release create v1\.2\.1 /.test(c)), 'the existing page is never re-created');
+});
+
+test('#803: a create that races a second publisher ("already exists") is the skip case, not a failure', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  // The view above said "not found"; release-tag.yml created the page before our create landed.
+  writeState(fx, (s) => { s.releaseCreateRaced = true; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /already has a GitHub Release — left as it is/);
+});
+
+test('#803: a failed publish never undoes the final — it exits finalized with the by-hand warning', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  writeState(fx, (s) => { s.releaseCreateFails = 'HTTP 403'; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' }, json: false });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.ok(originTags(fx).includes('v1.2.1'), 'the final tag stands');
+  assert.match(done.out, /state: finalized/);
+  assert.match(done.err, /! release NOT published: gh release create v1\.2\.1 failed \(HTTP 403\)/);
+  assert.match(done.err, /publish it by hand: gh release create v1\.2\.1 --verify-tag --latest/);
 });
