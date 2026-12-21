@@ -110,10 +110,13 @@ test('#806 a row with no workflow id or path keeps today\'s name comparison', ()
   assert.strictEqual(vr.setAsideReason({ workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, bare), 'not in ship-gate-workflows');
 });
 
-test('#806 a resolver that returns null or throws falls back to the title, never sets a real run aside', () => {
+test('#806 a resolver that returns null or throws falls back to the title — exactly the pre-#806 comparison', () => {
   for (const fn of [() => null, () => { throw new Error('x'); }]) {
     const p = { ...vr.parsePolicy({ 'ship-gate-workflows': ['CI'] }), workflowNameOf: fn };
     assert.strictEqual(vr.setAsideReason({ workflowName: 'CI', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, p), null);
+    // NOT a safe no-op: a run whose title differs from its workflow's own `name:` IS set aside —
+    // the false reading #806 exists to fix, so a production lookup must not silently answer null.
+    assert.strictEqual(vr.setAsideReason({ workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, p), 'not in ship-gate-workflows');
   }
 });
 

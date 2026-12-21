@@ -13103,9 +13103,10 @@ function verifyingPolicy(repoAbs, branch) {
  * #806: a run row's workflow resolved to its own `name:` — the workflow FILE at the row's sha
  * (`workflowPath`, read exactly as `pushVerifiedWorkflowsAt` and `heavyLaneAt` do), or, for a row
  * with no path (a `gh run list` row), the workflows API's name for its `workflowId`. Null when
- * neither can be read; verify-runs.js `ownWorkflowName` then keeps the run's title, the pre-#806
- * comparison, so a read failure never sets a real run aside. Cached: one `git show` per (sha, path),
- * one workflows read per policy.
+ * neither can be read; verify-runs.js `ownWorkflowName` then keeps the run's title — exactly the
+ * pre-#806 comparison, NOT a safe no-op: a run whose title differs from its workflow's own `name:`
+ * (`CI · main` vs `CI`) is then set aside as not in `ship-gate-workflows`, the false reading #806
+ * fixed. Cached: one `git show` per (sha, path), one workflows read per policy.
  */
 function workflowOwnNameResolver(repoAbs) {
   const byPath = new Map();

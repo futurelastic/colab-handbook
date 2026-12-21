@@ -90,7 +90,9 @@ function parsePolicy(doc) {
  * `workflowPath`) or the workflows API (by `workflowId`); this module does no I/O. Falls back to the
  * title when the row carries neither id nor path (an older read, a forge row, a hand-built fixture),
  * or when the resolver cannot answer — exactly the #503 comparison, so every verdict computable
- * before #806 is computed the same and a read failure never sets a real run aside.
+ * before #806 is computed the same. That fallback is not benign: a run whose title differs from its
+ * workflow's own `name:` (`CI · main` vs `CI`) is then set aside as not in `ship-gate-workflows` —
+ * the false reading #806 fixed, so a production lookup that silently returns null re-opens it.
  */
 function ownWorkflowName(row, policy) {
   const title = row && row.workflowName;
