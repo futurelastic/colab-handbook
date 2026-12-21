@@ -186,15 +186,36 @@ narrowed it):
   verbatim, and stop. The command has already posted it on the tracking issue. Running it is
   the human's act. It requires the human flag and `--answered-by`, pins the exact candidate
   with `--tag`, and re-checks everything before tagging.
-- **Refuses:** everything past the handoff. Copy the command into the report, never into a
-  shell.
+- **Refuses:** everything past the handoff, except the owner's own card answer below. Copy the
+  command into the report, never into a shell.
+
+**One exception — the owner's own card answer (#805).** When the owner will not type the
+handoff, this session may raise a decision card instead and run the handoff itself, **only** on
+the owner's answer in that same session, choosing the release option for that exact candidate
+tag. Every part is required:
+
+- **Raised and answered in this session.** The session that runs the handoff holds the owner's
+  answer itself — a go relayed from another session, a chat line, or a comment on the tracking
+  issue does not count. The owner is at this session; a headless or scheduled run never takes
+  this door.
+- **That exact candidate tag.** The card names the repo and the candidate tag, and the chosen
+  option releases the candidate stage 2 cut. Any other answer — hold, ask again, no release —
+  closes the card, comments on the tracking issue, and changes nothing.
+- **`--answered-by` records the owner and the card id**, e.g. `--answered-by "<owner> (card <id>)"`.
+- **The card leads with what changed** since the previous final — the issues closed by commits
+  since that tag, one plain line each, `Change | Kind` with Kind `New` or `Fix`, newest first,
+  and internal work as one count row — and leaves out the sha, the gate state, the dates and the
+  checks list unless something is wrong.
+
+Without such a card answer, nothing changes: relay the handoff, stop.
 
 ## Never
 
 - `git tag` or a tag push by hand, for a candidate or a final. The commands are the only path.
 - Drive the rung by hand while the release workflow is alive — explain its state instead.
 - Post `Released in vX.Y.Z` on an issue by hand. `colab release finalize` posts it, once.
-- Set the human flag yourself, or finalize a human-final row on a human's behalf.
+- Set the human flag yourself, or finalize a human-final row on a human's behalf — the owner's
+  own decision-card answer in this same session (§4) is the one exception.
 - Remove `release-hold`, clear a `blocked_by` edge, or close a tracking issue by hand.
 - Cut a major, including the pre-1.0 → `1.0.0` step.
 - Cut a new candidate while the current one is `testing`.
