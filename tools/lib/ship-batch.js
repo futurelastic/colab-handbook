@@ -431,12 +431,14 @@ function wiring(fires) {
  * skipped, and read every batch red. Without `opts.verifying` nothing is set aside — a skip reads
  * red, as before; batchGreenCoversTrunk asks that strict reading on purpose.
  *
- * #794: a workflow named in `ship-ignore-workflows` does not verify the code (#503) and decides
- * nothing here — a *queued* one would otherwise read the combined run "in flight" for hours and hold
- * the #581 trunk lane, while ci-wait already sets it aside. Those rows are dropped before judging, so
- * the batch verdict and ci-wait read ONE run set. When only ignored rows are left there is no
- * verifying run yet: read `none` (wait within the grace, then abandoned), never green and never a
- * hold that cannot clear itself.
+ * #794/#801: a run that does not verify the code (#503) decides nothing here — a *queued* one would
+ * otherwise read the combined run "in flight" for hours and hold the #581 trunk lane, and a failure
+ * in one would decline the batch, while ci-wait already sets it aside. #794 dropped only
+ * `ship-ignore-workflows` rows; #801 judges the SAME run set ci-wait does, so `splitVerifying` drops
+ * every #503 set-aside too (a workflow outside `ship-gate-workflows`, a non-verifying trigger such as
+ * `workflow_dispatch`/`workflow_run`) and, with the #567 resolver, counts a dispatch that stands in
+ * for a lost push. When only non-verifying rows are left there is no verifying run yet: read `none`
+ * (wait within the grace, then abandoned), never green and never a hold that cannot clear itself.
  */
 function combinedVerdict(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows : null;
@@ -445,10 +447,15 @@ function combinedVerdict(rows, opts = {}) {
   const attempt = list.reduce((m, r) => Math.max(m, Number(r.attempt) || 1), 1);
   if (list.length === 0) return { state: 'none', attempt, runIds, why: 'no run at the batch head yet' };
   const policy = opts && opts.verifying ? opts.verifying : null;
-  const ignored = policy ? list.filter((r) => verifyRuns.setAsideReason(r, policy) === verifyRuns.IGNORE_KEY) : [];
-  const verifying = ignored.length ? list.filter((r) => !ignored.includes(r)) : list;
+  // #801: the run set ci-wait judges — counted rows only, each set-aside named in the detail.
+  const split = policy ? verifyRuns.splitVerifying(list, policy) : null;
+  const verifying = split ? split.counted : list;
+  const setAside = split ? split.setAside : [];
+  const ignored = setAside.filter((r) => r.setAsideWhy === verifyRuns.IGNORE_KEY);
+  const notVerifying = setAside.filter((r) => r.setAsideWhy !== verifyRuns.IGNORE_KEY);
   const { judged, skippedOnly } = policy ? setAsideSkippedWorkflows(verifying, policy) : { judged: verifying, skippedOnly: [] };
-  const note = verifyRuns.skippedOnlyNote(skippedOnly) + ignoredNote(ignored);
+  const note = verifyRuns.skippedOnlyNote(skippedOnly) + ignoredNote(ignored) + setAsideRowsNote(notVerifying)
+    + (split ? verifyRuns.dispatchCountedNote(split.dispatchCounted) : '');
   if (!judged.length) return { state: 'none', attempt, runIds, why: `no run that verifies the code at the batch head yet${note}` };
   const bad = judged.find((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'cancelled');
   if (bad) {
@@ -509,6 +516,20 @@ function ignoredNote(rows) {
   if (!list.length) return '';
   const names = list.map((x) => `${x.workflowName || 'unnamed'}${x.databaseId !== null && x.databaseId !== undefined ? ` (run ${x.databaseId})` : ''}`);
   return ` — ${list.length} run(s) not read, ${verifyRuns.IGNORE_KEY} names their workflow (#503): ${names.join(', ')}`;
+}
+
+/**
+ * #801: the verdict-detail suffix naming the rows combinedVerdict dropped because verify-runs.js sets
+ * them aside for a reason OTHER than `ship-ignore-workflows` — a workflow outside `ship-gate-workflows`
+ * (`not in ship-gate-workflows`), or a trigger that does not verify the code (`event: workflow_dispatch`,
+ * a post-CI release lane). The same set-aside ci-wait reports (#503), named so a reader sees why a slow
+ * or failed run did not hold or decline the batch. '' when none were dropped.
+ */
+function setAsideRowsNote(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '';
+  const names = list.map((x) => `${x.workflowName || 'unnamed'} (${x.setAsideWhy || 'not verifying'}${x.databaseId !== null && x.databaseId !== undefined ? `, run ${x.databaseId}` : ''})`);
+  return ` — ${list.length} run(s) not read, they do not verify the code (#503): ${names.join(', ')}`;
 }
 
 /**

@@ -226,6 +226,48 @@ test('#794: only ignored rows left → none (wait within the grace), never green
   assert.deepStrictEqual(v.runIds, [2]);
 });
 
+test('#801: the batch verdict judges the run set ci-wait does — a run outside ship-gate-workflows or a non-push trigger never holds or declines it', () => {
+  // The measured table (issue #801): a green CI push run beside one run of a second workflow.
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI', event: 'push' };
+  const gated = { gate: ['CI'], ignore: [] };
+  // Row 1: the second run is queued and push-triggered, but not named in ship-gate-workflows.
+  const queued = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Lint', event: 'push' };
+  const r1 = sb.combinedVerdict([ci, queued], { verifying: gated });
+  assert.strictEqual(r1.state, 'green', 'a queued non-gate run does not read the batch in flight');
+  assert.match(r1.why, /1 run\(s\): all success/);
+  assert.match(r1.why, /not read.*Lint \(not in ship-gate-workflows, run 2\)/);
+  // Row 2: the second run FINISHED failure — it must not decline the batch.
+  const failed = { ...queued, status: 'completed', conclusion: 'failure' };
+  const r2 = sb.combinedVerdict([ci, failed], { verifying: gated });
+  assert.strictEqual(r2.state, 'green', 'a failure outside the gate list does not decline the batch');
+  assert.match(r2.why, /not read.*Lint \(not in ship-gate-workflows, run 2\)/);
+  // Row 3: no gate list declared; the second run is a non-verifying trigger (workflow_dispatch).
+  const dispatch = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Nightly', event: 'workflow_dispatch' };
+  const r3 = sb.combinedVerdict([ci, dispatch], { verifying: { gate: null, ignore: [] } });
+  assert.strictEqual(r3.state, 'green', 'a non-push trigger does not read the batch in flight');
+  assert.match(r3.why, /not read.*Nightly \(event: workflow_dispatch, run 2\)/);
+  // runIds still name every row, counted or set aside.
+  assert.deepStrictEqual(r1.runIds, [1, 2]);
+
+  // The cases to keep.
+  // #794: an ignored workflow's failure stays set aside, named with its own wording.
+  const ig = sb.combinedVerdict([ci, { ...failed, workflowName: 'Deploy' }], { verifying: { gate: null, ignore: ['Deploy'] } });
+  assert.strictEqual(ig.state, 'green');
+  assert.match(ig.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  // #692: a workflow named in ship-gate-workflows that finishes skipped still reads red.
+  assert.strictEqual(sb.combinedVerdict([ci, { status: 'completed', conclusion: 'skipped', databaseId: 3, workflowName: 'Gated', event: 'push' }], { verifying: { gate: ['CI', 'Gated'], ignore: [] } }).state, 'red');
+  // #567: a dispatch of a push-verifying workflow with no push sibling still counts (the resolver).
+  const lostPush = { status: 'completed', conclusion: 'success', databaseId: 5, workflowName: 'CI', event: 'workflow_dispatch', headSha: 'abc' };
+  const only = sb.combinedVerdict([lostPush], { verifying: { gate: null, ignore: [], dispatchVerifies: () => ['CI'] } });
+  assert.strictEqual(only.state, 'green');
+  assert.match(only.why, /counted 1 workflow_dispatch run .*lost push event, #567\): CI \(run 5\)/);
+  // …and the rescue stays narrow without the resolver: the same dispatch is set aside → none.
+  assert.strictEqual(sb.combinedVerdict([lostPush], { verifying: { gate: null, ignore: [] } }).state, 'none');
+  // batchGreenCoversTrunk passes no policy: a non-verifying event row is NOT set aside (strict reading).
+  assert.strictEqual(sb.batchGreenCoversTrunk({ trunkRows: [], batchRows: [ci, dispatch], trunkFires: ['ci.yml', 'nightly.yml'], batchFires: ['ci.yml', 'nightly.yml'] }),
+    false, 'no policy → the queued dispatch row is judged, strict as before');
+});
+
 test('nextStep: the declined, waiting and building states', () => {
   const base = { enabled: true, wired: true, trunkCi: 'green', eligibleCount: 3, trunkNow: 'abcdef0999' };
   assert.deepStrictEqual(sb.nextStep({ ...base, enabled: false }), { step: 'serial', reason: 'not-enabled' });

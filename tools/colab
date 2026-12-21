@@ -17013,7 +17013,10 @@ function shipBatchLaneCheck(repoAbs, doc, trunk, target, gh, ciResult = null) {
     let t = git.git(['log', '-1', '--format=%cI', x.sha], repoAbs);
     if (!t.ok) { git.git(['fetch', '-q', remote, `refs/heads/${x.parsed.ref}`], repoAbs); t = git.git(['log', '-1', '--format=%cI', x.sha], repoAbs); }
     const built = t.ok ? Date.parse(t.stdout.trim()) : NaN;
-    return { ref: x.parsed.ref, base7: x.parsed.base7, rooted: true, verdict: shipBatch.combinedVerdict(runs, { verifying: verifyRuns.parsePolicy(doc) }),
+    // #801: judge the same run set ci-wait does (#503) — the #692/#567 policy for the ref the runs
+    // are on, so a workflow outside ship-gate-workflows or a non-verifying trigger is set aside,
+    // and the lost-push rescue counts where its workflow is push-verifying at the ref.
+    return { ref: x.parsed.ref, base7: x.parsed.base7, rooted: true, verdict: shipBatch.combinedVerdict(runs, { verifying: verifyingPolicy(repoAbs, x.parsed.ref) }),
       builtAtMs: Number.isFinite(built) ? built : null, settledAtMs: shipBatch.settledAt(runs) };
   });
   const r = shipBatch.laneHold({ batches, trunkNow, nowMs: Date.now() });
@@ -17144,7 +17147,9 @@ function cmdShipBatch(opts) {
   if (!git.repoRoot(repoAbs)) throw new UserError(`${repoAbs} is not a git repo`);
   const doc = projectDoc(repoAbs);
   // #692: the combined run reads a wholly skipped workflow as #688 does, unless ship-gate-workflows names it.
-  const batchRead = { verifying: verifyRuns.parsePolicy(doc) };
+  // #801: judge the same run set ci-wait does (#503) — a workflow outside ship-gate-workflows or a
+  // non-verifying trigger is set aside, and the #567 lost-push rescue counts for the ref's own branch.
+  const batchRead = (ref) => ({ verifying: verifyingPolicy(repoAbs, ref) });
   const trunk = resolveTrunk(repoAbs, doc);
   if (!trunk) throw new UserError('Could not determine trunk branch (set project.yml trunk:)');
   // #591: a member built on another machine names its hand-off inline — `<branch>@<hand-off-ref>` (#740).
@@ -17359,7 +17364,7 @@ function cmdShipBatch(opts) {
       print(`  ${want} is gone and ${atTip.parsed.ref} at ${trunk}'s tip carries this batch — its parent landed; resuming on ${trunk}'s tip`);
     } else {
       const pc = chains.get(want);
-      const verdict = shipBatch.combinedVerdict(batchRunsAt(repoAbs, want, p.sha), batchRead);
+      const verdict = shipBatch.combinedVerdict(batchRunsAt(repoAbs, want, p.sha), batchRead(want));
       const child = rooted.find((x) => x !== p && p.sha.startsWith(x.parsed.base7)) || null;
       if (verdict.state === 'red') {
         if (child) {
@@ -17396,7 +17401,7 @@ function cmdShipBatch(opts) {
       // #742: its build time ages a batch whose combined run never started (the build commits its head).
       const bt = git.git(['log', '-1', '--format=%cI', atBase.sha], repoAbs);
       const builtAtMs = bt.ok ? Date.parse(bt.stdout.trim()) : NaN;
-      foreignStep = shipBatch.foreignBatchStep(shipBatch.combinedVerdict(runs, batchRead), {
+      foreignStep = shipBatch.foreignBatchStep(shipBatch.combinedVerdict(runs, batchRead(atBase.parsed.ref)), {
         settledAtMs: shipBatch.settledAt(runs), builtAtMs: Number.isFinite(builtAtMs) ? builtAtMs : null, nowMs: Date.now() });
     }
     if (foreignStep && foreignStep.step === 'wait') {
@@ -17429,7 +17434,7 @@ function cmdShipBatch(opts) {
       }
     }
   }
-  let verdict = existing && existing.matches ? shipBatch.combinedVerdict(batchRunsAt(repoAbs, existing.ref, existing.sha), batchRead) : null;
+  let verdict = existing && existing.matches ? shipBatch.combinedVerdict(batchRunsAt(repoAbs, existing.ref, existing.sha), batchRead(existing.ref)) : null;
   // #610: integration-profile: gated — a wave lands only on a green heavy run at its head too. The
   // heavy verdict joins the combined one (integration-profile.js waveVerdict), so a heavy red takes
   // the same re-run / split path a light red does, and the split walks toward the culprit.

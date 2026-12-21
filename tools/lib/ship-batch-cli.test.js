@@ -1034,6 +1034,62 @@ test('#794: an ignored workflow\'s queued run does not keep the --batch door fro
   assert.deepStrictEqual(fx.batchRefs(), [], 'the batch ref is deleted once it lands');
 });
 
+// #801: the batch verdict reads the same run set ci-wait counts (#503), not just #794's ignore list —
+// a run OUTSIDE ship-gate-workflows, or a non-push trigger with no gate list, must not read the batch
+// "in flight" and hold the #581 lane, nor keep the --batch door from landing it.
+const GATE_YML = YML('ship-batch: 3\nship-gate-workflows: [CI]\n');
+const extraRow = (headSha, o) => ({ headSha, attempt: 1, createdAt: '2099-01-01T00:00:00Z', ...o });
+
+test('#801: a queued or failed run outside ship-gate-workflows holds nothing and does not keep the --batch door', () => {
+  const fx = fixture({ yml: GATE_YML });
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  const head = fx.originSha(ref);
+  // CI green 20m ago (abandoned) AND a non-gate workflow: queued first (issue row 1)…
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, extraRow(head, { status: 'in_progress', conclusion: null, databaseId: 9200, workflowName: 'Lint', event: 'push' }));
+  const queued = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(queued.ok, true, JSON.stringify(queued));
+  assert.doesNotMatch(queued.detail, /in flight/);
+  assert.match(queued.detail, /abandoned/);
+
+  // …then finished failure (issue row 2): still not declined, still does not hold.
+  fx.setExtra(ref, extraRow(head, { status: 'completed', conclusion: 'failure', databaseId: 9200, workflowName: 'Lint', event: 'push' }));
+  const failed = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(failed.ok, true, JSON.stringify(failed));
+  assert.doesNotMatch(failed.detail, /declined/);
+  assert.match(failed.detail, /abandoned/);
+
+  // the --batch door lands the green batch despite the failed non-gate run
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+});
+
+test('#801: with no gate list declared, a non-push trigger does not read the batch in flight', () => {
+  const fx = fixture(); // no ship-gate-workflows
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  const head = fx.originSha(ref);
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, extraRow(head, { status: 'in_progress', conclusion: null, databaseId: 9300, workflowName: 'Nightly', event: 'workflow_dispatch' }));
+
+  const row = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(row.ok, true, JSON.stringify(row));
+  assert.doesNotMatch(row.detail, /in flight/);
+  assert.match(row.detail, /abandoned/);
+
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+});
+
 test('#659: a green foreign batch past the lane grace is cleared and the requested batch built; inside it, still in flight', () => {
   const fx = fixture();
   for (const b of MEMBERS) member(fx, b);
