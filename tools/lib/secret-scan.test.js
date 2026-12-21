@@ -50,6 +50,29 @@ test('#802: a minified object literal is not a credential, every match on the li
   assert.deepEqual(rules('password:!0,secret:"hunter2abc9"'), ['credential assignment']);
 });
 
+test('#802 rework: a real value is not lost to the value grammar, placeholders and prose still are', () => {
+  const rows = [
+    // Real credentials trunk reported that a too-narrow value class dropped.
+    ['{"password": "hunter2abc9"}', true],
+    ["'api_key': 'sk9abcdefgh'", true],
+    ['password=`hunter2abc9`', true],
+    ['password="hunter2abc9', true],        // the closing quote is not on the line
+    [j('password=', 'hunter2-abc9'), true],
+    ['password: hunter2!abc9', true],
+    [j('secret=', 'ab12.cd34.ef56gh'), true],
+    [j('DB_PASSWORD=', 'p4ss/w0rd+x9=='), true],
+    // A quoted value is judged whole, a comma inside it included.
+    ['password: "ab,cd,12,x"', true],
+    // Placeholders and prose in quotes are still not findings.
+    ['API_KEY: "${{ secrets.api_key_2 }}"', false],
+    ['password: "<your-password-1>"', false],
+    ['password: "must be at least 8 characters"', false],
+  ];
+  for (const [line, want] of rows) {
+    assert.deepEqual(rules(line), want ? ['credential assignment'] : [], line);
+  }
+});
+
 test('forbidden terms: the identity-vocabulary format', () => {
   const { terms, problems } = s.parseTerms('# comment\n\n  Host-Alpha-01  \nre:proj-[0-9]+\n');
   assert.deepEqual(problems, []);
