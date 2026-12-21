@@ -53,11 +53,8 @@ to differ, the reference file holds the full rule. The front-matter `description
 **Rule:** a claim with no worktree is a trunk-direct *unit*, not solo (#302): run Phase A,
 then `colab ship --direct --session <id>`. A true solo session (no claim, no worktree) runs
 A3's gate anyway, hermetic run included, distills only if a decision emerged, then
-`colab solo --done` (refuses unless clean and fully pushed); `code-ship` never runs. `writes:`
-does not tell you which you are — `colab place check`, `colab claims`/`colab worktrees` do;
-genuinely unsure ⇒ the ordinary flow below.
-Read when the session opened with `colab solo`, or holds a claim with no worktree:
-[0-solo-exit.md](0-solo-exit.md).
+`colab solo --done` (refuses unless clean and fully pushed); `code-ship` never runs.
+Read when the session opened with `colab solo`, or holds a claim with no worktree: [0-solo-exit.md](0-solo-exit.md).
 
 ## Do this now
 
@@ -302,7 +299,6 @@ The four classes, their quantifiers and each one's next step are defined in
 | `red:infra` | a run failed **before** the suite could judge the branch — runner boot, browser install, billing lockout, a dependency fetch; **exit 2** where separated |
 | `red:finding` | the suite ran and something in it failed — **exit 1** where separated |
 
-
 **Rule:** a red class is data — record it, never start fixing `red:infra`; unseparated exit
 codes ⇒ §4's ordered log test, undecidable is `red:finding`. Say which `none` you measured (no
 branch-push trigger · in flight · no workflows). `local` mode: do not block, report `none`.
@@ -313,8 +309,7 @@ Full text: [a5-reading-the-class.md](a5-reading-the-class.md).
 ## Hand off — assert the contract, then stop
 
 **Do not merge. Do not open a PR. Do not push trunk.** Wait for an explicit human
-go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start on
-this session was not that go-ahead.
+go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start was not one.
 
 The reason the two phases used to be one skill is that the seam between them is
 where things get lost. Replace implicit continuity — "Phase A ended, so Phase B has
@@ -378,6 +373,11 @@ surface with no design ⇒ a `delivery:design` issue + `colab blocked <N> --by <
 rest; never `needs-decision` on your build issue; asks in a readable shape (#685, [handoff-readable-ask.md](handoff-readable-ask.md)).
 **Stop:** "the rest is follow-up" is not a blocker; nor is a person-only check — no hold, it becomes a
 `Human verify:` row and the branch hands off finished (#541, [handoff-human-verify.md](handoff-human-verify.md)); a check tied to one OS is a runner job, never a row (#687). Full text: [handoff-partial-wrap.md](handoff-partial-wrap.md).
+
+### Mark the session done — the sweep's hint (#795)
+
+**Rule:** once the hand-off contract above is asserted, set this session's `done` label to
+`wrap@<time>` — best-effort, never a gate; a partial wrap is a checkpoint and does not mark. Full text: [handoff-session-done.md](handoff-session-done.md).
 
 ## Verify complete
 
