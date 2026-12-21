@@ -1420,6 +1420,15 @@ row, on a `final-grant` row (a human final there already skips the period), and 
 candidate (#548's own-clock rule stands). Run once the period has elapsed, it is an ordinary human
 final with no early record.
 
+**The final's Release page (#803).** The run that tags a final also publishes its Release page
+itself — on GitHub as on a forge, marked latest, with or without a `downloads:` block — because a
+final a person tags (early, or a human-final row) has no run to publish it, and `release-auto.yml`'s
+downloads sweep exits at "No downloads: block" before it looks for one. A page another publisher
+already made is left as it is, and a create that races one is the same skip — this command only ever
+creates, so it never fails or overwrites a page that is already there. `--json` carries
+`published: {ok, detail}` — `null` when no final was tagged this run; a failure is a warning naming
+the by-hand `gh release create` command, never an undo of the final.
+
 **An older candidate by `--tag` (#548).** On an active trunk every merge cuts a candidate, and each
 starts its own clock — so a final that may only name the newest needs trunk to stop merging for a
 whole test period. `--tag` therefore names **any open candidate**. An older one is judged exactly as
