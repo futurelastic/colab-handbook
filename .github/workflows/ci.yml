@@ -16,11 +16,10 @@ on:
   # `pull_request` stays LIVE here (#512, #574), unlike the templates' commented-out opt-in:
   # this repo is public and takes fork PRs, and a push to a fork never runs a workflow in this
   # repo — so without `pull_request` a fork PR gets no run here at all. Every suite job below
-  # carries the fork-PR term (#514), so a fork PR's run skips each of them and concludes
-  # `skipped` — neutral to every reader (colab's `colab ship` / `colab trunk-ci`, the session
-  # dashboard's run reader), none of which lets a newer skipped run shadow one that ran. A
-  # same-repo PR still gets a second, full run for it, duplicating its push run; that duplicate
-  # is the cost of keeping fork PRs covered.
+  # carries the fork-PR term (#514), so a fork PR's run executes the suite, while a same-repo PR's
+  # run skips every job and concludes `skipped`, because its push run already tested that head.
+  # `skipped` is neutral to every reader (colab's `colab ship` / `colab trunk-ci`, the session
+  # dashboard's run reader): none of them lets a newer skipped run shadow one that ran.
   pull_request:
   # Dispatchable (#599), as every adopter's instruction-files caller must be: a cure branch whose push
   # run cannot show a red trunk job proves it by dispatch (#510) instead of a human ci-grant. `dedupe`

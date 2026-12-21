@@ -181,10 +181,10 @@ for (const file of TEMPLATES) {
 // #574: this handbook's own `ci.yml` is the one copy that has TAKEN the opt-in — unlike the
 // templates, `pull_request` is live here (this repo is public and takes fork PRs, and a push to a
 // fork runs no workflow in the base repo). Every suite job carries the fork term, so a fork PR's
-// run skips them all and concludes `skipped` — neutral to every reader — while a same-repo PR
-// reruns the suite its push run already covered. Pin the four suite jobs by count so a fifth
-// added without the term fails here, and the term by exact text so it cannot drift from the
-// templates' (#514).
+// run executes the suite, while a same-repo PR's run skips every job and concludes `skipped`,
+// because its push run already tested that head — neutral to every reader. Pin the four suite jobs
+// by count so a fifth added without the term fails here, and the term by exact text so it cannot
+// drift from the templates' (#514).
 test('#574: ci.yml keeps pull_request live and carries the fork term on every suite job', () => {
   const text = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const on = parseWorkflowOn(text);

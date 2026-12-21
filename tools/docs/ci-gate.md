@@ -311,9 +311,9 @@ reading either sees the same spelling. Spell them exactly so, everywhere:
   treats `skipped` like `cancelled` — it never stands for a workflow that has a run that ran.
   Uncomment only once every reader of the repo's CI does the same. This handbook's own `ci.yml` is
   the one copy that has: `pull_request` is live and its four suite jobs (`gitleaks`, `actionlint`,
-  `instruction-files`, `self-check`) each carry the fork term, so a fork PR concludes `skipped` —
-  neutral to every reader (colab's, and the session dashboard's) — while a same-repo PR still gets
-  the duplicate full run (#574). Private repos with forking disabled are not affected. A Laravel
+  `instruction-files`, `self-check`) each carry the fork term, so a same-repo PR's run concludes
+  `skipped` — neutral to every reader (colab's, and the session dashboard's) — and a fork PR's run
+  executes the suite (#574). Private repos with forking disabled are not affected. A Laravel
   copy's heavy suite used to run only on the PR run; it now runs on the push run (`RUN_TESTS: auto`,
   decided from the descriptor's `trunk:`).
 - **Say which `none`.** A bare `none` turns a bounded wait into a wait for a run that was
