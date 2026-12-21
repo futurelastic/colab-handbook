@@ -608,6 +608,28 @@ test('#461: a DIFFERENT workflow failing beside a success still reads not-green'
   assert.ok(!('superseded' in r), 'nothing superseded across workflows');
 });
 
+// --- #804: a run's `workflowName` is its title, so a workflow is grouped by id when the row has one ---
+
+test('#804: one workflow whose runs differ only by title (run-name names the ref) is ONE group at one sha', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...wf('release (fix/x)', 'success', '2026-10-03T12:00:00Z', 30), workflowId: 77 },
+    { ...wf('release (fix/x)', 'skipped', '2026-10-03T10:00:00Z', 20), workflowId: 77 },
+    { ...wf('ci', 'success', '2026-10-03T11:50:00Z', 29), workflowId: 78 },
+  ], S461);
+  assert.strictEqual(r.conclusion, 'success');
+  assert.strictEqual(r.runCount, 2);
+  assert.deepStrictEqual(r.superseded.map((x) => x.databaseId), [20]);
+});
+
+test('#804: equal titles with DIFFERENT workflow ids are still two workflows — never reduced', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...wf('release', 'success', '2026-10-03T12:00:00Z', 30), workflowId: 77 },
+    { ...wf('release', 'failure', '2026-10-03T10:00:00Z', 10), workflowId: 78 },
+  ], S461);
+  assert.strictEqual(r.conclusion, 'failure');
+  assert.ok(!('superseded' in r));
+});
+
 test('#461: a NEWER failure of the same workflow vetoes an older success — newest wins both ways', () => {
   const r = git.summarizeRunsForCommit([
     wf('ci', 'failure', '2026-10-03T12:00:00Z', 30),

@@ -290,6 +290,13 @@ test('#510: restRow carries the workflow FILE id as workflowId (null when absent
   assert.strictEqual(cw.restRow({ id: 1, name: 'CI', head_sha: 'a' }).workflowId, null);
 });
 
+test('#804: restRow carries the workflow FILE path as workflowPath (null when absent) — `name` is the run title', () => {
+  const row = cw.restRow({ id: 1, name: 'CI (main)', workflow_id: 7, path: '.github/workflows/ci.yml', head_sha: 'a' });
+  assert.strictEqual(row.workflowPath, '.github/workflows/ci.yml');
+  assert.strictEqual(row.workflowName, 'CI (main)');
+  assert.strictEqual(cw.restRow({ id: 1, name: 'CI', head_sha: 'a' }).workflowPath, null);
+});
+
 test('#730: restRow carries run_attempt as attempt (null when absent)', () => {
   assert.strictEqual(cw.restRow({ id: 1, name: 'CI', run_attempt: 2, head_sha: 'a' }).attempt, 2);
   assert.strictEqual(cw.restRow({ id: 1, name: 'CI', head_sha: 'a' }).attempt, null);

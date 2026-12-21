@@ -1675,10 +1675,14 @@ function isNewerRun(a, b) {
  * `skipped` runs, the green third attempt a `success`, and the two stale rows held the sha
  * not-green forever (a re-run replays the original payload and skips again).
  *
- * Grouped by `workflowName` ONLY. A row with no workflowName (an older read, a hand-built fixture)
- * is its own group — absence of the field never collapses anything, so every verdict that could be
- * computed before #461 without the field is computed identically now. Rows of DIFFERENT workflows
- * are never reduced: a failing workflow beside a passing one still reads not-green (#146/#162).
+ * Grouped by workflow IDENTITY, not a bare name (#804): ci-cure.js `workflowKey` — the workflow FILE's
+ * id when the row carries one, its name (`workflowName`, the run's TITLE) when it does not. A
+ * `run-name:` may put the ref in the title, so two rows of ONE workflow at one sha can differ by title;
+ * a name-only grouping judged them as two workflows (a stale red beside the re-run's green). A row that
+ * identifies no workflow (no id, no name — an older read, a hand-built fixture) is its own group:
+ * absence of the field never collapses anything, so every verdict that could be computed before #461
+ * without the field is computed identically now. Rows of DIFFERENT workflows are never reduced: a
+ * failing workflow beside a passing one still reads not-green (#146/#162).
  *
  * `cancelled` never supersedes: a cancelled run executed nothing and has always been neutral here
  * (#92), so it cannot stand for its workflow while that workflow has any non-cancelled run at the
@@ -1702,22 +1706,23 @@ function isNewerRun(a, b) {
 const NEUTRAL_RUN = new Set(['cancelled', 'skipped']);
 
 function newestRunPerWorkflow(rows) {
+  const { workflowKey } = require('./ci-cure'); // #804: lazy, like this module's other lib deps
   const best = new Map();
   rows.forEach((x, i) => {
-    const name = x && x.workflowName;
-    if (!name) return;
-    const cur = best.get(name);
-    if (cur === undefined) { best.set(name, i); return; }
+    const key = workflowKey(x);
+    if (key === null) return;
+    const cur = best.get(key);
+    if (cur === undefined) { best.set(key, i); return; }
     const c = rows[cur];
     const xNeutral = NEUTRAL_RUN.has(x.conclusion);
     const cNeutral = NEUTRAL_RUN.has(c.conclusion);
-    if (xNeutral !== cNeutral) { if (cNeutral) best.set(name, i); return; }
-    if (isNewerRun(x, c)) best.set(name, i);
+    if (xNeutral !== cNeutral) { if (cNeutral) best.set(key, i); return; }
+    if (isNewerRun(x, c)) best.set(key, i);
   });
   const heads = []; const superseded = [];
   rows.forEach((x, i) => {
-    const name = x && x.workflowName;
-    if (!name || best.get(name) === i) heads.push(x); else superseded.push(x);
+    const key = workflowKey(x);
+    if (key === null || best.get(key) === i) heads.push(x); else superseded.push(x);
   });
   return { heads, superseded };
 }
@@ -1737,15 +1742,17 @@ function newestRunPerWorkflow(rows) {
  *   - `ship-gate-workflows` is declared. That list says exactly these workflows must count, so a
  *     skip there is the owner's named gate not running.
  *   - the workflow has a `cancelled` attempt at the sha: a run started and never finished (#628).
- *   - the row is unnamed: it cannot be told apart from a straggler of another run (#92).
+ *   - the row identifies no workflow (no id, no name): it cannot be told apart from a straggler of
+ *     another run (#92).
  *
  * `allSkipped` marks a sha where such workflows are all that exist, whichever of the above held:
  * nothing ran there, which is not a red, so the docs-only door (#606) may read past it.
  */
 function setAsideWhollySkipped(heads, superseded, policy) {
+  const { workflowKey } = require('./ci-cure'); // #804: same workflow identity as the grouping above
   const isSkipped = (x) => !!x && x.status === 'completed' && x.conclusion === 'skipped';
-  const otherAttempt = new Set(superseded.filter((x) => x && x.workflowName && !isSkipped(x)).map((x) => x.workflowName));
-  const wholly = heads.filter((x) => isSkipped(x) && x.workflowName && !otherAttempt.has(x.workflowName));
+  const otherAttempt = new Set(superseded.filter((x) => x && !isSkipped(x) && workflowKey(x) !== null).map(workflowKey));
+  const wholly = heads.filter((x) => isSkipped(x) && workflowKey(x) !== null && !otherAttempt.has(workflowKey(x)));
   const allSkipped = wholly.length > 0 && wholly.length === heads.length;
   const unchanged = { judged: heads, skippedOnly: [], allSkipped };
   if (!wholly.length || allSkipped || (policy && policy.gate)) return unchanged;
