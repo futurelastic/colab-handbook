@@ -62,7 +62,7 @@ const ARGV = [
   [(t) => t.releaseCreate('v1.2.1-rc.1', { notesFile: '/n.md' }),
     ['release', 'create', 'v1.2.1-rc.1', '--verify-tag', '--title', 'v1.2.1-rc.1', '--notes-file', '/n.md', '--prerelease', '--latest=false']],
   [(t) => t.releaseCreate('v1.2.1', { notesFile: '/n.md', final: true }),
-    ['release', 'create', 'v1.2.1', '--verify-tag', '--title', 'v1.2.1', '--notes-file', '/n.md', '--latest']],
+    ['release', 'create', 'v1.2.1', '--verify-tag', '--title', 'v1.2.1', '--notes-file', '/n.md', '--generate-notes', '--latest']],
   [(t) => t.runList({ branch: 'main', limit: 100, fields: ['conclusion', 'status', 'createdAt'] }),
     ['run', 'list', '--branch', 'main', '-L', '100', '--json', 'conclusion,status,createdAt']],
   [(t) => t.runList({ branch: 'main', commit: 'abc123', limit: 50, fields: ['status', 'conclusion', 'event', 'createdAt', 'updatedAt', 'workflowName'] }),

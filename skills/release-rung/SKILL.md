@@ -173,6 +173,9 @@ names the candidate. It **never clears one**.
   told and who could not be read. A run that died between the tag push and these comments is
   finished by the next run, which reads `already-final` and posts only what is missing.
 - **Then publish the GitHub Release:**
+  - `colab release finalize` publishes it itself, in the run that tags — marked latest, the grouped
+    release-notes summary, plus GitHub's own generated notes on GitHub (`--generate-notes`,
+    #803, #813).
   - A repo carrying `templates/release-tag.yml` publishes it on the tag push.
   - A repo carrying `templates/release-auto.yml` already published it in the run that tagged.
   - On the handbook itself, its own `release-auto.yml` publishes in the same run (#428);
@@ -186,6 +189,12 @@ narrowed it):
   verbatim, and stop. The command has already posted it on the tracking issue. Running it is
   the human's act. It requires the human flag and `--answered-by`, pins the exact candidate
   with `--tag`, and re-checks everything before tagging.
+- **The page comes from that same command, not a separate step.** In the run that tags the final
+  the command publishes the GitHub Release (or the forge's own release object), marked latest,
+  with notes built like an automatic final's — the grouped summary since the last final, plus
+  GitHub's own generated notes on GitHub (`--generate-notes`, #803, #813). A repo also carrying
+  `templates/release-tag.yml` may publish the page on the tag push first; an existing page is left
+  as it is, so nothing is raced or overwritten. No hand step publishes the page.
 - **Refuses:** everything past the handoff, except the owner's own card answer below. Copy the
   command into the report, never into a shell.
 
