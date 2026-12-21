@@ -30,14 +30,27 @@ const RULES = Object.freeze([
 ]);
 
 /**
- * `password=…` and its kin. The value must hold a lower-case letter AND a digit, so a documented
- * placeholder (`YOUR_API_KEY`, `changeme`, `$PASSWORD`, `<secret>`, `${{ secrets.X }}`) is not a
- * finding while `password=hunter22` is.
+ * `password=…` and its kin. Every assignment on the line is judged, not only the first (#802): a
+ * bundle is often one line, so a rejected placeholder early on must not hide a real credential later
+ * on that line.
+ *
+ * An unquoted value is one JavaScript operand — an identifier/literal run of word characters — so it
+ * ends where the expression ends (a comma, `.`, `!`, `-`, `(` all end it). A minified bundle
+ * (`password:!0,range:!0,…`) and a member access (`secret:e.a1`) are therefore not credentials. A
+ * quoted value is judged whole, punctuation included.
+ *
+ * The value must hold a lower-case letter AND a digit, so a documented placeholder (`YOUR_API_KEY`,
+ * `changeme`, `$PASSWORD`, `<secret>`, `${{ secrets.X }}`) is not a finding while `password=hunter22x`
+ * is.
  */
-const ASSIGN = /(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["']?([^"'\s<>{}$]{8,})/i;
+const ASSIGN = /(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\s*[:=]\s*(?:"([^"\r\n]{8,})"|'([^'\r\n]{8,})'|([A-Za-z0-9_]{8,}))/gi;
 function assignment(line) {
-  const m = ASSIGN.exec(line);
-  return !!m && /[0-9]/.test(m[2]) && /[a-z]/.test(m[2]);
+  ASSIGN.lastIndex = 0;  // matchAll reads lastIndex off the source regex
+  for (const m of String(line).matchAll(ASSIGN)) {
+    const value = m[2] ?? m[3] ?? m[4];
+    if (/[0-9]/.test(value) && /[a-z]/.test(value)) return true;
+  }
+  return false;
 }
 
 /**
