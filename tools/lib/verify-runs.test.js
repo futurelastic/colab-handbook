@@ -65,6 +65,75 @@ test('#503 an invalid key is a problem and is ignored by the reader (default rul
   assert.strictEqual(vr.setAsideReason(r('Release', 'workflow_run'), p), 'event: workflow_run');
 });
 
+// ---- #806: a declared name matches the workflow's own `name:`, not the run's title --------------
+
+// The caller's resolver (`policy.workflowNameOf`): a row's workflow resolved by its file path — the
+// shape tools/colab's verifyingPolicy supplies (a `gh run list` row, with no path, resolves by id).
+const byPath = (map) => (row) => (row && row.workflowPath && Object.prototype.hasOwnProperty.call(map, row.workflowPath) ? map[row.workflowPath] : null);
+
+test('#806 a titled run of a GATED workflow is counted; a different workflow whose title matches is not', () => {
+  const p = { ...vr.parsePolicy({ 'ship-gate-workflows': ['CI'] }), workflowNameOf: byPath({ '.github/workflows/ci.yml': 'CI', '.github/workflows/other.yml': 'Other' }) };
+  // The workflow IS CI (its file is ci.yml) — its run is titled `CI · main`, and it counts.
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, p), null);
+  // A DIFFERENT workflow whose run title happens to equal the declared name must not count: the row's
+  // own `name:` is `Other`, whatever the run is titled.
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'CI', workflowPath: '.github/workflows/other.yml', workflowId: 6, event: 'push' }, p), 'not in ship-gate-workflows');
+  const s = git.summarizeRunsForCommit([
+    { headSha: SHA, status: 'completed', conclusion: 'success', databaseId: 5, workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' },
+  ], SHA, { verifying: p });
+  assert.strictEqual(s.status, 'completed');
+  assert.strictEqual(s.conclusion, 'success');
+  assert.strictEqual(s.setAside, undefined);
+});
+
+test('#806 a titled run of an IGNORED workflow is set aside', () => {
+  const p = { ...vr.parsePolicy({ 'ship-ignore-workflows': ['Deploy'] }), workflowNameOf: byPath({ '.github/workflows/deploy.yml': 'Deploy' }) };
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'Deploy · main', workflowPath: '.github/workflows/deploy.yml', workflowId: 7, event: 'push' }, p), 'ship-ignore-workflows');
+});
+
+test('#806 ownWorkflowName resolves by id or path; the title is kept when it cannot', () => {
+  const p = { workflowNameOf: (row) => (row.workflowId === 5 ? 'CI' : null) };
+  assert.strictEqual(vr.ownWorkflowName({ workflowName: 'CI · main', workflowId: 5 }, p), 'CI');
+  assert.strictEqual(vr.ownWorkflowName({ workflowName: 'CI · main' }, p), 'CI · main', 'no id, no path → the title, and the resolver is not consulted');
+  assert.strictEqual(vr.ownWorkflowName({ workflowName: 'CI · main', workflowPath: '.github/workflows/x.yml' }, p), 'CI · main', 'a resolver that cannot answer → the title');
+  assert.strictEqual(vr.ownWorkflowName({ workflowName: 'CI · main', workflowId: 5 }, null), 'CI · main', 'no resolver (the pre-#806 policy shape) → the title');
+});
+
+test('#806 a row with no workflow id or path keeps today\'s name comparison', () => {
+  let calls = 0;
+  const p = { ...vr.parsePolicy({ 'ship-gate-workflows': ['CI'] }), workflowNameOf: () => { calls++; return 'CI'; } };
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'CI', event: 'push' }, p), null);
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'CI · main', event: 'push' }, p), 'not in ship-gate-workflows');
+  assert.strictEqual(calls, 0, 'the title decides when the row identifies no workflow');
+  // Without the resolver at all, the title is compared — the pre-#806 reading, on every row.
+  const bare = vr.parsePolicy({ 'ship-gate-workflows': ['CI'] });
+  assert.strictEqual(vr.setAsideReason({ workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, bare), 'not in ship-gate-workflows');
+});
+
+test('#806 a resolver that returns null or throws falls back to the title, never sets a real run aside', () => {
+  for (const fn of [() => null, () => { throw new Error('x'); }]) {
+    const p = { ...vr.parsePolicy({ 'ship-gate-workflows': ['CI'] }), workflowNameOf: fn };
+    assert.strictEqual(vr.setAsideReason({ workflowName: 'CI', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' }, p), null);
+  }
+});
+
+test('#806 the lost-push rescue matches a titled dispatch run of the push-verifying workflow', () => {
+  const p = { ...vr.parsePolicy({}), dispatchVerifies: () => ['CI'], workflowNameOf: byPath({ '.github/workflows/ci.yml': 'CI' }) };
+  const s = vr.splitVerifying([
+    { headSha: SHA, status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'workflow_dispatch' },
+  ], p);
+  assert.strictEqual(s.counted.length, 1);
+  assert.strictEqual(s.setAside.length, 0);
+  assert.strictEqual(s.dispatchCounted[0].databaseId, 1);
+  // A titled PUSH run of the SAME workflow is seen as the sibling, so the dispatch is not rescued.
+  const s2 = vr.splitVerifying([
+    { headSha: SHA, status: 'completed', conclusion: 'failure', databaseId: 1, workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push' },
+    { headSha: SHA, status: 'completed', conclusion: 'success', databaseId: 2, workflowName: 'CI · feat', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'workflow_dispatch' },
+  ], p);
+  assert.deepStrictEqual(s2.counted.map((x) => x.databaseId), [1]);
+  assert.strictEqual(s2.setAside[0].setAsideWhy, 'event: workflow_dispatch');
+});
+
 // ---- unit: the summarizer opt-in ---------------------------------------------------------------
 
 test('#503 the measured case: CI green + Release (auto) in progress → green with the policy, in_progress without', () => {

@@ -630,6 +630,39 @@ test('#804: equal titles with DIFFERENT workflow ids are still two workflows —
   assert.ok(!('superseded' in r));
 });
 
+// --- #806: a declared gate/ignore name matches the workflow, not the run title (run-name) ---
+// Measured: with `ship-gate-workflows: [CI]`, a completed `CI · main` run at the sha read `none` for
+// both success and failure, because setAsideReason compared the run's TITLE against the declared name.
+
+const POLICY806 = {
+  gate: ['CI'],
+  ignore: [],
+  workflowNameOf: (row) => ({ '.github/workflows/ci.yml': 'CI', '.github/workflows/other.yml': 'Other' }[row.workflowPath] ?? null),
+};
+const ci806 = (conclusion) => ({
+  headSha: S461, status: 'completed', conclusion, databaseId: 5,
+  workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push',
+});
+
+test('#806: a `CI · main` run of the gated workflow reads success / failure, not none', () => {
+  const ok = git.summarizeRunsForCommit([ci806('success')], S461, { verifying: POLICY806 });
+  assert.strictEqual(ok.status, 'completed');
+  assert.strictEqual(ok.conclusion, 'success');
+  const bad = git.summarizeRunsForCommit([ci806('failure')], S461, { verifying: POLICY806 });
+  assert.strictEqual(bad.conclusion, 'failure');
+  // Without the resolver the title is compared — the pre-#806 reading, and the defect: no run at all.
+  const before = git.summarizeRunsForCommit([ci806('success')], S461, { verifying: { gate: ['CI'], ignore: [] } });
+  assert.strictEqual(before.status, 'none');
+  assert.deepStrictEqual(before.setAside.map((x) => x.why), ['not in ship-gate-workflows']);
+});
+
+test('#806: a run whose TITLE is the declared name but whose workflow is another does not count', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...ci806('success'), workflowName: 'CI', workflowPath: '.github/workflows/other.yml', workflowId: 6 },
+  ], S461, { verifying: POLICY806 });
+  assert.strictEqual(r.status, 'none');
+});
+
 test('#461: a NEWER failure of the same workflow vetoes an older success — newest wins both ways', () => {
   const r = git.summarizeRunsForCommit([
     wf('ci', 'failure', '2026-10-03T12:00:00Z', 30),
