@@ -321,11 +321,13 @@ function releaseWorkflowDir(repoAbs, sha, forge) {
   return git.git(['cat-file', '-e', `${sha}:.forgejo/workflows`], repoAbs).ok ? '.forgejo/workflows' : '.github/workflows';
 }
 
-/** #681: how a human publishes a release object the run could not — the forge's page, or the gh command. */
+/** #681: how a human publishes a release object the run could not — the forge's page, or the gh command.
+ *  #813: a FINAL's by-hand command carries `--generate-notes`, the same generated section the
+ *  command and the templates publish — never a bare, note-less final page. */
 function publishByHandHint(repoAbs, tag, { prerelease }) {
   const forge = forgeCi(repoAbs);
   if (forge) return `publish it by hand on ${forgeEngine(repoAbs).host} (Releases → new release from the existing tag ${tag}${prerelease ? ', marked pre-release' : ''})`;
-  return `publish it by hand: gh release create ${tag} --verify-tag ${prerelease ? '--prerelease --latest=false' : '--latest'}`;
+  return `publish it by hand: gh release create ${tag} --verify-tag ${prerelease ? '--prerelease --latest=false' : '--latest --generate-notes'}`;
 }
 
 /**

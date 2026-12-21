@@ -783,6 +783,11 @@ test('#443 prereleaseArgs: a published pre-release that never becomes Latest', (
     ['release', 'create', 'v1.2.1-rc.1', '--verify-tag', '--title', 'v1.2.1-rc.1', '--notes-file', '/tmp/n.md', '--prerelease', '--latest=false']);
 });
 
+test('#813 finalReleaseArgs: a final page carries generated notes, like an automatic final', () => {
+  assert.deepStrictEqual(rc.finalReleaseArgs('v1.2.1', '/tmp/n.md'),
+    ['release', 'create', 'v1.2.1', '--verify-tag', '--title', 'v1.2.1', '--notes-file', '/tmp/n.md', '--generate-notes', '--latest']);
+});
+
 // ---- #446: deploy-tag-fast — a final on every green head ----------------------------------------
 
 const FAST_DESC = { trunk: 'main', exposure: 'released', production: 'https://app.example', deploy: 'tag',
