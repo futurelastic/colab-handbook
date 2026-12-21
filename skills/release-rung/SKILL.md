@@ -202,10 +202,11 @@ tag. Every part is required:
   option releases the candidate stage 2 cut. Any other answer — hold, ask again, no release —
   closes the card, comments on the tracking issue, and changes nothing.
 - **`--answered-by` records the owner and the card id**, e.g. `--answered-by "<owner> (card <id>)"`.
-- **The card leads with what changed** since the previous final — the issues closed by commits
-  since that tag, one plain line each, `Change | Kind` with Kind `New` or `Fix`, newest first,
-  and internal work as one count row — and leaves out the sha, the gate state, the dates and the
-  checks list unless something is wrong.
+- **The card leads with what changed** since the previous final: the issues closed by commits
+  since that tag, one plain line each, `Change | Kind` with Kind `New` or `Fix` — every `New` row
+  before any `Fix` row, then internal work as one count row. It also states, in one plain line,
+  what waiting costs. It leaves out the sha, the gate state, the dates and the checks list unless
+  something is wrong.
 
 Without such a card answer, nothing changes: relay the handoff, stop.
 
