@@ -657,9 +657,15 @@ function prereleaseArgs(tag, notesFile) {
   return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--prerelease', '--latest=false'];
 }
 
-/** #446: a deploy-tag-fast final's GitHub Release — a full release, marked latest. */
+/**
+ * #446: a deploy-tag-fast final's GitHub Release — a full release, marked latest.
+ * #813: `--generate-notes` too, so a final the command publishes carries GitHub's own generated
+ * notes below our grouped summary — the same body `release-auto.yml`/`release-tag.yml` produce for
+ * an automatic final (both pass it alongside their notes file). Without it a human-final row's page
+ * (a person's tag, `final: human`) was the only one with no generated section.
+ */
 function finalReleaseArgs(tag, notesFile) {
-  return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--latest'];
+  return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--generate-notes', '--latest'];
 }
 
 /**

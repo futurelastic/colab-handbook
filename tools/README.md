@@ -1423,7 +1423,10 @@ final with no early record.
 **The final's Release page (#803).** The run that tags a final also publishes its Release page
 itself — on GitHub as on a forge, marked latest, with or without a `downloads:` block — because a
 final a person tags (early, or a human-final row) has no run to publish it, and `release-auto.yml`'s
-downloads sweep exits at "No downloads: block" before it looks for one. A page another publisher
+downloads sweep exits at "No downloads: block" before it looks for one. Its notes are built like an
+automatic final's: the `release-notes` summary since the last final, and — on GitHub — GitHub's own
+generated notes appended below it (`gh release create --generate-notes`, #813), the same body
+`release-auto.yml` and `release-tag.yml` produce. A page another publisher
 already made is left as it is, and a create that races one is the same skip — this command only ever
 creates, so it never fails or overwrites a page that is already there. `--json` carries
 `published: {ok, detail}` — `null` when no final was tagged this run; a failure is a warning naming

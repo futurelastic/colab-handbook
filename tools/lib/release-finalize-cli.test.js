@@ -838,6 +838,7 @@ test('#803 auto row: a person\'s early final publishes its GitHub Release itself
   const created = readState(fx).calls.filter((c) => /^release create v1\.2\.1 /.test(c));
   assert.strictEqual(created.length, 1, 'the final tag gets its own Release, never the candidate\'s');
   assert.match(created[0], / --latest( |$)/, 'marked latest');
+  assert.match(created[0], / --generate-notes( |$)/, 'notes generated like an automatic final (#813)');
   assert.ok(!/--prerelease/.test(created[0]), 'a final is not a pre-release');
   assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
 });
@@ -850,6 +851,11 @@ test('#803 human-final row: the human bar\'s final publishes its Release too', (
   assert.strictEqual(done.body.state, 'finalized');
   assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
   assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
+  // #813: the human-final page is generated like an automatic final's — grouped summary from the
+  // notes file plus GitHub's own generated notes, never a bare page.
+  const created = readState(fx).calls.filter((c) => /^release create v1\.2\.1 /.test(c));
+  assert.strictEqual(created.length, 1);
+  assert.match(created[0], / --generate-notes( |$)/, 'the human-final page carries generated notes');
 });
 
 test('#803: an existing Release is left as it is — no second create, no overwrite', () => {
@@ -895,5 +901,5 @@ test('#803: a failed publish never undoes the final — it exits finalized with 
   assert.ok(originTags(fx).includes('v1.2.1'), 'the final tag stands');
   assert.match(done.out, /state: finalized/);
   assert.match(done.err, /! release NOT published: gh release create v1\.2\.1 failed \(HTTP 403\)/);
-  assert.match(done.err, /publish it by hand: gh release create v1\.2\.1 --verify-tag --latest/);
+  assert.match(done.err, /publish it by hand: gh release create v1\.2\.1 --verify-tag --latest --generate-notes/);
 });
