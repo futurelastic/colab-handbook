@@ -60,7 +60,7 @@ for (const [label, text, toolchain, scheme] of [['ci-node', TEXT, 'node-version'
     assert.strictEqual(open, -1, 'an unclosed fence');
     assert.strictEqual(pairs, 2, 'the roundtrip-config job, the round-trip job (#724: beside the call)');
     const doc = yaml.parse(text);
-    assert.deepStrictEqual(Object.keys(doc.jobs), ['ci'], 'as shipped: the call alone');
+    assert.deepStrictEqual(Object.keys(doc.jobs), ['ci', 'changes'], 'as shipped: the call and the path filter (#808), no round-trip job');
     assert.ok(!/^\s+ROUNDTRIP_APPLY:/m.test(text), 'no live ROUNDTRIP_APPLY as shipped');
     assert.deepStrictEqual(mg.roundtripJobWorkflows(files(text)), []);
   });

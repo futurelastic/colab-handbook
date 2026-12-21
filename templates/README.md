@@ -43,7 +43,28 @@ or warn. The handbook enforces only what `colab ship` reads from your CI
   skip the gate.
 - **A red nightly is a trunk finding, not a merge block.** It files one `trunk-red` issue per
   lane, naming the commit range since the last green nightly. An open issue for the lane
-  suppresses a new one. If the issue list cannot be read, it files nothing and fails the job.
+  suppresses a new one and gets a comment with the newest red run and the count of red nightlies
+  in a row. If the issue list cannot be read, it files nothing and fails the job.
+- **A red lane stops costing (#809).** The heavy template's `lanes` job reads the light lane
+  (`TRUNK_LANES`, default `ci.yml`): red on trunk for more than `RED_AFTER_HOURS` (24) files one
+  `trunk-red` issue for it, and comments on the open one thereafter. And the scheduled run of the
+  heavy lane skips itself, with a notice, when its own `trunk-red` issue is open and the last
+  `BRAKE_AFTER` (3) scheduled runs were red. **Closing the issue lifts the brake.** A dispatch, an
+  official build and a `gated` landing never wait on it. An issue or run list that cannot be read
+  runs the lane and fails `lanes`. **An existing copy adopts it** by copying the new `env:` block
+  (`BRAKE_AFTER`, `TRUNK_LANES`, `RED_AFTER_HOURS`, `RED_STREAK`), the `plan` and `report` jobs and
+  the new `lanes` job from the template — the three heavy templates carry them byte-for-byte alike —
+  and granting the call in `release-tag.yml` `actions: read` and `issues: write`, which it already has.
+- **A path filter keeps browser/e2e off pushes that cannot affect them (#808).** The light caller
+  templates carry a `changes` job: on a branch push it compares the push with its merge base with
+  trunk (the compare API, no checkout, no third-party action) and sets `browser` and `e2e`, from
+  the `BROWSER_PATHS` / `E2E_PATHS` globs you edit. On a trunk ref, and whenever the diff cannot be
+  read, both are `true`. A browser/e2e job of yours gates itself on a flag (the commented examples
+  show it) and lists its name in the call's `trunk-only-jobs`: a skipped job does not fail the run,
+  and naming it keeps the dedupe gate reusing the branch's verdict (#511). **An existing copy
+  adopts it** by copying the `changes` job and the commented jobs below it, editing the globs, and
+  adding `Browser tests, E2E tests` (your job names) to `trunk-only-jobs`. A repo with no
+  browser/e2e job deletes the `changes` job.
 - **Exposure sets the bar.** `live`/`released` repos run the heavy lane before every official
   build. `none`/`self` repos may run it nightly only.
 - **The trade-off:** a defect the light lane misses can sit on trunk for up to a day. A repo that

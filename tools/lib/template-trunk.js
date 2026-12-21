@@ -59,6 +59,12 @@ function substituteTrunk(text, p) {
   const tplList = `trunk-branches: '${JSON.stringify(TEMPLATE_REFS)}'`;
   if (out.includes(tplList)) swap('trunk-branches input', tplList, `trunk-branches: '${JSON.stringify(p.refs)}'`);
   else swap("dedupe guard's if:", `github.event.created || ${tplEq.join(' || ')})`, `github.event.created || ${p.refs.map(eq).join(' || ')})`);
+  // #808: the light callers' path-filter job (`changes`) names the trunk refs it always runs on, and the branch it
+  // compares a push with. Absent in a copy made before it, which is left alone — not a miss.
+  const filterRefs = `IS_TRUNK: \${{ ${tplEq.join(' || ')} }}`;
+  if (out.includes(filterRefs)) swap('path filter refs', filterRefs, `IS_TRUNK: \${{ ${p.refs.map(eq).join(' || ')} }}`);
+  const filterTrunk = (v) => `# EDIT: this repo's trunk — the branch a push is compared with. \`colab template\` writes it (#526).\n          TRUNK: ${v}\n`;
+  if (out.includes(filterTrunk('dev'))) swap('path filter trunk', filterTrunk('dev'), filterTrunk(p.trunk));
   // ci-laravel's test tier (only present there): the release-gating branch is the trunk on a one-branch repo.
   if (!p.twoBranch && p.trunk !== 'main' && out.includes('[ "$REF" = "refs/heads/main" ] || [ "$trunk" = "main" ]')) {
     out = out.split('[ "$BASE_REF" = "main" ]').join(`[ "$BASE_REF" = "${p.trunk}" ]`);
