@@ -137,6 +137,11 @@ git -C "$MAIN_REPO" status --porcelain -uall                 # trunk checkout st
   unattributed dirty trunk** — `colab ship`'s own precondition already refuses on a
   dirty trunk checkout; this is what turns that refusal into something someone can act
   on, not a reason to bypass it.
+- **The session-done label (`done=wrap@…` / `done=shipped@…`, #795) is not one of these
+  seven.** `code-wrap` sets it best-effort when it stops, to tell a session sweep the session
+  is finished; here it is neither verified nor looked for. An absent label — a human-opened
+  session, or a host that was unreachable — is never a gap and never a send-back. This skill
+  re-derives from git, GitHub and the claims; the label rides beside that, not through it.
 
 A contract that fails to verify is not a reason to skip the merge — it is a reason to
 fix the gap before continuing, or to **send it back** to the implementer rather than

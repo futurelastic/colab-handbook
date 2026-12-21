@@ -243,6 +243,14 @@ in the harvested set — `colab ship` does this itself; the shell fallback chain
 the delete.
 Full text: [b4-teardown.md](b4-teardown.md).
 
+## B4b. Mark the session done — the sweep's hint (#795)
+
+**Rule:** with the claims released (B3) and the worktree torn down (B4), set this session's
+`done` label to `shipped@<time>`, superseding any `wrap@` on it — best-effort, one log line if
+the host is unreachable, never a gate. B5 is a separate act and not this skill's, so this is
+its last action.
+Full text: [b4b-session-done.md](b4b-session-done.md).
+
 ## B5. The release ritual — a SEPARATE act, and not yours
 
 Merging to trunk is **not** a release. What comes next follows
