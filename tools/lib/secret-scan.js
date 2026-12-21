@@ -30,14 +30,30 @@ const RULES = Object.freeze([
 ]);
 
 /**
- * `password=…` and its kin. The value must hold a lower-case letter AND a digit, so a documented
- * placeholder (`YOUR_API_KEY`, `changeme`, `$PASSWORD`, `<secret>`, `${{ secrets.X }}`) is not a
- * finding while `password=hunter22` is.
+ * `password=…` and its kin. Every assignment on the line is judged, not only the first (#802): a
+ * bundle is often one line, so a rejected placeholder early on must not hide a real credential later
+ * on that line.
+ *
+ * A value ends where the JavaScript expression ends — at a comma or a semicolon — not at the first
+ * character outside a narrow word class. The false hits in minified code (`password:!0,range:!0,…`
+ * and `secret:e.a1,token:t.b2`) are then shorter than the 8-character floor. An unquoted value may
+ * still hold `-`, `.`, `!`, `/`, `+` and the like (a password with a hyphen in it is a finding), and
+ * the optional quote after the key matches a JSON or quoted-key assignment (`{"password": "…"}`). A value
+ * opened by `"`, `'` or a stray quote (an unclosed string, a `` `…` `` template) keeps its
+ * punctuation and is judged whole.
+ *
+ * `<`, `>`, `{`, `}`, `$` and whitespace are excluded from a value, so a documented placeholder
+ * (`YOUR_API_KEY`, `changeme`, `$PASSWORD`, `<secret>`, `${{ secrets.X }}`) is not a finding. The
+ * value must hold a lower-case letter AND a digit, so `password=hunter22x` is.
  */
-const ASSIGN = /(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*["']?([^"'\s<>{}$]{8,})/i;
+const ASSIGN = /(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)["']?\s*[:=]\s*(?:"([^"\s<>{}$]{8,})"|'([^'\s<>{}$]{8,})'|["']?([^"'\s<>{}$,;]{8,}))/gi;
 function assignment(line) {
-  const m = ASSIGN.exec(line);
-  return !!m && /[0-9]/.test(m[2]) && /[a-z]/.test(m[2]);
+  ASSIGN.lastIndex = 0;  // matchAll reads lastIndex off the source regex
+  for (const m of String(line).matchAll(ASSIGN)) {
+    const value = m[2] ?? m[3] ?? m[4];
+    if (/[0-9]/.test(value) && /[a-z]/.test(value)) return true;
+  }
+  return false;
 }
 
 /**
