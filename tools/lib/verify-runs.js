@@ -19,13 +19,16 @@
  * A row with no `event` field (an older read, a hand-built fixture) is counted: absence of the field
  * never excludes anything, so every verdict computable before #503 without it is computed the same.
  *
- * OVERRIDES (project.yml), matched against the run's workflow `name:` — the only workflow identity
- * every run read carries (`gh run list` has no file path):
+ * OVERRIDES (project.yml), matched against the WORKFLOW's own `name:` (#806), never the run's title:
  *   ship-gate-workflows: [CI, Lint]     the explicit set: exactly these workflows count, whatever
  *                                       their trigger; every other workflow is set aside.
  *   ship-ignore-workflows: [Deploy]     set these aside too, even when push-triggered (a deploy
  *                                       workflow that fires on a push to trunk). Wins over the gate
  *                                       list for a name in both.
+ * A run's `workflowName` is the run's TITLE — a `run-name:` may put the ref there (`CI · main`), which
+ * is not a workflow identity (#804). The declared name is matched against the definition's own `name:`,
+ * resolved by the caller's `policy.workflowNameOf(row)` from the row's workflow id or file path. A row
+ * carrying neither (an older read, a forge row, a hand-built fixture) keeps the title comparison.
  *
  * A LOST PUSH (#567). The forge can drop a trunk commit's `push` event (measured: a ship's push landed
  * during a window of HTTP 500s and CI never started for that sha). Re-running is impossible (there is
@@ -79,10 +82,32 @@ function parsePolicy(doc) {
   };
 }
 
+/**
+ * #806: the workflow's OWN `name:` for one row, when the row identifies its workflow. A run's
+ * `workflowName` is the run's TITLE — a `run-name:` may put the ref there (`CI · main`) — so the
+ * declared gate/ignore names must be matched against the definition's name, not the title. The
+ * caller supplies `policy.workflowNameOf(row)`, which reads the workflow file at the row's sha (by
+ * `workflowPath`) or the workflows API (by `workflowId`); this module does no I/O. Falls back to the
+ * title when the row carries neither id nor path (an older read, a forge row, a hand-built fixture),
+ * or when the resolver cannot answer — exactly the #503 comparison, so every verdict computable
+ * before #806 is computed the same and a read failure never sets a real run aside.
+ */
+function ownWorkflowName(row, policy) {
+  const title = row && row.workflowName;
+  const fn = policy && policy.workflowNameOf;
+  if (typeof fn !== 'function' || !row) return title;
+  const identifies = (row.workflowId !== undefined && row.workflowId !== null)
+    || (typeof row.workflowPath === 'string' && row.workflowPath !== '');
+  if (!identifies) return title;
+  let v = null;
+  try { v = fn(row); } catch (_) { v = null; }
+  return typeof v === 'string' && v ? v : title;
+}
+
 /** Why one row is set aside, or null when it counts. */
 function setAsideReason(row, policy) {
   const p = policy || { gate: null, ignore: [] };
-  const name = row && row.workflowName;
+  const name = ownWorkflowName(row, p);
   if (name && p.ignore && p.ignore.includes(name)) return `${IGNORE_KEY}`;
   if (p.gate) return name && p.gate.includes(name) ? null : `not in ${GATE_KEY}`;
   const ev = row && row.event;
@@ -93,7 +118,8 @@ function setAsideReason(row, policy) {
 /**
  * Split rows into `{ counted, setAside, dispatchCounted }`; each set-aside row carries `setAsideWhy`,
  * and `dispatchCounted` lists the `workflow_dispatch` rows the lost-push rescue (#567) moved into
- * `counted`. Null in → null out.
+ * `counted`. Null in → null out. #806: both the set-aside test and the rescue match a workflow by its
+ * own `name:` (via `policy.workflowNameOf`) when the row identifies one, never by the run title.
  */
 function splitVerifying(rows, policy) {
   if (!Array.isArray(rows)) return null;
@@ -106,8 +132,11 @@ function splitVerifying(rows, policy) {
   }
   const dispatchCounted = [];
   const resolver = policy && typeof policy.dispatchVerifies === 'function' ? policy.dispatchVerifies : null;
-  const candidates = setAside.filter((x) => x.setAsideWhy === 'event: workflow_dispatch' && x.workflowName
-    && !counted.some((c) => c.workflowName === x.workflowName));
+  // #806: the rescue matches by the workflow's own name too, so a titled dispatch run of the workflow
+  // whose definition is push-verifying (and a titled push sibling of it) is seen as the same workflow.
+  const ownName = (x) => ownWorkflowName(x, policy);
+  const candidates = setAside.filter((x) => x.setAsideWhy === 'event: workflow_dispatch' && ownName(x)
+    && !counted.some((c) => ownName(c) === ownName(x)));
   if (resolver && candidates.length) {
     const byShas = new Map();
     const namesAt = (sha) => {
@@ -121,7 +150,7 @@ function splitVerifying(rows, policy) {
     const keep = [];
     for (const x of setAside) {
       const names = candidates.includes(x) && x.headSha ? namesAt(x.headSha) : null;
-      if (names && names.includes(x.workflowName)) {
+      if (names && names.includes(ownName(x))) {
         const { setAsideWhy, ...row } = x;
         counted.push(row);
         dispatchCounted.push(row);
@@ -426,6 +455,6 @@ function skippedOnlyNote(rows) {
 }
 
 module.exports = {
-  VERIFYING_EVENTS, GATE_KEY, IGNORE_KEY, SKIP_DIRECTIVES, parsePolicy, setAsideReason, splitVerifying, setAsideNote, skippedOnlyNote,
+  VERIFYING_EVENTS, GATE_KEY, IGNORE_KEY, SKIP_DIRECTIVES, parsePolicy, ownWorkflowName, setAsideReason, splitVerifying, setAsideNote, skippedOnlyNote,
   workflowTriggers, pushTrigger, branchFilterMatches, skipsWorkflows, expectedWorkflows, missingHint, missingNote, dispatchCountedNote,
 };

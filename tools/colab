@@ -13084,6 +13084,10 @@ function noWorkflowTrunkDoor(repoAbs, r, target, trunk, branch, docsOnlyThunk = 
  * the names of the workflows whose definition AT THAT SHA is triggered by a branch push or a pull
  * request. Lazy — called only when a `workflow_dispatch` run has no push sibling — and fail-closed:
  * a sha that is not local, or a tree that cannot be read, yields null and the run stays set aside.
+ *
+ * #806: `workflowNameOf(row)` resolves a run's workflow to the definition's own `name:`, so a
+ * declared `ship-gate-workflows` / `ship-ignore-workflows` name matches the workflow however a
+ * `run-name:` titles its runs (`CI · main`).
  */
 function verifyingPolicy(repoAbs, branch) {
   const doc = projectDoc(repoAbs);
@@ -13091,7 +13095,53 @@ function verifyingPolicy(repoAbs, branch) {
   // whose push filter excludes it never runs there on push, so a dispatch of it verifies nothing.
   let at = branch || null;
   if (!at) { try { at = resolveTrunk(repoAbs, doc) || null; } catch (_) { at = null; } }
-  return { ...verifyRuns.parsePolicy(doc), dispatchVerifies: (sha) => pushVerifiedWorkflowsAt(repoAbs, sha, at) };
+  return { ...verifyRuns.parsePolicy(doc), dispatchVerifies: (sha) => pushVerifiedWorkflowsAt(repoAbs, sha, at),
+    workflowNameOf: workflowOwnNameResolver(repoAbs) };
+}
+
+/**
+ * #806: a run row's workflow resolved to its own `name:` — the workflow FILE at the row's sha
+ * (`workflowPath`, read exactly as `pushVerifiedWorkflowsAt` and `heavyLaneAt` do), or, for a row
+ * with no path (a `gh run list` row), the workflows API's name for its `workflowId`. Null when
+ * neither can be read; verify-runs.js `ownWorkflowName` then keeps the run's title, the pre-#806
+ * comparison, so a read failure never sets a real run aside. Cached: one `git show` per (sha, path),
+ * one workflows read per policy.
+ */
+function workflowOwnNameResolver(repoAbs) {
+  const byPath = new Map();
+  const byId = new Map();
+  let statesRead = false;
+  return (row) => {
+    const sha = row && row.headSha;
+    const path = row && typeof row.workflowPath === 'string' && row.workflowPath ? row.workflowPath : null;
+    if (sha && path) {
+      const key = `${sha}\u0000${path}`;
+      if (!byPath.has(key)) byPath.set(key, workflowNameAtSha(repoAbs, sha, path));
+      const n = byPath.get(key);
+      if (n) return n;
+    }
+    const id = row && row.workflowId;
+    if (id === undefined || id === null) return null;
+    if (!statesRead) {
+      statesRead = true;
+      const states = git.ghWorkflowStates(repoAbs);
+      if (states) for (const info of states.values()) if (info && info.id != null) byId.set(String(info.id), info.name || null);
+    }
+    return byId.get(String(id)) || null;
+  };
+}
+
+/** #806: the top-level `name:` of `rel` at `sha` — or `rel` itself, as GitHub names a nameless
+ * workflow by its path (`pushVerifiedWorkflowsAt` does the same). Null when the tree/file cannot be
+ * read, so the caller keeps the run's title. */
+function workflowNameAtSha(repoAbs, sha, rel) {
+  if (!git.git(['cat-file', '-e', `${sha}^{commit}`], repoAbs).ok) {
+    git.git(['fetch', '--quiet', git.remoteFor(repoAbs) || 'origin', sha], repoAbs);
+    if (!git.git(['cat-file', '-e', `${sha}^{commit}`], repoAbs).ok) return null;
+  }
+  const show = git.git(['show', `${sha}:${rel}`], repoAbs);
+  if (!show.ok) return null;
+  return workflowTriggers.workflowNameOf(show.stdout) || rel;
 }
 
 function pushVerifiedWorkflowsAt(repoAbs, sha, branch) {
