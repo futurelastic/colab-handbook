@@ -35,7 +35,7 @@ This paragraph used to be enforcement-by-prose only, and that failed silently: a
 was measured at 112,382 bytes / 197 lines — the line count read as healthy while one
 "pointer" row alone had grown to 68,350 bytes (60.8% of the file), because nothing
 mechanical was watching bytes. `audit/audit.mjs` now flags this — a `CLAUDE.md` over
-~40 KB **counting every in-repo file it `@`-imports** (#417), or any single physical line
+~8 KB **counting every in-repo file it `@`-imports** (#417), or any single physical line
 more than 6x its own file's median and over 2 KB — as an advisory (`audit/README.md`, #64). It is a starting-point threshold, not a hard
 gate, but it means a session no longer has to catch this by eye.
 

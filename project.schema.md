@@ -555,7 +555,7 @@ declares nothing sees no change. `colab thresholds` prints every value in force 
 | `hot-file-count` · `dependents-count` | 3 · 3 | `code-triage` §3 HOT FILE, §4 leverage |
 | `hold-stale-days` | 30 | `tools/lib/disposition.js`, a hold human-confirmed |
 | `smoke-minutes` | 3 | `code-wrap` A3, the `gate.smoke` target |
-| `claude-md-kb` · `claude-md-line-multiple` · `claude-md-line-floor-bytes` | 40 · 6 · 2048 | the audit's `CLAUDE.md` size advisory |
+| `claude-md-kb` · `claude-md-line-multiple` · `claude-md-line-floor-bytes` | 8 · 6 · 2048 | the audit's instruction-file (`CLAUDE.md`/`AGENTS.md`) size advisory |
 | `transitional-days` | 180 | the audit's "has held for" line on a transitional value |
 | `doc-budget-slack` | 100 | `scripts/check-doc-budget.mjs`'s ratchet |
 | `batch-overlap-pct` · `batch-first-green-pct-min` · `batch-eviction-pct-max` · `batch-min-samples` | **none** | the audit's `--batch-history` (#556) |
