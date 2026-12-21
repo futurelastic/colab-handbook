@@ -73,6 +73,9 @@
 // encode/decode pairs — lives in codec/grants.js (#498, epic #496). Re-exported below under the
 // names this module always had.
 const codec = require('./codec/grants');
+// #804: the cure rule's workflow identity (`sameWorkflow`) — id when both rows carry one, name only
+// when they do not. ci-cure.js requires nothing, so this cannot cycle.
+const { sameWorkflow } = require('./ci-cure');
 const GRANT_MARK = codec.CI_GRANT_MARK;
 const REVOKE_MARK = codec.CI_REVOKE_MARK;
 const GRANT_RE = codec.CI_GRANT_RE;
@@ -557,8 +560,13 @@ function curesAreRed(cures, redJobs) {
  * and a green sibling workflow must never stand in for it.
  *
  * `matched` is curesAreRed's `matched`; `branchJobs` is every job at the branch head, each tagged with
- * its run's `workflowName`, `runStatus` and `runConclusion` — or null when it could not be read.
- * Returns `{ ok, reason }`; ok without reading anything when no cure names a spent cancelled check.
+ * its run's `workflowName`, `workflowId` (when the read has one) and `runStatus`/`runConclusion` — or
+ * null when it could not be read. Returns `{ ok, reason }`; ok without reading anything when no cure
+ * names a spent cancelled check.
+ *
+ * #804: "the same workflow" is ci-cure.js `sameWorkflow` — the workflow ID when both sides carry one
+ * (a `run-name:` that names the ref makes the titles differ between trunk and branch), the name only
+ * when an id is missing. Never looser: equal titles with different known ids do not match.
  *
  * #689 — the same proof for a cure naming a WHOLLY SKIPPED workflow (ci-cure.js `reviewerRedJobSet`,
  * `skippedWorkflow`): trunk's run of it executed nothing, so the branch must carry its own `success` run of
@@ -572,7 +580,7 @@ function spentCancelledCuresProven(matched, branchJobs) {
   if (!Array.isArray(rows)) {
     return { ok: false, reason: `the branch head's jobs could not be read — ${all.map((j) => `\`${checkLabel(j)}\``).join(', ')} never ran to a result on trunk, so only the branch's own run of it can prove the cure, and an unread run proves nothing` };
   }
-  const sameWf = (b, red) => b && (b.workflowName || '') === (red.workflowName || '');
+  const sameWf = (b, red) => !!b && sameWorkflow(b, red);
   const passed = (b) => b.runStatus === 'completed' && b.runConclusion === 'success' && b.status === 'completed' && b.conclusion === 'success';
   const seen = (red) => {
     const same = rows.filter((b) => sameWf(b, red) && (red.workflowLevel || b.name === red.name));

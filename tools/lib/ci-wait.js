@@ -99,7 +99,12 @@ function firstLine(s) { return String(s || '').split('\n').map((x) => x.trim()).
 function restRow(x) {
   return {
     headSha: x.head_sha, status: x.status, conclusion: x.conclusion || null,
-    createdAt: x.created_at || null, databaseId: x.id, workflowName: x.name || null,
+    createdAt: x.created_at || null, databaseId: x.id,
+    // #804: `name` is the RUN's title — the workflow's `name:` only when the workflow sets no
+    // `run-name:` (which may name the ref, so trunk and branch titles differ). The workflow itself is
+    // `workflowId`, below; the title stays for messages, never for identity.
+    workflowName: x.name || null,
+    workflowPath: x.path || null,
     // #555: a finished run's last update is its completion — when a lone batch member became ready.
     updatedAt: x.updated_at || null,
     event: x.event || null, url: x.html_url || null,

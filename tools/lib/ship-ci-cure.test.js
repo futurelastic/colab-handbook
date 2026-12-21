@@ -296,7 +296,8 @@ test('#474: shipCiCure only MEASURES the dry-run plan; the one dispatch sits on 
   // Source-level for the same reason as the #321 tests above: the fixture never reaches the cure rule.
   const src = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'colab'), 'utf8');
   const cure = src.slice(src.indexOf('function shipCiCure('), src.indexOf('function shipCureJobEvidence('));
-  assert.match(cure, /dryRunCapable: capable\.map\(\(w\) => w\.name\)/, 'the capable set is handed to the pure verdict');
+  assert.match(cure, /dryRunCapable: capable\.map\(\(w\) => workflowCapability\(w, jobEvidence \? jobEvidence\.branchRuns : null\)\)/,
+    'the capable set is handed to the pure verdict, bridged to a workflow id (#804)');
   assert.doesNotMatch(cure, /shipDispatchDryRuns\(|ghWorkflowDispatch\(/, 'measurement runs up to three times per ship — it must never dispatch');
   const calls = src.match(/(?<!function )shipDispatchDryRuns\(/g) || [];
   assert.strictEqual(calls.length, 1, 'exactly one dispatch site');
@@ -347,10 +348,26 @@ test('#510: shipCureJobEvidence tags workflowId/event/headSha, passes branchSha,
   assert.match(red, /workflowId: r\.workflowId \?\? null/);
 });
 
+test('#804: workflowCapability bridges a static {name,file} to a run row workflow id by workflowPath', () => {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'colab'), 'utf8');
+  const fn = src.slice(src.indexOf('function workflowCapability('));
+  const body = fn.slice(0, fn.indexOf('\n}\n') + 3);
+  const cap = new Function(`${body}; return workflowCapability;`)();
+  const entry = { name: 'CI', file: 'ci.yml' };
+  assert.deepStrictEqual(cap(entry, [{ workflowPath: '.github/workflows/ci.yml', workflowId: 1001 }]), { name: 'CI', workflowId: 1001 });
+  assert.deepStrictEqual(cap(entry, [{ workflowPath: 'ci.yml', workflowId: 1001 }]), { name: 'CI', workflowId: 1001 }, 'an exact path still names the file');
+  assert.deepStrictEqual(cap({ name: 'CI', file: 'ci.yml' }, [{ workflowPath: '.github/workflows/other.yml', workflowId: 2002 }]), { name: 'CI' }, 'never borrow another file\'s id');
+  assert.deepStrictEqual(cap(entry, [{ workflowName: 'CI', workflowId: 1001, workflowPath: null }]), { name: 'CI' },
+    'the gh run list fallback carries no path — fail closed to the name test');
+  assert.deepStrictEqual(cap({ name: 'CI', file: 'ci.yml' }, [{ workflowPath: '.github/workflows/ci.yml' }]), { name: 'CI' }, 'no id on the row — no id to bridge');
+  assert.deepStrictEqual(cap(entry, null), { name: 'CI' });
+});
+
 test('#510: shipCiCure only MEASURES the dispatch plan; the one dispatch sits on the real path, after the --dry return', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'colab'), 'utf8');
   const cure = src.slice(src.indexOf('function shipCiCure('), src.indexOf('function shipCureJobEvidence('));
-  assert.match(cure, /dispatchable: dispatchable\.map\(\(w\) => w\.name\), branchRuns:/, 'the dispatchable set is handed to the pure verdict');
+  assert.match(cure, /dispatchable: dispatchable\.map\(\(w\) => workflowCapability\(w, jobEvidence \? jobEvidence\.branchRuns : null\)\), branchRuns:/,
+    'the dispatchable set is handed to the pure verdict, bridged to a workflow id (#804)');
   assert.doesNotMatch(cure, /shipDispatchCure\(|ghWorkflowDispatch\(/, 'measurement must never dispatch');
   const calls = src.match(/(?<!function )shipDispatchCure\(/g) || [];
   assert.strictEqual(calls.length, 1, 'exactly one dispatch site');

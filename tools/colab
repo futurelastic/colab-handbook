@@ -13902,8 +13902,8 @@ function shipCiCure(repoAbs, gh, target, trunk, redSha, branch) {
     manifestScriptsAddOnly: diff.manifestScriptsAddOnly,
     pythonManifestTouched: diff.pythonManifestTouched, pythonManifestPaths: diff.pythonManifestPaths,
     pythonPinOnly: diff.pythonPinOnly,
-    dryRunCapable: capable.map((w) => w.name),
-    dispatchable: dispatchable.map((w) => w.name), branchRuns: jobEvidence ? jobEvidence.branchRuns : null });
+    dryRunCapable: capable.map((w) => workflowCapability(w, jobEvidence ? jobEvidence.branchRuns : null)),
+    dispatchable: dispatchable.map((w) => workflowCapability(w, jobEvidence ? jobEvidence.branchRuns : null)), branchRuns: jobEvidence ? jobEvidence.branchRuns : null });
   // The dispatch plan carries the FILE and the exact command, so the refusal can name it and the
   // real ship path can run it — measurement only here; nothing is dispatched by this function.
   const dryRunDispatch = verdict.dryRunWanted
@@ -13957,8 +13957,11 @@ function shipCureJobEvidence(repoAbs, trunk, redSha, branch, evRun) {
   }
 
   const shaped = ciCure.shapeJobEvidence({ redRunJobs, branchRunJobs, branchSha: evRun.sha });
-  // #510: the run-level rows too, for the dispatch plan's gates (d) and (e).
+  // #510: the run-level rows too, for the dispatch plan's gates (d) and (e). #804: `workflowPath`
+  // (the REST row's file path) lets the plan match a workflow declared in the branch's YAML — read
+  // statically, and so with no id — to the run rows that carry its id; absent on the gh-list fallback.
   return shaped && { ...shaped, branchRuns: branchRuns.map((r) => ({ workflowName: r.workflowName || '', workflowId: r.workflowId ?? null,
+    workflowPath: r.workflowPath ?? null,
     event: r.event || null, status: r.status, conclusion: r.conclusion || null })) };
 }
 
@@ -14031,12 +14034,27 @@ function skippedHeadWorkflows(repoAbs, trunk, sha, runsAll) {
   if (!Array.isArray(runsAll)) return [];
   const sum = git.summarizeRunsForCommit(runsAll, sha, { verifying: verifyingPolicy(repoAbs, trunk), heads: true });
   const heads = sum && Array.isArray(sum.heads) ? sum.heads : [];
-  return [...new Set(heads.filter((h) => h && h.workflowName && h.status === 'completed' && h.conclusion === 'skipped').map((h) => h.workflowName))];
+  // #804: the id too, when the run rows have one — a skipped workflow proven on the branch by its id,
+  // not by a run title that a `run-name:` may make differ between the refs.
+  const byRun = new Map(runsAll.filter((r) => r && r.databaseId != null).map((r) => [String(r.databaseId), r]));
+  const out = [];
+  const seen = new Set();
+  for (const h of heads) {
+    if (!h || !h.workflowName || h.status !== 'completed' || h.conclusion !== 'skipped') continue;
+    const run = h.databaseId != null ? byRun.get(String(h.databaseId)) : null;
+    const entry = { name: h.workflowName, workflowId: run ? (run.workflowId ?? null) : null };
+    const key = ciCure.workflowKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out;
 }
 
 /**
  * #730 — every job of every run on `branch` at `sha`, tagged with its run's `workflowName`,
- * `runStatus` and `runConclusion`: what ci-grant.js `spentCancelledCuresProven` reads. `null` on
+ * `workflowId` (#804: the identity `spentCancelledCuresProven` compares), `runStatus` and
+ * `runConclusion`: what ci-grant.js `spentCancelledCuresProven` reads. `null` on
  * any failed read — never an empty set standing for "could not tell".
  */
 function branchHeadJobs(repoAbs, branch, sha) {
@@ -14046,7 +14064,8 @@ function branchHeadJobs(repoAbs, branch, sha) {
   for (const r of runs.filter(git.isRepoOwnedRun)) {
     const jobs = ciRunJobs(repoAbs, r);
     if (jobs === null) return null;
-    out.push(...jobs.map((j) => ({ ...j, workflowName: r.workflowName || '', runStatus: r.status || null, runConclusion: r.conclusion || null })));
+    out.push(...jobs.map((j) => ({ ...j, workflowName: r.workflowName || '', workflowId: r.workflowId ?? null,
+      runStatus: r.status || null, runConclusion: r.conclusion || null })));
   }
   return out;
 }
@@ -14123,6 +14142,23 @@ function ciCurePayload(ciResult) {
 
 /** The dispatch input a dry-run-capable workflow declares (#474, templates/release-auto.yml). */
 const DRY_RUN_INPUT = 'dry_run';
+
+/**
+ * #804: a statically-read workflow entry (`{name, file}`, from `dryRunCapableWorkflows` /
+ * `dispatchableWorkflows`) plus the workflow FILE's id when the branch's run rows can say it — a REST
+ * run row's `workflowPath` names the file the static read saw. ci-cure.js matches a red job to this by
+ * id when it has one, which is what a `run-name:` that differs between trunk and branch cannot defeat;
+ * a read with no path (the `gh run list` fallback, a forge) leaves the id null and the name is compared,
+ * exactly as before — no plan, never a wrong dispatch.
+ */
+function workflowCapability(entry, runs) {
+  const file = entry && entry.file;
+  const run = file && Array.isArray(runs)
+    ? runs.find((r) => r && r.workflowId != null && typeof r.workflowPath === 'string'
+      && (r.workflowPath === file || r.workflowPath.endsWith(`/${file}`)))
+    : null;
+  return { name: entry.name, ...(run ? { workflowId: run.workflowId } : {}) };
+}
 
 /**
  * The workflows at `treeish` that offer a dry run (#474): a top-level `name:`, a `workflow_dispatch`
@@ -17029,9 +17065,11 @@ function shipBatchLaneCheck(repoAbs, doc, trunk, target, gh, ciResult = null) {
 /** #581: the pause a serial ship takes while a batch holds the trunk lane — one message, every door. */
 /**
  * #610: the heavy lane at one sha — which workflow it is, whether the tree there has it, and its
- * verdict. The heavy workflow is named by FILE (`heavy-workflow:`, default ci-heavy.yml); its run
- * rows carry the workflow's `name:`, so the file at that sha is read to learn which rows are heavy.
- * `rows: null` (gh unreadable) stays `unread` — never "no heavy run", which would dispatch.
+ * verdict. The heavy workflow is named by FILE (`heavy-workflow:`, default ci-heavy.yml); the file at
+ * that sha is read for its `name:`, which the run rows carry as `workflowName` only when the workflow
+ * sets no `run-name:` (#804: a `run-name:` makes that field the RUN TITLE instead — a stated limit of
+ * this read, which no identity can bridge without a workflow id on the row). `rows: null` (gh
+ * unreadable) stays `unread` — never "no heavy run", which would dispatch.
  */
 function heavyLaneAt(repoAbs, doc, sha, { vouching = false } = {}) {
   const file = integrationProfile.parseHeavyWorkflow(doc).file;
@@ -18513,8 +18551,9 @@ function cmdBatchStats(argv) {
         if (!line.trim()) continue;
         let a; try { a = JSON.parse(line); } catch (_) { continue; }
         n++;
-        // #692: `.name` is the workflow's `name:` (a `run-name:` is `.display_title`) — what the
-        // ship's gate list and #688's per-workflow rule key on.
+        // #692/#804: `.name` is the RUN's title — the workflow's `name:` only when the workflow sets
+        // no `run-name:` (which may name the ref, so it is not a workflow identity). Here it is only a
+        // human-readable name; nothing keys on it across refs. `workflow_id` is the identity.
         runs.push({ id: a[0], branch: a[1], sha: a[2], event: a[3], status: a[4], conclusion: a[5], attempt: a[6], createdMs: Date.parse(a[7]), updatedMs: Date.parse(a[8]), message: a[9], workflowName: a[10] || undefined });
       }
       if (n >= 1000) capped.push(day);
