@@ -2047,7 +2047,10 @@ channels, publishing and deploys — is documented with the CLI, in
    Where a final tag deploys production, the final is a person's act. The two exceptions —
    [*An operator-granted automatic final*](tools/docs/releases.md#an-operator-granted-automatic-final-441) and [*A final on every green head*](tools/docs/releases.md#a-final-on-every-green-head--deploy-tag-fast-446) —
    each need the operator's grant: a ruling a person recorded, never written by an agent, per repo and
-   revocable at once. A release carrying a database migration still waits for a person's grant — the
+   revocable at once. Otherwise the owner takes the act themselves — by running the hand-off, or by
+   answering the session's decision card for that exact candidate
+   ([`release-rung` §4](skills/release-rung/SKILL.md#4-final)); a card answer counts only in the
+   session that holds it. A release carrying a database migration still waits for a person's grant — the
    same grant that is the person's decision on a destructive schema change (item 1, #709, #733).
 5. Nothing deploys a candidate, and no agent tags a candidate or a final by hand around the release
    tooling.

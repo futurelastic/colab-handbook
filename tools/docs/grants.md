@@ -28,6 +28,9 @@ of the same assertion, never as a separate rule with its own semantics:
 - **Solo-flow entry** ([Solo flow](../../CONVENTIONS.md#solo-flow--trunk-direct-issue-on-demand-entry-gated-a-human-must-be-at-the-keyboard),
   above) — the newest instance (⚖ #233): asserts a human is present to commit straight to
   trunk, on any repo that does not declare the veto.
+- **Release final** ([`release-rung` §4](../../skills/release-rung/SKILL.md#4-final)) — authorises
+  the coordinator session to run the human final itself, on the owner's own decision-card answer
+  in that same session; the owner's answer, never a relay.
 
 **Two terms make the assertion checkable, not just statable**:
 
