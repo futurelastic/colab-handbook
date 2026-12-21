@@ -14215,7 +14215,12 @@ function shipDispatchCure(repoAbs, branch, plan) {
   const sha = head.ok ? head.stdout.trim() : '';
   const runs = sha ? git.ghRunsForCommit(repoAbs, branch, sha, 30) : null;
   for (const p of plan) {
-    const existing = runs ? runs.filter((r) => r.workflowName === p.workflow && r.event === 'workflow_dispatch') : null;
+    // #804: match the existing run by workflow IDENTITY, not the run title — a `run-name:` makes the
+    // rows' `workflowName` differ from the declared name this plan entry carries, and a title mismatch
+    // read as "no dispatch run yet", so a queued one was dispatched again. The entry's file bridges to
+    // the run rows' id (`workflowPath`); a read with no path compares names, as before.
+    const wf = workflowCapability({ name: p.workflow, file: p.file }, runs);
+    const existing = runs ? runs.filter((r) => ciCure.sameWorkflow(r, wf) && r.event === 'workflow_dispatch') : null;
     if (existing === null) {
       warn(`  workflow_dispatch of ${p.workflow} NOT made: the runs at ${branch}'s head could not be read — run it yourself: ${p.command}`);
       continue;
@@ -14247,7 +14252,9 @@ function shipDispatchDryRuns(repoAbs, branch, plan) {
   const head = git.git(['rev-parse', branch], repoAbs);
   const runs = head.ok ? git.ghRunsForCommit(repoAbs, branch, head.stdout.trim(), 30) : null;
   for (const p of plan) {
-    const existing = runs ? runs.filter((r) => r.workflowName === p.workflow) : null;
+    // #804: identity, not the run title — see the same guard in shipDispatchCure.
+    const wf = workflowCapability({ name: p.workflow, file: p.file }, runs);
+    const existing = runs ? runs.filter((r) => ciCure.sameWorkflow(r, wf)) : null;
     if (existing === null) {
       warn(`  dry run for ${p.workflow} NOT dispatched: the runs at ${branch}'s head could not be read — run it yourself: ${p.command}`);
       continue;
@@ -17065,11 +17072,11 @@ function shipBatchLaneCheck(repoAbs, doc, trunk, target, gh, ciResult = null) {
 /** #581: the pause a serial ship takes while a batch holds the trunk lane — one message, every door. */
 /**
  * #610: the heavy lane at one sha — which workflow it is, whether the tree there has it, and its
- * verdict. The heavy workflow is named by FILE (`heavy-workflow:`, default ci-heavy.yml); the file at
- * that sha is read for its `name:`, which the run rows carry as `workflowName` only when the workflow
- * sets no `run-name:` (#804: a `run-name:` makes that field the RUN TITLE instead — a stated limit of
- * this read, which no identity can bridge without a workflow id on the row). `rows: null` (gh
- * unreadable) stays `unread` — never "no heavy run", which would dispatch.
+ * verdict. The heavy workflow is named by FILE (`heavy-workflow:`, default ci-heavy.yml); its run
+ * rows carry the workflow's `name:`, so the file at that sha is read to learn which rows are heavy.
+ * (Only the #654 unfiltered REST fallback returns the run's TITLE in `workflowName` instead, where a
+ * `run-name:` may make it differ — #804. The primary `gh run list --commit` read is the workflow's own
+ * `name:`.) `rows: null` (gh unreadable) stays `unread` — never "no heavy run", which would dispatch.
  */
 function heavyLaneAt(repoAbs, doc, sha, { vouching = false } = {}) {
   const file = integrationProfile.parseHeavyWorkflow(doc).file;

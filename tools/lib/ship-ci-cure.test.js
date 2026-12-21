@@ -363,6 +363,63 @@ test('#804: workflowCapability bridges a static {name,file} to a run row workflo
   assert.deepStrictEqual(cap(entry, null), { name: 'CI' });
 });
 
+// #804 rework: both real dispatch paths load their code out of `tools/colab` (a script, not a module) so
+// the guard can be exercised behaviourally: same workflow, different run TITLE must suppress the second
+// dispatch, another workflow's run must not.
+function loadDispatchFns() {
+  const src = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'colab'), 'utf8');
+  const at = src.indexOf("const DRY_RUN_INPUT = 'dry_run';");
+  const end = src.indexOf('\n}\n', src.indexOf('function shipDispatchDryRuns(')) + 3;
+  return new Function('git', 'warn', 'ciCure',
+    `${src.slice(at, end)}\nreturn { shipDispatchCure, shipDispatchDryRuns };`);
+}
+
+test('#804: a queued run of the SAME workflow under another title blocks both dispatch paths', () => {
+  const make = loadDispatchFns();
+  const ciCure = require('./ci-cure.js');
+  const sha = 'a'.repeat(40);
+  const plan = [{ workflow: 'Release', file: 'release.yml', command: 'gh workflow run release.yml --ref fix/x' }];
+  const row = (over) => ({
+    databaseId: 9, workflowName: 'Release · fix/x', workflowId: 1001,
+    workflowPath: '.github/workflows/release.yml', status: 'queued', conclusion: null,
+    headSha: sha, event: 'workflow_dispatch', ...over,
+  });
+  for (const fn of ['shipDispatchDryRuns', 'shipDispatchCure']) {
+    let dispatched = 0;
+    const git = {
+      git: () => ({ ok: true, stdout: sha + '\n' }),
+      ghRunsForCommit: () => [row()],
+      ghWorkflowDispatch: () => { dispatched++; return { ok: true }; },
+    };
+    const msgs = [];
+    make(git, (m) => msgs.push(m), ciCure)[fn]('/repo', 'fix/x', plan);
+    assert.strictEqual(dispatched, 0, `${fn}: a run-name title difference must not read as "no run yet"`);
+    assert.ok(msgs.some((m) => /already exists/.test(m)), `${fn}: says why it did not dispatch`);
+  }
+});
+
+test("#804: another workflow's run at the head blocks nothing", () => {
+  const make = loadDispatchFns();
+  const ciCure = require('./ci-cure.js');
+  const sha = 'b'.repeat(40);
+  const plan = [{ workflow: 'Release', file: 'release.yml', command: 'gh workflow run release.yml --ref fix/x' }];
+  const other = {
+    databaseId: 10, workflowName: 'Other · fix/x', workflowId: 2002,
+    workflowPath: '.github/workflows/other.yml', status: 'queued', conclusion: null,
+    headSha: sha, event: 'workflow_dispatch',
+  };
+  for (const fn of ['shipDispatchDryRuns', 'shipDispatchCure']) {
+    let dispatched = 0;
+    const git = {
+      git: () => ({ ok: true, stdout: sha + '\n' }),
+      ghRunsForCommit: () => [other],
+      ghWorkflowDispatch: () => { dispatched++; return { ok: true }; },
+    };
+    make(git, () => {}, ciCure)[fn]('/repo', 'fix/x', plan);
+    assert.strictEqual(dispatched, 1, `${fn}: a different workflow's run must not suppress this dispatch`);
+  }
+});
+
 test('#510: shipCiCure only MEASURES the dispatch plan; the one dispatch sits on the real path, after the --dry return', () => {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'tools', 'colab'), 'utf8');
   const cure = src.slice(src.indexOf('function shipCiCure('), src.indexOf('function shipCureJobEvidence('));
