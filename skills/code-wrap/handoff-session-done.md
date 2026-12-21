@@ -1,8 +1,8 @@
 # code-wrap · Hand off — mark the session done
 
 Reference for [`code-wrap`](SKILL.md) *Hand off*. The core holds the step order, its rule and its
-stop condition; this file holds the step's full text — the commands, edge cases and the measurements
-behind them — moved here verbatim (#524).
+stop condition; this file holds the step's full text — the commands, edge cases and the
+measurements behind them.
 
 ### Mark the session done — the sweep's hint (#795)
 
@@ -36,5 +36,7 @@ contract is asserted and this skill stops.
 
 **The worktree and the claim stay.** This label says the *implementer's* half is done, not the
 session's: the sweep may close the session on it, but the worktree and the claim are left for
-`code-ship` (a sweep never removes a worktree). `code-ship` marks the same session
-`done=shipped@<time>` as its last step, after it releases them (B4b).
+`code-ship` (a sweep never removes a worktree). `code-ship` marks **its own** session
+`done=shipped@<time>` as its last step, after it releases them (B4b). It usually runs in a
+separate coordinator session, so a `wrap@` here normally stands on its own; only when one
+session both wrapped and shipped does its `shipped@` overwrite this `wrap@`.

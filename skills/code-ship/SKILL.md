@@ -245,10 +245,14 @@ Full text: [b4-teardown.md](b4-teardown.md).
 
 ## B4b. Mark the session done — the sweep's hint (#795)
 
-**Rule:** with the claims released (B3) and the worktree torn down (B4), set this session's
-`done` label to `shipped@<time>`, superseding any `wrap@` on it — best-effort, one log line if
-the host is unreachable, never a gate. B5 is a separate act and not this skill's, so this is
-its last action.
+**Rule:** with the claims released (B3) and the worktree torn down (B4), set `done=shipped@<time>`
+on **the session you are running in** — named by the host's own reference for it, never resolved
+from the claim or worktree record (those are the implementer's, and gone by now). Mark **once,
+when the session has no further candidate to ship**: a standalone ship marks here; under
+`code-sweep` or a batch, only the last candidate marks, so a mid-pass ship does not. One session
+that both wrapped and shipped overwrites its own `wrap@`; two sessions each keep their own label.
+Best-effort — if the session cannot be identified or the host is unreachable, log one line and
+carry on, never a gate. B5 is a separate act and not this skill's, so this is its last action.
 Full text: [b4b-session-done.md](b4b-session-done.md).
 
 ## B5. The release ritual — a SEPARATE act, and not yours
