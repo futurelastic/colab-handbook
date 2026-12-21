@@ -235,7 +235,7 @@ jobs:
   # the jobs that need a browser could this push have changed? — and answers with a flag per
   # class. It compares the push with its merge base with trunk (the GitHub compare API, no
   # checkout, no third-party action). On a trunk ref every flag is true; when the diff cannot be
-  # read, every flag is true (fail open, never skip on doubt). A job it gates is SKIPPED, not
+  # read in full (300 paths or more), every flag is true (fail open, never skip on doubt). A job it gates is SKIPPED, not
   # failed: this job always succeeds, so the run is never "wholly skipped", and the skipped job is
   # named in the call's `trunk-only-jobs` so the dedupe gate still reuses the branch's verdict (#511).
   #
@@ -304,11 +304,14 @@ jobs:
           }
           [ "$IS_TRUNK" != true ] || all "trunk ref"
           # Added, modified, renamed (both names) and removed files since the merge base with trunk.
-          if ! files="$(gh api --paginate "repos/$REPO/compare/$TRUNK...$SHA?per_page=100" \
+          # The compare API returns at most 300 files, all on page 1 (`--paginate` would page the COMMITS, not
+          # the files), and cuts a longer diff without an error — so 300 paths or more is "cannot be read in
+          # full". `per_page=1` keeps the commit list, which this step does not read, to one entry.
+          if ! files="$(gh api "repos/$REPO/compare/$TRUNK...$SHA?per_page=1" \
                           --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null)"; then
             all "the diff against $TRUNK could not be read"
           fi
-          [ "$(printf '%s\n' "$files" | grep -c .)" -lt 3000 ] || all "the diff is too large to read in full"
+          [ "$(printf '%s\n' "$files" | grep -c .)" -lt 300 ] || all "the diff has 300 paths or more, more than the compare API returns"
           matches() {
             local f p
             set -f # a glob in the list is a pattern for `case`, never expanded against the runner's files

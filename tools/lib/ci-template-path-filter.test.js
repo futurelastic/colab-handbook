@@ -108,7 +108,7 @@ for (const name of TEMPLATES) {
   test(`${name}: a docs-only branch push skips the browser and e2e jobs`, () => {
     const r = runFilter(name, { diff: 'docs/guide.md\nREADME.md\n.github/workflows/ci-heavy.yml' });
     assert.deepStrictEqual(r.outputs, { browser: 'false', e2e: 'false' });
-    assert.match(r.calls[0], /^api --paginate repos\/o\/r\/compare\/dev\.\.\.a{40}\?per_page=100 /);
+    assert.match(r.calls[0], /^api repos\/o\/r\/compare\/dev\.\.\.a{40}\?per_page=1 /);
     assert.match(r.calls[0], /previous_filename/, 'a rename out of a browser path counts');
   });
 
@@ -132,12 +132,22 @@ for (const name of TEMPLATES) {
     assert.strictEqual(r.calls.length, 0);
   });
 
-  test(`${name}: fail open — a diff that cannot be read, or is too large, runs everything`, () => {
-    for (const diff of [null, Array.from({ length: 3000 }, (_, i) => `docs/f${i}.md`).join('\n')]) {
+  test(`${name}: fail open — a diff that cannot be read, or fills the API's 300-file cap, runs everything`, () => {
+    const docs = (n) => Array.from({ length: n }, (_, i) => `docs/f${i}.md`).join('\n');
+    for (const diff of [null, docs(300), docs(1000)]) {
       const r = runFilter(name, { diff });
       assert.deepStrictEqual(r.outputs, { browser: 'true', e2e: 'true' });
       assert.match(r.stdout, /::notice title=path-filter::/);
     }
+    // One short of the cap is a whole diff: docs only ⇒ nothing browser-shaped to run.
+    assert.deepStrictEqual(runFilter(name, { diff: docs(299) }).outputs, { browser: 'false', e2e: 'false' });
+  });
+
+  test(`${name}: one compare call with no --paginate — the files are on page 1, pages only walk commits`, () => {
+    const r = runFilter(name, { diff: 'docs/a.md' });
+    assert.strictEqual(r.calls.length, 1);
+    assert.doesNotMatch(r.calls[0], /--paginate/);
+    assert.match(r.calls[0], /^api repos\/o\/r\/compare\/dev\.\.\.a{40}\?per_page=1 /);
   });
 
   test(`${name}: a glob in the list is a pattern, never expanded against the runner's files`, () => {

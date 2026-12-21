@@ -158,7 +158,7 @@ doubt) and fails the `lanes` job, so a silent miss is never taken for "nothing r
 
 The light caller templates carry a `changes` job beside the call. On a branch push it lists the files
 changed since the merge base with trunk and sets `browser` and `e2e` from per-class globs (`EDIT:`). On a
-trunk ref both are `true`; so they are when the diff cannot be read or exceeds 3000 paths (fail open). A
+trunk ref both are `true`; so they are when the diff cannot be read or comes back with 300 paths or more — the compare API returns at most 300 files and cuts a longer diff silently (fail open). A
 job gated on a flag is *skipped*, not failed: `changes` never skips, so a run is never wholly skipped
 (which ship reads as not-green), and the skipped job is named in `trunk-only-jobs` so the dedupe gate
 reuses the branch's verdict (#511) while the job itself runs on the trunk push.
