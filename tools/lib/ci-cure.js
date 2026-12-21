@@ -212,7 +212,9 @@
  *       on a cache hit, which would refuse genuine cures. A trunk red with no red STEP (a timeout, a lost
  *       runner) leaves W5 nothing to check, and job-level success decides — a stated limit.
  *   W6. PER JOB, BY EXACT NAME — the existing `jobKey`; matrix shards match by expanded name, one green
- *       shard never covers another, and nothing is matched by prefix.
+ *       shard never covers another, and nothing is matched by prefix. #804: the workflow half of that
+ *       key is the workflow's ID when the row carries one, its name only when it does not — a run's
+ *       `workflowName` is the RUN TITLE, and a `run-name:` may name the ref.
  *
  * W1 and W2 apply to a #474 dry-run instance too when its row says `workflow_dispatch` — the same
  * same-name hole. A green ordinary instance outranks a green dispatch instance, which outranks a green
@@ -348,8 +350,10 @@ function usableMs(v) {
  * the one green row the evidence read picked: once 2b applies to every cure, a red job living in a
  * sibling workflow would otherwise read as "absent on the branch" and refuse a genuine cure.
  *
- * Each row may carry `workflowName` (the caller tags it from the run it came from); it is carried
- * through on both sides so jobs are matched per workflow, never by bare name across workflows.
+ * Each row may carry `workflowName` (the caller tags it from the run it came from) and `workflowId`
+ * (the workflow FILE's id, when the read has one); both are carried through on both sides so jobs are
+ * matched per workflow, never by bare name across workflows. #804: `workflowName` is the run's TITLE —
+ * a `run-name:` may put the ref in it — so `workflowId` is the identity whenever it is known.
  *
  * Returns `null` — meaning "unmeasurable", which every consumer below fails closed on — when
  * either input is not an array, or when ANY trunk job at the red sha has not COMPLETED. A
@@ -407,11 +411,42 @@ function jobLabel(j) {
   return j.workflowName ? `${j.workflowName} / ${j.name}` : j.name;
 }
 
+/**
+ * The workflow a row belongs to, as an identity (#804): the workflow FILE's id when the row carries
+ * one, its name only when it does not. A run's `workflowName` is the RUN TITLE, not the workflow: a
+ * workflow with `run-name: CI ${{ github.ref_name }}` gives the same job different titles on trunk and
+ * on a branch, so a bare-name identity refuses a real cure. Forge commit-status rows carry no id, so
+ * the name stays the fallback there. `null` when the row identifies neither — callers that group keep
+ * such a row in its own group, never collapsed with another.
+ */
+function workflowKey(j) {
+  const id = idOrNull(j && j.workflowId);
+  if (id !== null) return `id\u0000${id}`;
+  const name = j && j.workflowName;
+  return name ? `name\u0000${name}` : null;
+}
+
+/**
+ * True when `a` and `b` are the same workflow (#804). Both ids known → compare ids (the only test a
+ * `run-name:` cannot defeat); otherwise compare names, exactly the old test. Never LOOSER than the
+ * old name test: equal names with two DIFFERENT known ids is not a match, so a job in one workflow
+ * still cannot stand in for the same-named job in another (#297).
+ */
+function sameWorkflow(a, b) {
+  const ai = idOrNull(a && a.workflowId);
+  const bi = idOrNull(b && b.workflowId);
+  if (ai !== null && bi !== null) return String(ai) === String(bi);
+  return ((a && a.workflowName) || '') === ((b && b.workflowName) || '');
+}
+
 /** The matching key: workflow AND job name (#297). A bare-name key over the union of every run at
  *  the branch head would let a passing `test` in one workflow stand in for a missing or failed
- *  `test` in another — fail-open. A row with no workflow name keys under `''` on both sides. */
+ *  `test` in another — fail-open. #804: the workflow half is `workflowKey` (id when known), so a
+ *  run title that names the ref cannot split one workflow in two; a row with neither keys under
+ *  `''` on both sides, as before. */
 function jobKey(j) {
-  return `${j.workflowName || ''}\u0000${j.name}`;
+  const wf = workflowKey(j);
+  return `${wf === null ? '' : wf}\u0000${j.name}`;
 }
 
 /**
@@ -562,6 +597,14 @@ function redJobsProvenOnBranch(jobEvidence) {
   const dryRunJobs = [];
   const dispatchJobs = [];
 
+  // #804: the index is keyed by workflow IDENTITY (id when known, title otherwise), so a dispatch run of
+  // a different workflow sharing the red job's TITLE now lands in its own entry. Before refusing an
+  // unproven job, look for that instance anyway — W2's "DIFFERENT workflow" / "workflow id unreadable"
+  // refusal diagnoses the operator's actual mistake (dispatched the wrong file) where "concluded
+  // `skipped`" or "does not exist" would not.
+  const foreignDispatch = (red) => (branchJobs || []).find((j) => j
+    && j.event === 'workflow_dispatch' && j.name === red.name && (j.workflowName || '') === (red.workflowName || '')) || null;
+
   for (const red of redJobs) {
     if (!red || !red.name) {
       return { ok: false, jobs: [], reason: 'a job red on trunk has no name — it cannot be matched on the branch' };
@@ -569,6 +612,9 @@ function redJobsProvenOnBranch(jobEvidence) {
     const label = jobLabel(red);
     const entry = idx.get(jobKey(red));
     if (!entry) {
+      const foreign = foreignDispatch(red);
+      const why = foreign && dispatchRunIdentity(red, foreign, jobEvidence.branchSha);
+      if (why) return { ok: false, jobs: [], reason: why };
       return { ok: false, jobs: [],
         reason: `job \`${label}\` is red on trunk and does not exist on the branch's run — a cure may not make the failing job disappear (deleted, renamed, or filtered away)` };
     }
@@ -578,6 +624,9 @@ function redJobsProvenOnBranch(jobEvidence) {
         reason: `job \`${label}\` is red on trunk and has not COMPLETED on the branch's run — a job still in flight has not passed` };
     }
     if (mine.conclusion !== 'success') {
+      const foreign = foreignDispatch(red);
+      const why = foreign && dispatchRunIdentity(red, foreign, jobEvidence.branchSha);
+      if (why) return { ok: false, jobs: [], reason: why };
       return { ok: false, jobs: [],
         reason: `job \`${label}\` is red on trunk and concluded \`${mine.conclusion}\` on the branch's run — every red job must pass, not merely exist` };
     }
@@ -739,38 +788,61 @@ function dryRunDispatchPlan(jobEvidence, dryRunCapable) {
  *     `workflow_dispatch` run there yet, whatever its status (gate e: a dispatch already made either is
  *     still running, or ran and did not supply the job — dispatching again would not help).
  *
+ * #804: a list entry is a workflow name (older callers, forge reads with no id) or `{name, workflowId}`;
+ * a red job is matched to it by `sameWorkflow` — id when both sides carry one, name otherwise — so a
+ * `run-name:` that makes the trunk title differ from the branch's cannot hide the capability. The
+ * returned names are the ENTRY's names (the workflow's declared name), which is what the caller looks
+ * the dispatchable file up by.
+ *
  * A red job present-but-failing, pending, or missing in a workflow neither list names means no dispatch
  * would help, so none is asked for. Whether the run, once it exists, passes D1–D3 or W1–W6 is decided
  * then, not predicted now.
  */
+/** Normalize one `dryRunCapable`/`dispatchable` entry: a bare name, or `{name, workflowId}`. */
+function capabilityEntry(e) {
+  if (typeof e === 'string' && e) return { name: e, workflowId: null };
+  if (e && typeof e.name === 'string' && e.name) return { name: e.name, workflowId: idOrNull(e.workflowId) };
+  return null;
+}
+
+/** The same-workflow test for a red job and a capability entry, whose own name is its `workflowName`. */
+function capabilityMatches(j, cap) {
+  return sameWorkflow(j, { workflowName: cap.name, workflowId: cap.workflowId });
+}
+
 function cureDispatchPlan(jobEvidence, { dryRunCapable, dispatchable, branchRuns } = {}) {
   const none = { dryRun: [], dispatch: [] };
-  const asSet = (x) => new Set(Array.isArray(x) ? x : x instanceof Set ? [...x] : []);
-  const capable = asSet(dryRunCapable);
-  const plain = asSet(dispatchable);
-  if ((!capable.size && !plain.size) || !jobEvidence || !Array.isArray(jobEvidence.redJobs) || !jobEvidence.redJobs.length) return none;
+  const asList = (x) => (x instanceof Set ? [...x] : Array.isArray(x) ? x : []);
+  const capable = asList(dryRunCapable).map(capabilityEntry).filter(Boolean);
+  const plain = asList(dispatchable).map(capabilityEntry).filter(Boolean);
+  if ((!capable.length && !plain.length) || !jobEvidence || !Array.isArray(jobEvidence.redJobs) || !jobEvidence.redJobs.length) return none;
   const idx = indexBranchJobs(Array.isArray(jobEvidence.branchJobs) ? jobEvidence.branchJobs : []);
   const dry = new Set();
-  const disp = new Set();
+  // The name reported → the identity its branch runs are matched by (the red row's, #804).
+  const disp = new Map();
   for (const red of jobEvidence.redJobs) {
     if (!red || !red.name) return none;
     const entry = idx.get(jobKey(red));
-    const wf = red.workflowName;
-    if (!entry && wf && capable.has(wf)) { dry.add(wf); continue; }
-    if ((!entry || entry.allSkipped) && wf && plain.has(wf)) { disp.add(wf); continue; }
+    const capDry = capable.find((c) => capabilityMatches(red, c));
+    const capDisp = plain.find((c) => capabilityMatches(red, c));
+    if (!entry && capDry) { dry.add(capDry.name); continue; }
+    if ((!entry || entry.allSkipped) && capDisp) {
+      disp.set(capDisp.name, { workflowName: red.workflowName, workflowId: red.workflowId });
+      continue;
+    }
     if (!entry) return none;
     const mine = entry.job;
     if (mine.status !== 'completed' || entry.hasPending || mine.conclusion !== 'success' || entry.hasRed) return none;
   }
   if (disp.size) {
     if (!Array.isArray(branchRuns)) return none;
-    for (const wf of disp) {
-      const runs = branchRuns.filter((r) => r && r.workflowName === wf);
+    for (const wf of disp.values()) {
+      const runs = branchRuns.filter((r) => r && sameWorkflow(r, wf));
       if (runs.some((r) => r.event === 'workflow_dispatch')) return none;
       if (!runs.some((r) => r.event !== 'workflow_dispatch' && r.status === 'completed' && r.conclusion === 'success')) return none;
     }
   }
-  return { dryRun: [...dry].sort(), dispatch: [...disp].sort() };
+  return { dryRun: [...dry].sort(), dispatch: [...disp.keys()].sort() };
 }
 
 /**
@@ -792,12 +864,14 @@ function priorRedShaFromMessage(message) {
 /**
  * The red-job SET at one trunk sha (#477), from the raw job rows of every not-green run there —
  * the same selection `shapeJobEvidence` makes (an incomplete job → `null`, unmeasurable), reduced
- * to `{name, workflowName}` identities.
+ * to `{name, workflowName[, workflowId]}` identities. #804: `workflowId` rides along when the row
+ * carries one (the identity the comparison uses); it stays absent on a read with no id (forge rows).
  */
 function redJobSet(redRunJobs) {
   const shaped = shapeJobEvidence({ redRunJobs, branchRunJobs: [] });
   if (!shaped) return null;
-  return shaped.redJobs.map((j) => ({ name: j.name, workflowName: j.workflowName }));
+  return shaped.redJobs.map((j) => ({ name: j.name, workflowName: j.workflowName,
+    ...(j.workflowId !== null ? { workflowId: j.workflowId } : {}) }));
 }
 
 /** Run conclusions that executed nothing — a run of a workflow carrying only these never finished. */
@@ -812,9 +886,10 @@ const NEUTRAL_RUN_CONCLUSIONS = new Set(['cancelled', 'skipped']);
  */
 function spentCancelledRuns(runs) {
   if (!Array.isArray(runs)) return [];
-  const ran = new Set(runs.filter((r) => r && r.workflowName && !NEUTRAL_RUN_CONCLUSIONS.has(r.conclusion)).map((r) => r.workflowName));
-  return runs.filter((r) => r && r.workflowName && r.status === 'completed' && r.conclusion === 'cancelled'
-    && Number(r.attempt) > 1 && !ran.has(r.workflowName));
+  // #804: "no other run of this workflow ran" groups by the workflow identity, not the run title.
+  const ran = new Set(runs.filter((r) => r && workflowKey(r) !== null && !NEUTRAL_RUN_CONCLUSIONS.has(r.conclusion)).map(workflowKey));
+  return runs.filter((r) => r && workflowKey(r) !== null && r.status === 'completed' && r.conclusion === 'cancelled'
+    && Number(r.attempt) > 1 && !ran.has(workflowKey(r)));
 }
 
 /**
@@ -825,8 +900,10 @@ function spentCancelledRuns(runs) {
  * (ci-grant.js `spentCancelledCuresProven`) — a cancelled check verified nothing on either side, so
  * the branch's run must have.
  *
- * `failedRunJobs` / `cancelledRunJobs` are the raw job rows (tagged `workflowName`) of each kind of
- * run; `skippedWorkflows` (#689, optional) the names of the workflows still judged `skipped` at the sha. `null` when either is not an array or any job is unfinished (unmeasurable), and when both sets
+ * `failedRunJobs` / `cancelledRunJobs` are the raw job rows (tagged `workflowName` and, when the read
+ * has one, `workflowId`) of each kind of run; `skippedWorkflows` (#689, optional) the workflows still
+ * judged `skipped` at the sha — a name, or `{name, workflowId}` so the entry keeps the identity (#804).
+ * `null` when either is not an array or any job is unfinished (unmeasurable), and when both sets
  * are empty — the same "nothing red could be named" answer the cure path gives. PURE.
  */
 function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs, skippedWorkflows } = {}) {
@@ -837,9 +914,11 @@ function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs, skippedWorkflows }
   if (cancelledRunJobs.some((j) => !j || j.status !== 'completed')) return null;
   const out = [...failed];
   const seen = new Set(out.map(jobKey));
+  const idOf = (j) => idOrNull(j && j.workflowId);
   for (const j of cancelledRunJobs) {
     if (j.conclusion === 'success' || j.conclusion === 'skipped') continue;
-    const red = { name: j.name, workflowName: j.workflowName || '', spentCancelled: true };
+    const id = idOf(j);
+    const red = { name: j.name, workflowName: j.workflowName || '', ...(id !== null ? { workflowId: id } : {}), spentCancelled: true };
     if (seen.has(jobKey(red))) continue;
     seen.add(jobKey(red));
     out.push(red);
@@ -849,10 +928,16 @@ function reviewerRedJobSet({ failedRunJobs, cancelledRunJobs, skippedWorkflows }
   // WORKFLOW level: the entry is named by the workflow, marked `skippedWorkflow`, and proven on the
   // branch by its own `success` run of the same workflow (ci-grant.js `spentCancelledCuresProven`).
   const seenWf = new Set();
-  for (const wf of skippedWorkflows || []) {
-    if (typeof wf !== 'string' || !wf || seenWf.has(wf)) continue;
-    seenWf.add(wf);
-    out.push({ name: wf, workflowName: wf, workflowLevel: true, skippedWorkflow: true });
+  for (const e of skippedWorkflows || []) {
+    const name = typeof e === 'string' ? e : (e && typeof e.name === 'string' ? e.name : '');
+    if (!name) continue;
+    const entry = { name, workflowName: name, workflowLevel: true, skippedWorkflow: true };
+    const id = typeof e === 'object' && e ? idOf(e) : null;
+    if (id !== null) entry.workflowId = id;
+    const k = workflowKey(entry);
+    if (seenWf.has(k)) continue;
+    seenWf.add(k);
+    out.push(entry);
   }
   return out.length ? out : null;
 }
@@ -1107,6 +1192,6 @@ function admittedText(admitted) {
 }
 
 module.exports = { cureVerdict, redJobsProvenOnBranch, workflowCarveOut, manifestStepProof, shapeJobEvidence, dryRunDispatchPlan,
-  cureDispatchPlan, dispatchEvidence,
+  cureDispatchPlan, dispatchEvidence, workflowKey, sameWorkflow,
   priorRedShaFromMessage, redJobSet, redSetShrank, spentCancelledRuns, reviewerRedJobSet,
   WORKFLOW_REFUSAL, MANIFEST_SCRIPTS_REFUSAL, PYTHON_MANIFEST_REFUSAL, PUBLISH_STEP_MARKER, DRY_RUN_STEP, DRY_RUN_CONDITIONAL_STEPS };

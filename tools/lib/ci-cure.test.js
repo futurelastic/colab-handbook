@@ -12,7 +12,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const { cureVerdict, redJobsProvenOnBranch, workflowCarveOut, manifestStepProof, shapeJobEvidence, MANIFEST_SCRIPTS_REFUSAL,
-  PYTHON_MANIFEST_REFUSAL, priorRedShaFromMessage, redJobSet, redSetShrank } = require('./ci-cure.js');
+  PYTHON_MANIFEST_REFUSAL, priorRedShaFromMessage, redJobSet, redSetShrank, workflowKey, sameWorkflow } = require('./ci-cure.js');
 
 const RED_SHA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const HEAD_SHA = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
@@ -519,6 +519,47 @@ test('2b: jobs match per WORKFLOW — a passing `test` in another workflow never
   }) }));
   assert.equal(ok.ok, true);
   assert.deepEqual(ok.provenJobs, ['test']);
+});
+
+// --- #804: a run's `workflowName` is its TITLE, so identity is the workflow id when the row has one --
+
+test('#804 workflowKey/sameWorkflow: id when known, name only when not, and never looser than the name test', () => {
+  assert.equal(workflowKey({ workflowName: 'CI (main)', workflowId: 1001 }), 'id\u00001001');
+  assert.equal(workflowKey({ workflowName: 'CI (main)', workflowId: '1001' }), 'id\u00001001');
+  assert.equal(workflowKey({ workflowName: 'CI (main)' }), 'name\u0000CI (main)');
+  assert.equal(workflowKey({}), null, 'nothing to identify — its own group');
+  assert.equal(sameWorkflow({ workflowId: 1001, workflowName: 'CI (main)' }, { workflowId: 1001, workflowName: 'CI (fix)' }), true);
+  assert.equal(sameWorkflow({ workflowId: 1001, workflowName: 'CI' }, { workflowId: 1002, workflowName: 'CI' }), false,
+    '#297: equal titles with different ids are different workflows');
+  assert.equal(sameWorkflow({ workflowName: 'CI' }, { workflowName: 'CI' }), true, 'forge rows carry no id — the name is the only test');
+});
+
+test('#804 2b: one workflow, different run titles on trunk and branch (run-name names the ref) → the cure is proven', () => {
+  const ev = shapeJobEvidence({
+    redRunJobs: [rawJob('test', { conclusion: 'failure', workflowName: 'CI (main)', workflowId: 1001 })],
+    branchRunJobs: [rawJob('test', { workflowName: 'CI (fix/804)', workflowId: 1001 })],
+  });
+  const v = cureVerdict(base({ jobEvidence: ev }));
+  assert.equal(v.ok, true, v.reason);
+  assert.deepEqual(v.provenJobs, ['test']);
+});
+
+test('#804 2b: a same-named job in a DIFFERENT workflow is still not evidence, even when the titles match', () => {
+  const ev = shapeJobEvidence({
+    redRunJobs: [rawJob('test', { conclusion: 'failure', workflowName: 'CI', workflowId: 1001 })],
+    branchRunJobs: [rawJob('test', { workflowName: 'CI', workflowId: 1002 })],
+  });
+  const v = cureVerdict(base({ jobEvidence: ev }));
+  assert.equal(v.ok, false);
+  assert.match(v.reason, /does not exist on the branch's run/);
+});
+
+test('#804 2b: rows with no workflow id keep today\'s name matching — different titles are still two workflows', () => {
+  const ev = shapeJobEvidence({
+    redRunJobs: [rawJob('test', { conclusion: 'failure', workflowName: 'CI (main)' })],
+    branchRunJobs: [rawJob('test', { workflowName: 'CI (fix)' })],
+  });
+  assert.equal(redJobsProvenOnBranch(ev).ok, false);
 });
 
 test('2b: the same job twice at the branch head — cancelled + success passes, failure + success refuses', () => {
@@ -1084,6 +1125,8 @@ test('#477 redJobSet: the red identities at a sha; an incomplete job is unmeasur
   ];
   assert.deepEqual(redJobSet(rows), [{ name: 'browser', workflowName: 'CI' }]);
   assert.equal(redJobSet([{ name: 'browser', status: 'in_progress' }]), null);
+  // #804: the workflow id rides along when the row has one — the identity `redSetShrank` compares by.
+  assert.deepEqual(redJobSet([{ ...rows[0], workflowId: 1001 }]), [{ name: 'browser', workflowName: 'CI', workflowId: 1001 }]);
 });
 
 test('#477 cureVerdict: a two-failure trunk — the second fix cures with no human step once the first healed one job', () => {
@@ -1307,6 +1350,21 @@ test('#510 (12) cureDispatchPlan: asks for a dispatch only through gates (a)–(
     { dryRun: [REL_WF], dispatch: [CI_WF] });
   // The #474 wrapper answers exactly as before: a present-but-skipped job is not a dry-run ask.
   assert.deepEqual(dryRunDispatchPlan(relEvidence(trunkRelease(), [{ ...dryRelease(), conclusion: 'skipped' }]), [REL_WF]), []);
+});
+
+test('#804 (14) cureDispatchPlan: a dispatch capability with a workflow id matches a differently-titled run; a bare name does not', () => {
+  // run-name: names the ref, so trunk and branch titles differ while the workflow (id 1001) is one.
+  const titled = (j) => ({ ...j, workflowName: 'CI (main)' });
+  const ev = shapeJobEvidence({ redRunJobs: [titled(trunkE2E())],
+    branchRunJobs: [pushRow('unit'), { ...pushRow(E2E, { conclusion: 'skipped', steps: [] }), workflowName: 'CI (fix/804)' }] });
+  const branchRuns = [{ workflowName: 'CI (fix/804)', workflowId: CI_ID, event: 'push', status: 'completed', conclusion: 'success' }];
+  const byId = cureDispatchPlan(ev, { dispatchable: [{ name: CI_WF, workflowId: CI_ID }], branchRuns });
+  assert.deepEqual(byId, { dryRun: [], dispatch: [CI_WF] });
+  // The declared name alone is the OLD test: the title no longer equals it, so it fails closed.
+  assert.deepEqual(cureDispatchPlan(ev, { dispatchable: [CI_WF], branchRuns }).dispatch, []);
+  // A different workflow id with the same declared name is not this red job's workflow (#297).
+  assert.deepEqual(cureDispatchPlan(ev, { dispatchable: [{ name: CI_WF, workflowId: 2002 }],
+    branchRuns: [{ ...branchRuns[0], workflowId: 2002 }] }).dispatch, []);
 });
 
 test('#510 (13) cureVerdict: dispatchWanted on the 2b refusal only when every later condition holds', () => {

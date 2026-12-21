@@ -79,8 +79,9 @@ non-dispatch run at the head, and has no dispatch run there yet, gets
 
 - A trunk red with no red **step** (a timeout, a lost runner) leaves W5 nothing to
   check; W4 decides.
-- `run-name:` that renames dispatch runs, or a matrix that expands differently
-  under `workflow_dispatch`, cannot be matched job for job — a false refusal.
+- A matrix that expands differently under `workflow_dispatch` cannot be matched job
+  for job — a false refusal. (A `run-name:` no longer matters: #804 keys the workflow
+  half of the job on the workflow id when the row carries one.)
 - A workflow that requires inputs fails the input-less dispatch; ship prints the
   command for a human or agent to run with them.
 - A dispatch can trigger other jobs gated on `workflow_dispatch`. The green

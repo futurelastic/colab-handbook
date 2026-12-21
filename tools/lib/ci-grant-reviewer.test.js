@@ -240,6 +240,32 @@ test('#730 spentCancelledCuresProven: accepted when the branch\'s own run of W a
   assert.deepStrictEqual(ci.spentCancelledCuresProven(m, [bjob()]), { ok: true, reason: '' });
 });
 
+test('#804 spentCancelledCuresProven: one workflow, different run titles (run-name names the ref) still proves the cure', () => {
+  const red = cure.reviewerRedJobSet({ failedRunJobs: [],
+    cancelledRunJobs: [{ ...job(), workflowName: 'instruction-files · main', workflowId: 1001 }] });
+  const m = ci.curesAreRed(['instruction-files · main / check'], red).matched;
+  assert.deepStrictEqual(ci.spentCancelledCuresProven(m, [bjob({ workflowName: 'instruction-files · 12/merge', workflowId: 1001 })]),
+    { ok: true, reason: '' });
+});
+
+test('#804 spentCancelledCuresProven: equal titles with different known workflow ids are different workflows (#297)', () => {
+  const red = cure.reviewerRedJobSet({ failedRunJobs: [], cancelledRunJobs: [{ ...job(), workflowName: W, workflowId: 1001 }] });
+  const m = ci.curesAreRed([`${W} / check`], red).matched;
+  const r = ci.spentCancelledCuresProven(m, [bjob({ workflowId: 2002 })]);
+  assert.strictEqual(r.ok, false);
+  assert.match(r.reason, /no such job at the head/);
+});
+
+test('#804 spentCancelledRuns: differing titles of ONE workflow group together; different ids do not', () => {
+  assert.strictEqual(cure.spentCancelledRuns([runRow({ workflowName: 'W · main', workflowId: 1 })]).length, 1);
+  assert.strictEqual(cure.spentCancelledRuns([runRow({ workflowName: 'W · main', workflowId: 1 }),
+    runRow({ workflowName: 'W · 12/merge', workflowId: 1, conclusion: 'success', attempt: 1 })]).length, 0,
+  'a run of the same workflow with another title still counts as having run');
+  assert.strictEqual(cure.spentCancelledRuns([runRow({ workflowName: 'W · main', workflowId: 1 }),
+    runRow({ workflowName: 'W', workflowId: 2, conclusion: 'success', attempt: 1 })]).length, 1,
+  'a same-titled run of another workflow is not this one');
+});
+
 const UNPROVEN = [
   ['the branch run of W is itself cancelled', [bjob({ runConclusion: 'cancelled', conclusion: 'cancelled' })], /run cancelled \/ job cancelled/],
   ['the branch run of W is skipped', [bjob({ runConclusion: 'skipped', conclusion: 'skipped' })], /run skipped \/ job skipped/],
