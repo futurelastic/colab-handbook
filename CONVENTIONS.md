@@ -773,7 +773,9 @@ still pass the unprefixed name. Undeclared, the unprefixed shape stays the defau
 shapes conform everywhere: the issue numbers stay in the **trailing** `-<N>` run, and every
 reader (ship's harvest, the remote-claim check, the skills) anchors there, so none of them
 needs to know the prefix exists. An opt-in CI check for either shape ships as
-`templates/branch-name.yml`.
+`templates/branch-name.yml`. In a prepared revert `<type>/revert-<sha>-<N…>` the leading
+value is the commit's hex prefix, not an issue number — and an all-digit prefix is still a
+sha — so `fix/revert-1234567-99` names issue `99`, never `1234567` (#824).
 
 **A branch may carry a group of related issues** — suffix them all:
 `fix/import-fixes-115-114-113`. Claim every issue in the group before starting, and
