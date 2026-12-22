@@ -87,7 +87,8 @@ setup_aws() {
   # A private config file, so the runner's own ~/.aws profile can neither leak in nor be edited.
   # Written through the bash path, handed to aws in its native form: a native Windows aws.exe
   # cannot be relied on to resolve /d/a/_temp/… (#756), and one it cannot read silently falls
-  # back to every default below — including the checksum mode a non-AWS store rejects.
+  # back to every default below — including the checksum mode and the transfer-engine choice
+  # a non-AWS store rejects (#756, #822).
   : > "$WORK/aws-credentials"
   cat > "$WORK/aws-config" <<EOF
 [default]
@@ -98,6 +99,7 @@ s3 =
   addressing_style = $ADDRESSING
   multipart_threshold = $PART_SIZE
   multipart_chunksize = $PART_SIZE
+  preferred_transfer_client = default
 EOF
   export AWS_CONFIG_FILE="$(topath_native "$WORK/aws-config")"
   export AWS_SHARED_CREDENTIALS_FILE="$(topath_native "$WORK/aws-credentials")"
@@ -105,6 +107,10 @@ EOF
   # The checksum mode again, as env vars: they hold whatever the client makes of the path above.
   # AWS CLI 2.23+ otherwise sends a CRC trailer on PUT and asks for one on GET, and a store that is
   # not AWS answers "signed header content-length is not present" (#756). Older CLIs ignore them.
+  # That error has a second cause the checksum settings do not affect: 2.38's default CRT transfer
+  # engine signs an empty content-length on GetObject (#822). preferred_transfer_client = default
+  # above selects the classic engine there; CLIs before 2.14 accept `default` where they refuse
+  # the literal `classic`, and 2.14+ resolve `default` to classic.
   export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
   [ -z "${AS_ACCESS_KEY:-}" ] || export AWS_ACCESS_KEY_ID="$AS_ACCESS_KEY"
   [ -z "${AS_SECRET_KEY:-}" ] || export AWS_SECRET_ACCESS_KEY="$AS_SECRET_KEY"
@@ -114,14 +120,15 @@ EOF
 }
 # One line per step naming the client, and a check that it reads the private config: a client
 # that cannot is what #756 looked like from the outside (listing works, every GET fails). Never
-# fatal — the env vars above still carry the checksum mode — and `aws configure list` is not
-# called, because it prints the last four characters of the secret key.
+# fatal — the env vars above still carry the checksum mode, though not the transfer-engine
+# choice — and `aws configure list` is not called, because it prints the last four characters
+# of the secret key.
 report_aws() {
   local v got
   v="$(aws --version 2>&1 | head -n 1)" || v="(aws --version failed)"
   printf 'artifact-store: client %s\n' "$v"
   got="$(aws configure get s3.addressing_style 2>/dev/null)" || got=""
-  [ "$got" = "$ADDRESSING" ] || warn "aws did not read its config at $AWS_CONFIG_FILE (s3.addressing_style read '${got}', want '$ADDRESSING'): the checksum mode still holds through the environment, but addressing-style and part-size fall back to the client's defaults."
+  [ "$got" = "$ADDRESSING" ] || warn "aws did not read its config at $AWS_CONFIG_FILE (s3.addressing_style read '${got}', want '$ADDRESSING'): the checksum mode still holds through the environment, but addressing-style, part-size and preferred_transfer_client (the classic transfer engine) fall back to the client's defaults."
 }
 
 setup_mc() {

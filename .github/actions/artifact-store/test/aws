@@ -5,7 +5,8 @@
 # $FAKE_S3_ROOT.meta/<bucket>/<key>. Put this directory first on PATH. A test double only.
 # Also `--version` and `configure get <key>` (the step's client report, #756), the latter read
 # from $AWS_CONFIG_FILE as a real client would; and every s3 call records the AWS_* settings it
-# saw in $FAKE_S3_ROOT.env, so a test can assert what the action handed the client.
+# saw in $FAKE_S3_ROOT.env and snapshots the config it read to $FAKE_S3_ROOT.config, so a test can
+# assert what the action handed the client.
 set -euo pipefail
 root="${FAKE_S3_ROOT:?FAKE_S3_ROOT is not set}"
 if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -u "$root")"; fi
@@ -20,6 +21,7 @@ case "${1:-}" in
 esac
 env | grep -E '^AWS_(CONFIG_FILE|SHARED_CREDENTIALS_FILE|REQUEST_CHECKSUM_CALCULATION|RESPONSE_CHECKSUM_VALIDATION)=' \
   | sort > "$root.env" || true
+[ -r "${AWS_CONFIG_FILE:-}" ] && cp "$AWS_CONFIG_FILE" "$root.config" || true
 args=(); del=0; rec=0; ct=""; cc=""
 while [ $# -gt 0 ]; do
   case "$1" in

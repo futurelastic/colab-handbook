@@ -35,11 +35,15 @@ up empty nothing-here env AS_IF_NO_FILES_FOUND=ignore
 [ "$real" = 1 ] || [ -f "$t/s3/artifacts/acme/widget/42/1/file/one.txt" ] || fail "file not keyed under owner/repo/run/attempt/name"
 # #756: the checksum mode reaches aws through the environment, not only through a config file a
 # native Windows aws.exe may not resolve; the config path is in native form wherever cygpath
-# exists; and the step names its client and confirms the client read that config.
+# exists; and the step names its client and confirms the client read that config. #822: the same
+# config selects the classic transfer engine (preferred_transfer_client = default), the only form
+# both pre-2.14 CLIs and 2.14+ accept.
 if [ "$real" = 0 ]; then
   e="$(cat "$t/s3.env")"
   case "$e" in *AWS_REQUEST_CHECKSUM_CALCULATION=when_required*) ;; *) fail "request checksum mode not exported: $e" ;; esac
   case "$e" in *AWS_RESPONSE_CHECKSUM_VALIDATION=when_required*) ;; *) fail "response checksum mode not exported: $e" ;; esac
+  cfg="$(cat "$t/s3.config")"
+  case "$cfg" in *"preferred_transfer_client = default"*) ;; *) fail "the config must select the classic transfer engine (preferred_transfer_client = default): $cfg" ;; esac
   if command -v cygpath >/dev/null 2>&1; then
     case "$e" in *AWS_CONFIG_FILE=/*|*AWS_SHARED_CREDENTIALS_FILE=/*) fail "a POSIX config path handed to aws: $e" ;; esac
   fi
@@ -50,6 +54,7 @@ if [ "$real" = 0 ]; then
   log="$(AS_NAME=file AS_PATH="$t/got/log2" FAKE_AWS_NO_CONFIG=1 bash "$lib" download 2>&1)" \
     || fail "an unread config must not fail the step: $log"
   case "$log" in *"::warning title=artifact-store::aws did not read its config"*) ;; *) fail "an unread config must warn: $log" ;; esac
+  case "$log" in *preferred_transfer_client*) ;; *) fail "the unread-config warning must name preferred_transfer_client among those that fall back: $log" ;; esac
   cmp -s one.txt "$t/got/log2/one.txt" || fail "download with an unread config"
 fi
 down file "$t/got/file"; cmp -s one.txt "$t/got/file/one.txt" || fail "file round-trip"
