@@ -62,6 +62,7 @@
 
 const releaseTag = require('./release-tag');
 const migrationPaths = require('./migration-paths');
+const verifyRuns = require('./verify-runs'); // #819: ownWorkflowName, to honour ship-ignore-workflows here
 
 // The tracking marker and the event marker are wire format: codec/release.js (#498, epic #496),
 // re-exported below under the names this module always had. VERSION_RE is the codec's, so a
@@ -329,6 +330,29 @@ function whyNoFinal({ state, candidate, checks, period, skipped, now } = {}) {
 const CUT_RUN_SLACK_MS = 120000;
 
 /**
+ * #819: the run id `colab release cut` recorded on the candidate's tag, read from the tag message's
+ * HEADER paragraph only — the second blank-line-separated paragraph, after the subject. Everything a
+ * human or a `--reason` might type lives BELOW that paragraph (signals, the migration section, a
+ * condition's detail), so free text can never supply a `Cut-Run:`. Reading stops at the header's last
+ * line, `Bump:` — the bump line carries a `--reason` verbatim, and a multi-line reason could otherwise
+ * open a paragraph containing one.
+ *
+ * Returns the digit string, `'none'` (the cut happened outside Actions, so no run pushed the tag), or
+ * null (no record: a candidate cut by a colab older than this change, or an unread tag).
+ */
+function parseCutRun(message) {
+  if (typeof message !== 'string' || !message) return null;
+  const header = message.split('\n\n')[1];
+  if (!header) return null;
+  for (const line of header.split('\n')) {
+    if (/^Bump:/.test(line)) break;
+    const m = /^Cut-Run:[ \t]*(\S+)[ \t]*$/.exec(line);
+    if (m) return m[1] === 'none' ? 'none' : (/^\d+$/.test(m[1]) ? m[1] : null);
+  }
+  return null;
+}
+
+/**
  * Did the run that CUT this candidate finish what it does after the cut? `rows` are the workflow
  * runs at the candidate's commit (`git.ghRunsAtCommit`, null = unread), WITHOUT the #425 own-workflow
  * filter — the release workflow is exactly the one this reads; only the calling run itself is dropped
@@ -356,24 +380,46 @@ const CUT_RUN_SLACK_MS = 120000;
  * #566 refusal. A re-run cannot change a skipped run (the same `if:` skips it again), so the refusal
  * offers `gh run rerun` only for a run that can conclude differently.
  *
+ * #819: a bystander. A workflow in `policy.ignore` (`ship-ignore-workflows`) whose run fell inside the
+ * cut window but was NOT the run that pushed the tag is set aside when the tag positively records a
+ * different cutter (`cutRunId`, from `parseCutRun`). Such a run — the issue's `cut-run` started by a
+ * `workflow_run` trigger fired by a failed sibling — cut nothing, and without the record the clock
+ * window alone cannot tell it from the cutter. Set aside only when ALL of: the workflow is in
+ * `policy.ignore`; `cutRunId` is a run id (a hand cut records `'none'` and settles it too); the row's id
+ * differs from it; and `row.headBranch !== tag` (a run on the candidate's own tag is publishing THIS
+ * candidate, so no config sets it aside). No record (`cutRunId === null`) sets nothing aside: refuse
+ * when unsure, #566. The recorded run, when present in the rows, is counted even if its timestamps fall
+ * outside the ~120s window — positive identification beats the clock, and a `--sha` cut (#622) runs
+ * under `workflow_run` from elsewhere. Every set-aside run is named once in the verdict.
+ *
  * No run in progress at the cut → ok: the candidate was cut by hand (`colab release cut` outside a
  * workflow), and no run owes it anything. A completed row with no `updatedAt` (an older read) cannot
  * be placed around the cut and is not counted — absence of the field never refuses.
  *
  * Returns { ok, detail, runs } — `runs` the cutter rows' ids, for the report.
  */
-function cutRunVerdict(rows, { tag, cutAt, ownRunId = null, jobCount = null, jobsOf = null } = {}) {
+function cutRunVerdict(rows, { tag, cutAt, ownRunId = null, jobCount = null, jobsOf = null, policy = null, cutRunId = null } = {}) {
   if (rows === null || rows === undefined) return { ok: false, detail: `the workflow runs at ${tag} could not be read — the run that cut it cannot be checked`, runs: [] };
   const cut = Date.parse(cutAt);
   if (Number.isNaN(cut)) return { ok: false, detail: `${tag} carries no readable cut time — the run that cut it cannot be found`, runs: [] };
   const own = ownRunId === null || ownRunId === undefined || ownRunId === '' ? null : String(ownRunId);
+  // #819: `cutRunId` is the id the tag records, `'none'` for a hand cut, null when the tag records none.
+  const cutId = cutRunId === null || cutRunId === undefined || cutRunId === '' ? null : String(cutRunId);
+  const recorded = cutId && cutId !== 'none' ? cutId : null;
+  const ignore = policy && Array.isArray(policy.ignore) ? policy.ignore : [];
   const cutters = rows.filter((r) => {
     if (!r || (own && String(r.databaseId) === own)) return false;
-    const created = Date.parse(r.createdAt);
-    if (Number.isNaN(created) || created > cut + CUT_RUN_SLACK_MS) return false;
-    if (r.status !== 'completed') return true;
-    const ended = Date.parse(r.updatedAt);
-    if (Number.isNaN(ended) || ended < cut - CUT_RUN_SLACK_MS) return false;
+    // #819: the positively recorded cutter is counted even if the clock would place it outside the window.
+    if (!(recorded && String(r.databaseId) === recorded)) {
+      const created = Date.parse(r.createdAt);
+      if (Number.isNaN(created) || created > cut + CUT_RUN_SLACK_MS) return false;
+      if (r.status !== 'completed') return true;
+      const ended = Date.parse(r.updatedAt);
+      if (Number.isNaN(ended) || ended < cut - CUT_RUN_SLACK_MS) return false;
+      if (r.conclusion === 'cancelled' && typeof jobCount === 'function' && r.databaseId != null && jobCount(r.databaseId) === 0) return false;
+      return true;
+    }
+    // The recorded cutter still honours the zero-job filter: a run GitHub cancelled before it ran cut nothing.
     if (r.conclusion === 'cancelled' && typeof jobCount === 'function' && r.databaseId != null && jobCount(r.databaseId) === 0) return false;
     return true;
   });
@@ -384,11 +430,37 @@ function cutRunVerdict(rows, { tag, cutAt, ownRunId = null, jobCount = null, job
     const jobs = jobsOf(r.databaseId);
     return Array.isArray(jobs) && jobs.every((j) => j && j.status === 'completed' && j.conclusion === 'skipped');
   };
-  const neutral = cutters.filter(gatedOff);
-  const vouching = cutters.filter((r) => !neutral.includes(r));
-  const note = neutral.length ? ` (${neutral.map((r) => `${name(r)} skipped by its own gate — not a publisher at this candidate`).join('; ')})` : '';
+  // #819: a cutter of an ignored workflow, on a branch other than the tag, that the tag does not record
+  // as the cutter, is a bystander. Everything it could be — the recorded cutter, a hand cut, no record —
+  // is kept, so an unclear record refuses rather than sets aside (#566).
+  const fromIgnored = (r) => ignore.length > 0
+    && r.headBranch !== tag
+    && ignore.includes(verifyRuns.ownWorkflowName(r, policy));
+  const bystanders = [];
+  const untellable = [];
+  const counted = [];
+  for (const r of cutters) {
+    if (!fromIgnored(r)) { counted.push(r); continue; }
+    if (cutId === null) { untellable.push(r); counted.push(r); } // no record: refuse when unsure
+    else if (cutId !== 'none' && String(r.databaseId) === cutId) counted.push(r); // it IS the recorded cutter
+    else bystanders.push(r);
+  }
+  const noteBits = [
+    ...bystanders.map((r) => `${name(r)} set aside (ship-ignore-workflows): not the run that cut ${tag}`),
+    ...(untellable.length ? [`${tag} records no cutting run, so ${untellable.map(name).join(', ')} (ship-ignore-workflows) cannot be told from the cutter — cut by a colab older than this change; re-run it, or cut a new candidate (#819)`] : []),
+    ...(recorded && !rows.some((r) => r && String(r.databaseId) === recorded) ? [`run ${recorded}, which the tag records as the cutter, was not found at this commit — its publish was not checked`] : []),
+  ];
+  const neutral = counted.filter(gatedOff);
+  const vouching = counted.filter((r) => !neutral.includes(r));
+  noteBits.push(...neutral.map((r) => `${name(r)} skipped by its own gate — not a publisher at this candidate`));
+  const note = noteBits.length ? ` (${noteBits.join('; ')})` : '';
   const ids = vouching.map((r) => r.databaseId).filter((x) => x !== null && x !== undefined);
-  if (!cutters.length) return { ok: true, detail: `no workflow run at ${tag} was in progress when it was cut (${cutAt}) — cut by hand, no run's publish to wait for`, runs: [] };
+  if (!cutters.length) {
+    const detail = recorded && recorded !== own
+      ? `${tag} was cut by run ${recorded}, which was not found at this commit (${cutAt}) — its publish was not checked`
+      : `no workflow run at ${tag} was in progress when it was cut (${cutAt}) — cut by hand, no run's publish to wait for`;
+    return { ok: true, detail, runs: [] };
+  }
   if (!vouching.length) return { ok: true, detail: `no run that cut ${tag} published anything after the cut${note}`, runs: [] };
   const bad = vouching.filter((r) => !(r.status === 'completed' && r.conclusion === 'success'));
   if (!bad.length) return { ok: true, detail: `the run that cut ${tag} (${vouching.map(name).join(', ')}) concluded success${note}`, runs: ids };
@@ -897,7 +969,7 @@ module.exports = {
   STATES, CONDITIONS, HOLD_LABEL, CUT_SUBJECT_SUFFIX,
   parseVersion, compareVersions, parseCandidate,
   parseReleaseMarker, releaseMarker, eventMarker, hasEvent, trackingTitle, trackingBody,
-  selectCandidate, openCandidates, pickNewestClean, stateDetail, windowHasRed, whyNoFinal, periodVerdict, cutRunVerdict, isDeployJob, deployOnlyFailures, deployReportDetail, trunkGreenVerdict, windowBranches, mergeWindowRuns, regressionVerdict,
+  selectCandidate, openCandidates, pickNewestClean, stateDetail, windowHasRed, whyNoFinal, periodVerdict, cutRunVerdict, parseCutRun, isDeployJob, deployOnlyFailures, deployReportDetail, trunkGreenVerdict, windowBranches, mergeWindowRuns, regressionVerdict,
   handoffCommand, decide, tagMessage, earlyLine, migrationGrantVerdict,
   carriedIssues, previousFinal, releasedEvent, releasedComment,
 };

@@ -805,6 +805,85 @@ test('#566 decide: a candidate whose cutting run was cancelled is refused on the
   assert.strictEqual(rf.decide(facts({ cutRun: undefined })).state, 'refused', 'an unmeasured cut-run never passes');
 });
 
+// ---- #819: an ignored workflow's run at the cut that cut nothing ---------------------------------
+
+const IGNORE_POLICY = { gate: null, ignore: ['Smoke (lane)'] };
+
+test('#819 cutRunVerdict: the recorded cutter vouches; an ignored run at the cut is set aside, named once', () => {
+  const rows = [
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }), // the cutter, recorded by the tag
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }), // the ignored sibling, cut nothing
+  ];
+  const v = rf.cutRunVerdict(rows, { tag: 'v1.2.1-rc.5', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(v.ok, true);
+  assert.deepStrictEqual(v.runs, [902]);
+  assert.strictEqual(v.detail.match(/Smoke \(lane\) run 905 set aside \(ship-ignore-workflows\): not the run that cut v1\.2\.1-rc\.5/g).length, 1);
+});
+
+test('#819 cutRunVerdict: no record, or a record naming the row, never sets an ignored run aside', () => {
+  const cancelled = [cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(20), conclusion: 'cancelled', workflowName: 'Release (auto)', headBranch: 'main' })];
+  const policy = { gate: null, ignore: ['Release (auto)'] };
+  // The release workflow is itself in the ignore list, but the tag records ITS run as the cutter — #566 stays.
+  const named = rf.cutRunVerdict(cancelled, { tag: 't', cutAt: CUT, policy, cutRunId: '902' });
+  assert.strictEqual(named.ok, false);
+  assert.match(named.detail, /Release \(auto\) run 902 concluded cancelled/);
+  // No record: refuse when unsure, and say the tag records no cutting run.
+  const unknown = rf.cutRunVerdict(cancelled, { tag: 't', cutAt: CUT, policy, cutRunId: null });
+  assert.strictEqual(unknown.ok, false);
+  assert.match(unknown.detail, /records no cutting run/);
+  // A hand cut records `none` and settles an ignored bystander against the green cutter.
+  const hand = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: 'none' });
+  assert.strictEqual(hand.ok, true);
+  assert.deepStrictEqual(hand.runs, [902]);
+});
+
+test('#819 cutRunVerdict: a run on the candidate\'s own tag is never set aside; a workflow not ignored is never set aside', () => {
+  // Fired by the candidate's own tag push — publishing THIS candidate, so no config sets it aside.
+  const onTag = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'v1.2.1-rc.5' }),
+  ], { tag: 'v1.2.1-rc.5', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(onTag.ok, false);
+  assert.match(onTag.detail, /Smoke \(lane\) run 905 concluded failure/);
+  // A failed run of a workflow NOT in the ignore list is a cutter even when another run is recorded.
+  const notIgnored = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 903, createdAt: off(1), updatedAt: off(3), conclusion: 'failure', workflowName: 'CI', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(notIgnored.ok, false);
+});
+
+test('#819 cutRunVerdict: the recorded run is counted even outside the cut window; a missing one is named', () => {
+  const far = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-500), updatedAt: off(-500), conclusion: 'failure', headBranch: 'main' }), // the recorded cutter, long before the window
+    cutRow({ databaseId: 903, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, cutRunId: '902' });
+  assert.strictEqual(far.ok, false);
+  assert.deepStrictEqual(far.runs, [902, 903], 'the recorded cutter is counted despite the clock, beside the in-window run');
+  // A recorded run absent from the rows is said so, rather than inventing or ignoring a cutter.
+  const missing = rf.cutRunVerdict([
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(missing.ok, true);
+  assert.match(missing.detail, /run 902, which the tag records as the cutter, was not found/);
+});
+
+test('#819 parseCutRun reads the header paragraph only: a digit, `none`, absent, and a later paragraph', () => {
+  const header = (line) => `v1.2.1-rc.5 — release candidate (colab release cut)\n\nCommit: ${'a'.repeat(40)}\nSince: v1.2.0\n${line ? `${line}\n` : ''}Bump: patch\n`;
+  assert.strictEqual(rf.parseCutRun(header('Cut-Run: 902')), '902');
+  assert.strictEqual(rf.parseCutRun(header('Cut-Run: none')), 'none');
+  assert.strictEqual(rf.parseCutRun(header('')), null);
+  // A `Cut-Run:` line in a LATER paragraph (a migration section, a `--reason`) is never read.
+  assert.strictEqual(rf.parseCutRun('v — release candidate (colab release cut)\n\nCommit: s\nSince: v1.0.0\nBump: patch\n\nMigration:\n\nCut-Run: 777\n'), null);
+  // The `Bump:` line ends the header: a multi-line `--reason` after it cannot open a paragraph with a line.
+  assert.strictEqual(rf.parseCutRun('v — release candidate (colab release cut)\n\nCommit: s\nSince: v1.0.0\nBump: patch (overridden — reason: pok\nCut-Run: 777)\n'), null);
+  assert.strictEqual(rf.parseCutRun(''), null);
+  assert.strictEqual(rf.parseCutRun(null), null);
+});
+
 // ---- #565: a failed staging deploy is a report on a human final, a gate on an automatic one ------
 
 const releaseCut = require('./release-cut.js');

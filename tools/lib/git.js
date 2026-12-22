@@ -1477,7 +1477,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (!sha) return null;
   // updatedAt is additive (#566): release finalize places a run around the candidate's cut instant.
   const r = gh(['run', 'list', '--commit', sha, '-L', String(limit),
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event'], { cwd: repo });
+    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1488,7 +1488,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (runs.length >= limit) {
     for (const ev of saturationEvents()) {
       const s = gh(['run', 'list', '--commit', sha, '--event', ev, '-L', String(limit),
-        '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event'], { cwd: repo });
+        '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
       if (!s.ok) return null;
       let more;
       try { more = JSON.parse(s.stdout); } catch (_) { return null; }

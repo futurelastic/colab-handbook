@@ -1646,8 +1646,21 @@ function versionSourceOf(policy) {
   return policy && policy.effective && policy.effective.versionSource === 'tag' ? 'tag' : 'manifest';
 }
 
+/**
+ * #819: the value of the tag's `Cut-Run:` header line, read from the environment that cuts.
+ * Inside Actions with a numeric run id: that id, so finalize can tell the cutter from an unrelated run
+ * of an ignored workflow. Inside Actions with no usable id: null — the tag is written with no line and
+ * finalize refuses rather than set anything aside. Not inside Actions: `'none'` — a hand cut, no run
+ * pushed the tag.
+ */
+function cutRunFromEnv(env) {
+  if (!env || env.GITHUB_ACTIONS !== 'true') return 'none';
+  const id = env.GITHUB_RUN_ID === null || env.GITHUB_RUN_ID === undefined ? '' : String(env.GITHUB_RUN_ID);
+  return /^\d+$/.test(id) ? id : null;
+}
+
 /** The annotated tag's message — where the chosen bump, its reason and every checked condition are recorded. */
-function tagMessage(verdict, { sha, lastFinal, checkedBy }) {
+function tagMessage(verdict, { sha, lastFinal, checkedBy, cutRun }) {
   // #446: a fast-route final. Its subject deliberately does NOT end in "(colab release cut)", so no
   // reader of candidates (cutCandidates, finalize's CUT_SUBJECT_SUFFIX) ever mistakes it for one.
   const fast = !!verdict.final;
@@ -1659,6 +1672,9 @@ function tagMessage(verdict, { sha, lastFinal, checkedBy }) {
     `Since: ${lastFinal}`,
     // #673: which colab decided — two channels reading one commit differently is then visible here.
     ...(checkedBy ? [`Checked by: ${checkedBy}`] : []),
+    // #819: which run cut this — finalize needs it to tell an unrelated, ignored sibling run from the
+    // cutter. `none` is a hand cut; no line at all (null) is a cut inside Actions with no usable id.
+    ...(cutRun ? [`Cut-Run: ${cutRun}`] : []),
     `Bump: ${verdict.bump}${verdict.overridden ? ` (overridden from ${verdict.overridden.from || 'no bump'} — reason: ${verdict.overridden.reason})` : ''}${verdict.signals ? ' (computed by --auto)' : ''}`,
     '',
     ...(verdict.signals ? ['Signals (every input the bump read):', ...verdict.signals.lines.map((l) => `- ${l}`), ''] : []),
@@ -1690,6 +1706,6 @@ module.exports = {
   parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, cadenceVerdict, qualifiedShaVerdict,
   fullSuiteVerdict, withoutOwnWorkflow, withoutSkippedOnlyWorkflows, verifyingRunsForCut, verifyingNote, isMigrationPath, schemaVerdict, addedLinesFromDiff,
   parseSwitchMarkers, switchVerdict,
-  promotionVerdict, decide, tagMessage, versionSourceOf,
+  promotionVerdict, decide, tagMessage, cutRunFromEnv, versionSourceOf,
   DOWNSTREAM_EVENTS, headCandidateVerdict, prereleaseArgs, finalReleaseArgs, handoffTrackingBody, schemaGrantTrackingBody,
 };

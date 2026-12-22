@@ -139,6 +139,24 @@ test('the tag message records the bump, the override reason and every condition'
   for (const c of rc.CONDITIONS.filter((x) => x !== 'cadence' && x !== 'promotion' && x !== 'qualified-sha' && !rc.FAST_CONDITIONS.includes(x))) assert.match(msg, new RegExp(`- ${c}: `));
 });
 
+test('#819: the tag message carries the `Cut-Run:` header line, in the header, from the cut environment', () => {
+  const v = rc.decide(facts());
+  // Not inside Actions: a hand cut, recorded `none` (finalize then settles an ignored run against it).
+  const byHand = rc.tagMessage(v, { sha: 'abc123', lastFinal: 'v1.2.0', cutRun: rc.cutRunFromEnv({}) });
+  assert.match(byHand, /^Commit: abc123\nSince: v1\.2\.0\nCut-Run: none\nBump: /m);
+  const at = byHand.indexOf('Cut-Run: none');
+  assert.ok(at > byHand.indexOf('Since:') && at < byHand.indexOf('Bump:'), 'the line sits in the header paragraph, before Bump');
+  // The run id the cut environment reports.
+  assert.match(rc.tagMessage(v, { sha: 'abc123', lastFinal: 'v1.2.0', cutRun: rc.cutRunFromEnv({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '90210' }) }), /^Cut-Run: 90210$/m);
+  // Inside Actions with no usable id: no line at all — finalize must then refuse rather than set aside.
+  const noId = rc.cutRunFromEnv({ GITHUB_ACTIONS: 'true' });
+  assert.strictEqual(noId, null);
+  assert.doesNotMatch(rc.tagMessage(v, { sha: 'abc123', lastFinal: 'v1.2.0', cutRun: noId }), /Cut-Run:/);
+  // The three states of the environment.
+  assert.strictEqual(rc.cutRunFromEnv({ GITHUB_ACTIONS: 'false', GITHUB_RUN_ID: '90210' }), 'none');
+  assert.strictEqual(rc.cutRunFromEnv({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: 'not-a-number' }), null);
+});
+
 // ---- full suite -------------------------------------------------------------------------------
 
 test('full suite: a workflow whose only run was cancelled did not pass, even beside a green one', () => {
