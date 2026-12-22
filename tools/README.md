@@ -313,6 +313,13 @@ record — it is kept marked `releasePending` with a `releaseNote` (retry hint),
 shows a `⚠` instead of the claim silently vanishing while GitHub still shows `in-progress`. Retry
 with `colab release <N>`.
 
+The one failure kept **out** of `releasePending` is the tracker saying it has **no such issue**
+(#824). A `Could not resolve to an issue or pull request with the number of <N>` naming the issue
+being released clears the local record instead — a retry against a number the tracker never had
+can never succeed, so `colab release` reports it, drops the claim, and posts no `✅ Released`
+comment. A resolve failure naming a *different* number, a missing repository, a bare `404`, and a
+rate limit are all still pending as above.
+
 **Release unassigns the claimer, not just `@me` (#363).** The release write reads who holds the
 claim from the issue — the account behind the latest `labeled in-progress` event, via two REST
 reads so a GraphQL-exhausted release can still make them — and unassigns it alongside the caller,

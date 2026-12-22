@@ -1193,8 +1193,16 @@ function postReleaseComment(repoAbs, num) {
  * under one login and released under another. The removal is correct (it is the claim's other
  * half), but removing someone else's assignee is a thing a human should see happened. A lookup
  * that failed and degraded to `@me` only is said too, because then a half-claim may be left.
+ *
+ * #824: when the tracker had no such issue, there was nothing to release — say that once, here, so
+ * every release path (release, close, worktree rm, doctor) reports it the same way and the caller
+ * knows why its local record is being cleared rather than retried.
  */
 function reportReleasedOthers(num, r) {
+  if (r && r.missing) {
+    print(`  gh: #${num} does not exist on the tracker — nothing to release there (its claim is being cleared)`);
+    return;
+  }
   if (r && Array.isArray(r.others) && r.others.length) {
     print(`  gh: #${num} was claimed as ${r.others.join(', ')}, not ${r.caller || 'the current gh login'} — unassigned ${r.others.length > 1 ? 'them' : 'that account'} too`);
   }
@@ -3155,13 +3163,17 @@ function releaseFoundClaim(num, found, opts = {}) {
   if (isGhUsable(repo)) {
     const r = git.ghIssueRelease(repo, num); // GraphQL primary, REST fallback on a GraphQL rate limit (#164)
     if (r.ok) {
-      print(`  gh: #${num} unassigned + label removed`);
+      // #824: `missing` means the tracker never had this issue — there is no label/assignee to name,
+      // and reportReleasedOthers prints that. A stale local record still gets cleared below.
+      if (!r.missing) print(`  gh: #${num} unassigned + label removed`);
       reportReleasedOthers(num, r);
     } else {
       ghFailed = true;
       warn(`gh edit #${num} failed on both GraphQL and REST (${r.stderr.split('\n')[0] || r.code}) — local claim KEPT (releasePending) so a retry can find it`);
     }
-    if (!opts.skipComment) postReleaseComment(repo, num); // "✅ Released" unless the issue is already CLOSED
+    // #824: no release comment on an issue the tracker does not have (nothing to say to, and the
+    // post would fail against the same missing number).
+    if (!opts.skipComment && !r.missing) postReleaseComment(repo, num); // "✅ Released" unless the issue is already CLOSED
   } else {
     warn(`gh not usable here (${ghUnusableWhy(repo)}) — released LOCAL-ONLY`);
   }
@@ -3388,7 +3400,7 @@ function cmdClose(argv) {
     const labels = Array.isArray(info.labels) ? info.labels.map((l) => l && l.name) : [];
     if (labels.includes('in-progress')) {
       const r = git.ghIssueRelease(repoAbs, num); // no local record: the tracker half alone
-      if (r.ok) { print(`  gh: #${num} unassigned + in-progress removed (no local claim on this machine)`); reportReleasedOthers(num, r); }
+      if (r.ok) { if (!r.missing) print(`  gh: #${num} unassigned + in-progress removed (no local claim on this machine)`); reportReleasedOthers(num, r); }
       else { releaseFailed = true; warn(`gh: could not remove in-progress/assignee on #${num} (${(r.stderr || '').split('\n')[0] || r.code}) — remove it by hand`); }
     } else {
       print(`  no claim held on #${num}`);
@@ -7133,7 +7145,8 @@ function cmdWorktreeRm(argv) {
         warnDeferred(`could not release tracker claim on #${num} (${r.stderr.split('\n')[0] || r.code}) — GitHub still shows in-progress; local claim record KEPT (not cleared) so a retry can find it`);
         trackerFailed.push(num);
       }
-      postReleaseComment(repoAbs, num);
+      // #824: no release comment on an issue the tracker does not have; the claim record is cleared.
+      if (!r.missing) postReleaseComment(repoAbs, num);
     }
   }
 
@@ -7703,7 +7716,9 @@ function cmdDoctor(argv) {
       if (!isGhUsable(c.repo)) { intentReleased.set(k, false); continue; }
       const num = normIssueNum(c.issue);
       const r = git.ghIssueRelease(c.repo, num);
-      if (r.ok) { reportReleasedOthers(num, r); postReleaseComment(c.repo, num); }
+      // #824: a stale intent for an issue the tracker never had is released (`missing`) — say so and
+      // clear the record, but post no release comment on an issue that does not exist.
+      if (r.ok) { reportReleasedOthers(num, r); if (!r.missing) postReleaseComment(c.repo, num); }
       intentReleased.set(k, !!r.ok);
     }
   }

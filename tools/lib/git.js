@@ -808,6 +808,29 @@ function isGraphqlRateLimit(stderr) {
 }
 
 /**
+ * #824: true when a `gh issue …` failure is specifically "that ISSUE does not exist" FOR THIS number —
+ * the case where the tracker claim is already gone, so `colab release N` must clear the local claim
+ * record rather than keep retrying a release against a number the tracker has never heard of.
+ *
+ * The message NAMES the number, and only that number counts. `gh` runs the edit over GraphQL, whose
+ * not-found text is `Could not resolve to an issue or pull request with the number of <N>`; a resolve
+ * failure for a DIFFERENT number is a different issue's problem, not this one's. A missing REPOSITORY
+ * (`Could not resolve to a Repository with the name …`) and a generic `HTTP 404: Not Found` name no
+ * number and are refused too: those say "this read cannot be trusted", which is not "N is gone".
+ *
+ * Exported because the real `gh` cannot be asked for a 404 on the test host — the string this reads
+ * is pinned by a unit test, the same contract `isGraphqlRateLimit` keeps.
+ */
+function isIssueMissing(stderr, issueNum) {
+  const n = String(issueNum);
+  for (const line of String(stderr || '').split('\n')) {
+    const m = /Could not resolve to an issue or pull request with the number of (\d+)/i.exec(line);
+    if (m && m[1] === n) return true;
+  }
+  return false;
+}
+
+/**
  * Who holds an issue's tracker claim, read from the issue itself (#363) — never assumed to be the
  * caller. A fleet that works under more than one account (an operator login and an agent login,
  * say) routinely claims under one and releases under the other; a release that only drops `@me`
@@ -856,6 +879,11 @@ function ghClaimHolder(repo, issueNum) {
  * Returns {ok, stderr, code, others, caller, note}: `others` = logins other than the caller that
  * were unassigned (empty in the ordinary one-account case) — a caller prints them, because
  * removing someone else's assignee is a thing a human should see happened.
+ *
+ * #824: when the tracker answers that issue `issueNum` does not exist, the claim is gone with it —
+ * there is nothing to remove. That is reported as a SUCCESS with `missing: true` (`ok: true`, all
+ * other fields reset), so a caller clears the local claim record and stops retrying. Any other
+ * failure keeps today's shape, so a transient error never looks like a missing issue.
  */
 function ghIssueRelease(repo, issueNum, opts = {}) {
   const caller = ghCurrentLogin();
@@ -871,6 +899,12 @@ function ghIssueRelease(repo, issueNum, opts = {}) {
   }
   const r = gh(['issue', 'edit', String(issueNum),
     '--remove-assignee', ['@me', ...others].join(','), '--remove-label', 'in-progress'], { cwd: repo });
+  // #824: "no such issue" is not a failure to report and retry — the claim is already gone. Checked
+  // BEFORE the rate-limit fallback: a not-found is not a transport problem, so a REST retry would
+  // only re-ask a question whose answer is already known.
+  if (!r.ok && isIssueMissing(r.stderr, issueNum)) {
+    return { ok: true, missing: true, stderr: '', code: 0, others: [], caller, note: '' };
+  }
   if (r.ok || !isGraphqlRateLimit(r.stderr)) return { ...r, others: r.ok ? others : [], caller, note };
 
   const label = ghApi(repo, ['-X', 'DELETE', `repos/{owner}/{repo}/issues/${issueNum}/labels/in-progress`]);
@@ -1982,6 +2016,6 @@ module.exports = {
   ghCurrentLogin, ghIssueView, ghIssueComment, ghRecentRepoComments, ghDeleteIssueComment, ghRunForSha, ghRunForCommit, ghRunsForCommit, ghRunsForRef, ghWorkflowStates, ghRunsAtCommit, ghRunForCommitAnyRef, commitTimeMs, ghRunsSince, summarizeRunsForCommit, isRepoOwnedRun,
   ghRunJobCount, ghRunJobs, ghActiveRunsOfWorkflow, ghWorkflowDispatch,
   ghIssueListByLabel, ghLabelDelete, ghLabelCreate, ghListLabelsDetailed, ghLabelEditDescription,
-  ghApi, isGraphqlRateLimit, ghIssueRelease, ghClaimHolder, ghIssueLabelEvents, ghIssueLabelActors,
+  ghApi, isGraphqlRateLimit, isIssueMissing, ghIssueRelease, ghClaimHolder, ghIssueLabelEvents, ghIssueLabelActors,
   ghPrForBranch, ghOpenPrsForBranch, ghOpenPrs, ghPrCreate, ghPrClose, ghRepoVisibility, ghRunCancel,
 };

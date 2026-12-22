@@ -139,7 +139,9 @@ function create(repoAbs, given = {}) {
       const caller = offline ? null : login;
       if (offline) return { ...result(false), others: [], caller, note: '' };
       const i = issues.get(Number(num));
-      if (!i) return { ...fail(`issue #${num} not found`), others: [], caller, note: '' };
+      // #824: the issue — and the claim with it — does not exist. That is a completed release with
+      // `missing: true`, never a failure: a caller clears a stale local record instead of retrying.
+      if (!i) return { ...result(true), missing: true, others: [], caller, note: '' };
       let others = [];
       let note = '';
       if (!opts.selfOnly) {
