@@ -569,3 +569,66 @@ test('#783 heavyRowsFromRuns: an unreadable list is null (never "no heavy run");
   assert.strictEqual(forgejo.heavyRowsFromRuns(null, 'ci-heavy.yml'), null);
   assert.deepStrictEqual(forgejo.heavyRowsFromRuns([hrun(1, 'ci.yml', 'push', 'success')], 'ci-heavy.yml'), []);
 });
+
+// ---- #818: a Forgejo nightly's real trigger is `trigger_event`, not `event` -------------------------
+
+const ip = require('./integration-profile');
+
+test('#818 runTrigger: trigger_event wins when the forge gives one, else event; neither is null', () => {
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: 'schedule' }), 'schedule');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push' }), 'push');
+  assert.strictEqual(forgejo.runTrigger({ event: 'workflow_dispatch' }), 'workflow_dispatch');
+  assert.strictEqual(forgejo.runTrigger({ event: 'schedule' }), 'schedule');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: '' }), 'push', 'an empty trigger_event falls back to event');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: null }), 'push');
+  assert.strictEqual(forgejo.runTrigger({}), null);
+  assert.strictEqual(forgejo.runTrigger(null), null);
+});
+
+test('#818 heavyRowsFromRuns reports the real trigger: a nightly reads schedule; push and dispatch read as before', () => {
+  const rows = forgejo.heavyRowsFromRuns([
+    hrun(1, 'ci-heavy.yml', 'push', 'success', { trigger_event: 'schedule' }), // a Forgejo nightly
+    hrun(2, 'ci-heavy.yml', 'push', 'success'),
+    hrun(3, 'ci-heavy.yml', 'workflow_dispatch', 'success'),
+  ], 'ci-heavy.yml', { sha: HSHA });
+  assert.deepStrictEqual(rows.map((r) => [r.event, r.conclusion]), [
+    ['schedule', 'success'], ['push', 'success'], ['workflow_dispatch', 'success'],
+  ]);
+});
+
+test('#818 a nightly does not vouch for a release: withoutScheduledRows drops it and the gate asks for a dispatch', () => {
+  const rows = forgejo.heavyRowsFromRuns([hrun(1, 'ci-heavy.yml', 'push', 'success', { trigger_event: 'schedule' })], 'ci-heavy.yml', { sha: HSHA });
+  const kept = ip.withoutScheduledRows(rows);
+  assert.deepStrictEqual(kept, [], 'the nightly row is dropped');
+  const verdict = ip.heavyVerdict(kept);
+  assert.strictEqual(verdict.state, 'none');
+  const gate = ip.landingGate({ profile: 'gated', heavyPresent: true, verdict, file: 'ci-heavy.yml', at: `main@${HSHA}` });
+  assert.strictEqual(gate.action, 'dispatch');
+  assert.match(gate.detail, /no heavy run at/);
+  // a dispatched run at the sha still vouches (the gate passes), exactly as before
+  const dispatched = ip.withoutScheduledRows(forgejo.heavyRowsFromRuns([hrun(2, 'ci-heavy.yml', 'workflow_dispatch', 'success')], 'ci-heavy.yml', { sha: HSHA }));
+  assert.strictEqual(ip.heavyVerdict(dispatched).state, 'green');
+  assert.strictEqual(ip.landingGate({ profile: 'gated', heavyPresent: true, verdict: ip.heavyVerdict(dispatched), file: 'ci-heavy.yml', at: `main@${HSHA}` }).action, 'pass');
+});
+
+test('#818 foldRunsIntoRows: a nightly of the same workflow does not clear a failed row when the allow-list is the verifying set', () => {
+  const rows = [forgejo.statusRow(SHA, stUrl(1, 'CI / Build (push)', 'failure', 5))];
+  // ciRunsAt passes events = VERIFY; the nightly's real trigger (schedule) is not verifying, so it cannot clear
+  const nightly = wrun(7, 'ci.yml', 'push', 'success', { trigger_event: 'schedule' });
+  const stayed = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), nightly], { sha: SHA, events: ['push', 'pull_request'] });
+  assert.strictEqual(stayed[0].conclusion, 'failure');
+  // a real push re-run still clears, as before
+  const cleared = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(8, 'ci.yml', 'push', 'success')], { sha: SHA, events: ['push', 'pull_request'] });
+  assert.strictEqual(cleared[0].conclusion, 'success');
+  assert.strictEqual(cleared[0].clearedBy.event, 'push');
+  // with no allow-list a nightly may still clear, and clearedBy names its real trigger
+  const nightlyClear = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), nightly], { sha: SHA, events: null });
+  assert.strictEqual(nightlyClear[0].conclusion, 'success');
+  assert.strictEqual(nightlyClear[0].clearedBy.event, 'schedule');
+});
+
+test('#818 ciRunsAt (release cut rows) does not clear on a nightly — its real event is schedule', () => {
+  const v = forgejo.withFetcher(runsFetcher(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'push', 'success', { trigger_event: 'schedule' })]),
+    () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+  assert.strictEqual(v.find((r) => r.workflowName === 'CI / Build (push)').conclusion, 'failure');
+});

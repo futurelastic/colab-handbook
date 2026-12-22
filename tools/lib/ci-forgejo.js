@@ -256,6 +256,20 @@ function runKey(r) {
 }
 
 /**
+ * #818: a run's REAL trigger, which is not always `event`. Forgejo reports a scheduled (nightly) run
+ * as `event: "push"` with `trigger_event: "schedule"` — `event` is the workflow's own trigger
+ * declaration, while `trigger_event` is what actually fired it (the cron), so a nightly would
+ * masquerade as a push everywhere `event` is read. Report `trigger_event` when the forge gives one
+ * (a non-empty string), else `event`; null when neither is a string. A run the forge reports the old
+ * way (no `trigger_event`) reads exactly as before. Pure.
+ */
+function runTrigger(r) {
+  const te = r && r.trigger_event;
+  if (typeof te === 'string' && te) return te;
+  return (r && typeof r.event === 'string' && r.event) || null;
+}
+
+/**
  * #776: clear failed status rows that a later green run of the same workflow supersedes. `rows` are
  * statusRow rows at `sha`; `runs` the Forgejo `workflow_runs` at that sha (null = the read failed).
  *   - Only a COMPLETED, non-success row can be cleared; pending, success and unreadable rows pass through.
@@ -283,14 +297,14 @@ function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
     let newest = null;
     for (const r of atSha) {
       if (String(r.workflow_id || '') !== wf) continue;
-      if (Array.isArray(events) && !events.includes(String(r.event || ''))) continue;
+      if (Array.isArray(events) && !events.includes(String(runTrigger(r) || ''))) continue;
       const k = runKey(r);
       if (k !== null && (newest === null || k > newest.k)) newest = { k, r };
     }
     if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return row;
     changed = true;
     return { ...row, status: 'completed', conclusion: 'success',
-      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: newest.r.event || null, url: newest.r.html_url || null, was: row.conclusion || null } };
+      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: runTrigger(newest.r), url: newest.r.html_url || null, was: row.conclusion || null } };
   });
   return changed ? out : rows;
 }
@@ -357,7 +371,10 @@ function runWorkflowFile(run) {
  * `workflow_dispatch` run posts no commit status, so the status rows the CI verdict reads can never show
  * it. Forgejo's run `status` carries the outcome: success / failure / cancelled / skipped are finished,
  * anything else (running, waiting, blocked …) is in flight. `runs` null (unread) → null, never "none".
- * `workflowName` is the file, which is how the caller's `name:` filter is bypassed on a forge. Pure.
+ * #818: `event` carries the run's REAL trigger (`runTrigger` — `trigger_event` when the forge gives
+ * one, else `event`), so a nightly reads `schedule` and `withoutScheduledRows` can drop it; before
+ * this a nightly read `push` and vouched for a release. `workflowName` is the file, which is how the
+ * caller's `name:` filter is bypassed on a forge. Pure.
  */
 function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
   if (!Array.isArray(runs)) return null;
@@ -373,7 +390,7 @@ function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
     out.push({
       workflowName: base,
       headSha: r.commit_sha || want,
-      event: r.event || null,
+      event: runTrigger(r),
       status: done ? 'completed' : 'in_progress',
       conclusion: done ? st : '',
       createdAt: r.created || r.started || null,
@@ -506,7 +523,7 @@ function create(repoAbs, eng) {
     const full = String(run.ref || run.head_ref || '');
     if (full.startsWith('refs/tags/')) return 'tag';
     if (full.startsWith('refs/heads/') || full.startsWith('refs/pull/')) return 'branch';
-    if (String(run.event || '') === 'pull_request') return 'branch';
+    if (String(runTrigger(run) || '') === 'pull_request') return 'branch';
     const pr = run.prettyref ? String(run.prettyref) : '';
     if (!pr) return null;
     const refs = remoteRefs();
@@ -745,4 +762,4 @@ function notGreen(rows) {
 }
 
 module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, heavyRowsFromRuns, runWorkflowFile, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
-  associationFrom, labelAddersFrom, PAGE_LIMIT };
+  runTrigger, associationFrom, labelAddersFrom, PAGE_LIMIT };
