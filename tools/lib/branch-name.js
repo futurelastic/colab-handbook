@@ -37,6 +37,48 @@ const BRANCH_RE = new RegExp(BRANCH_RE_SOURCE);
 const SEGMENT_RE = /^[a-z0-9][a-z0-9-]*$/;
 
 /**
+ * A PREPARED REVERT's last segment (#760, #824): `revert-<hex sha, 7..40>`, then the issue run that
+ * follows it, if any. The sha is separated from the numbers on purpose — an all-digit short sha
+ * (`revert-1234567-99`) is the sha, never an issue number.
+ *
+ * This is the ONE definition of the shape: `spent-carriers.js` uses `revertSegment` too, so "is
+ * this a revert?" has a single answer. The trailing issue run is GROUP 2 and is optional here, so
+ * the same pattern also recognises `revert-<sha>` with no issue; a caller that needs the run
+ * present (spent-carriers' prepared-revert test) checks `issues.length` itself.
+ */
+const REVERT_SEGMENT_SOURCE = '^revert-([0-9a-f]{7,40})(?:-(\\d+(?:-\\d+)*))?$';
+const REVERT_SEGMENT = new RegExp(REVERT_SEGMENT_SOURCE);
+
+/**
+ * The SHA and the issue numbers a prepared-revert SEGMENT names — `{ sha, issues }`, with `issues`
+ * empty when the segment carries no trailing run — or `null` when the segment is not that shape.
+ * Pure. Callers pass the branch's LAST `/` segment (the slug), not the whole name.
+ */
+function revertSegment(segment) {
+  const m = REVERT_SEGMENT.exec(String(segment || ''));
+  if (!m) return null;
+  return {
+    sha: m[1],
+    issues: m[2] ? m[2].split('-').map(Number).filter((n) => Number.isInteger(n) && n > 0) : [],
+  };
+}
+
+/**
+ * The numbers a slug carries, given the numbers a whole name claims and the slug itself. Used only
+ * so `parse().slug` and `parse().issues` cannot disagree: the slug is `rest` minus exactly the
+ * issue run `issues` reports, so a `${sha}-${N}` name keeps the sha (`revert-1234567-99` →
+ * `revert-1234567`) while a hex sha reads the same either way (`revert-abc1234-42` →
+ * `revert-abc1234`). A `revert-<sha>` naming no issue keeps its sha for the same reason.
+ */
+function slugFromRest(rest, issues) {
+  if (issues.length) {
+    const suffix = `-${issues.join('-')}`;
+    if (rest.endsWith(suffix)) return rest.slice(0, -suffix.length);
+  }
+  return revertSegment(rest) ? rest : rest.replace(/-\d+(?:-\d+)*$/, '');
+}
+
+/**
  * Issue numbers a branch NAME claims: the numbers live in one trailing run.
  *
  * Anchored to the trailing run deliberately — a naive sweep for every `\d+` reads
@@ -44,12 +86,20 @@ const SEGMENT_RE = /^[a-z0-9][a-z0-9-]*$/;
  * error this exists to prevent. `fix/import-fixes-115-114-113` → [115, 114, 113], and the prefixed
  * `ada/box-a/fix/import-fixes-115-114-113` → the same, because the prefix is at the other end.
  *
+ * A PREPARED REVERT's last segment is read first (#824): `revert-<sha>-<N…>` claims only the run
+ * AFTER the sha, because that sha can be all digits and would otherwise be read as an issue number
+ * (`fix/revert-1234567-99` → [99], not [1234567, 99]; `fix/revert-1234567` → [], not [1234567]).
+ * The shape is recognized by `revertSegment`, so a grouped name is untouched.
+ *
  * Returns [] for a branch that carries no trailing number group. That is not an error: plenty of
  * legitimate branches predate the rule (§4 grandfathers them), so callers must treat [] as "this
  * source has nothing to say", never as "this branch claims no issues".
  */
 function branchIssueNumbers(branchName) {
-  const m = /-(\d+(?:-\d+)*)$/.exec(String(branchName || ''));
+  const s = String(branchName || '');
+  const revert = revertSegment(s.split('/').pop());
+  if (revert) return revert.issues;
+  const m = /-(\d+(?:-\d+)*)$/.exec(s);
   if (!m) return [];
   return m[1].split('-').map(Number).filter((n) => Number.isInteger(n) && n > 0);
 }
@@ -95,8 +145,9 @@ function parse(name) {
   const [login, machine] = prefixed ? parts.slice(0, 2) : [null, null];
   const type = prefixed ? parts[2] : parts[0];
   const rest = parts[parts.length - 1];
-  const slug = rest.replace(/-\d+(?:-\d+)*$/, '');
-  return { login, machine, type, rest, slug, issues: branchIssueNumbers(s), prefixed };
+  const issues = branchIssueNumbers(s);
+  const slug = slugFromRest(rest, issues);
+  return { login, machine, type, rest, slug, issues, prefixed };
 }
 
 /** The inverse of `parse`: `{ login?, machine?, type, rest }` → a branch name. */
@@ -161,5 +212,6 @@ function worktreeName(branch) {
 
 module.exports = {
   TYPES, BRANCH_RE_SOURCE, BRANCH_RE,
+  REVERT_SEGMENT_SOURCE, REVERT_SEGMENT, revertSegment,
   branchIssueNumbers, claimIssueNumbers, BOT_BRANCH_PREFIXES, parse, format, machineLabel, sessionBranch, worktreeName,
 };

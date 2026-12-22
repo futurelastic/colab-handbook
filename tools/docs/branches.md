@@ -108,6 +108,8 @@ The rules: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-bra
   Corroboration reads two git-side sources: the branch name's
   **trailing** number group, and `#N` or `(issue N)` (#611) references in **commit bodies** (never a
   bare number). An issue named by neither is a finding — `colab ship` refuses; a hand merge must perform the same check.
+  In a prepared revert `<type>/revert-<sha>-<N…>` the leading value is read as the commit's hex prefix
+  (whether or not it is all digits), so `fix/revert-1234567-99` corroborates `99`, never `1234567` (#824).
   Do not resolve it by quietly writing `Refs #N` — that hides the collision; `--refs`
   exists for when an operator actually means it. Why: [ADR 539](../../docs/adr/539-branches-and-commits-rationale.md).
 - **[Hard — gate: evidence-close needs an evidence comment]** **A deliverable with no diff still has to close (#90).** A decision recorded, an
