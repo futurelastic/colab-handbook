@@ -632,3 +632,54 @@ test('#818 ciRunsAt (release cut rows) does not clear on a nightly — its real 
     () => forgejo.create('/r', ENG).ciRunsAt(SHA));
   assert.strictEqual(v.find((r) => r.workflowName === 'CI / Build (push)').conclusion, 'failure');
 });
+
+// ---- #821: a Forgejo nightly's status is labelled (push); the runs list gives its real trigger -------
+
+const rc = require('./release-cut');
+const rowsAt = (sts, runs) => forgejo.withFetcher(runsFetcher(sts, runs), () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+const cutRead = (rows) => rc.verifyingRunsForCut(rows, { gate: null, ignore: [] });
+
+test('#821 a red nightly status labelled (push) is set aside by the release cut / finalize readers', () => {
+  // A green push CI, and a red heavy row whose context says (push) but whose run was scheduled.
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure', { trigger_event: 'schedule' })];
+  const rows = rowsAt(sts, runs);
+  assert.strictEqual(rows.find((r) => r.workflowName === 'CI heavy / e2e (push)').event, 'schedule',
+    'the run\'s real trigger replaces the context label');
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)']);
+  assert.deepStrictEqual(read.setAside.map((r) => [r.workflowName, r.setAsideWhy]), [['CI heavy / e2e (push)', 'event: schedule']]);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, true, 'the nightly no longer vetoes the head');
+});
+
+test('#821 a red status from a real push still makes the head not green', () => {
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure')]; // no trigger_event: a real push
+  const rows = rowsAt(sts, runs);
+  assert.strictEqual(rows.find((r) => r.workflowName === 'CI heavy / e2e (push)').event, 'push');
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)', 'CI heavy / e2e (push)']);
+  assert.strictEqual(read.setAside.length, 0);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, false);
+});
+
+test('#821 an unreadable runs list leaves the rows as they are today', () => {
+  const sts = [stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const rows = forgejo.withFetcher(runsFetcher(sts, { status: 500, body: '' }), () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+  assert.strictEqual(rows[0].event, 'push', 'no runs read: the context label stands');
+  const read = cutRead(rows);
+  assert.strictEqual(read.rows.length, 1);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, false, 'a red row with no runs read still vetoes');
+});
+
+test('#821 a workflow on both push and schedule: the nightly status replaces the push one, is set aside, and does not veto', () => {
+  // Forgejo keeps one status per context; a workflow on both push and schedule posts the same
+  // `CI heavy / e2e (push)` context, and the nightly's newer status supersedes the push run's.
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(6, 'ci-heavy.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure', { trigger_event: 'schedule' })];
+  const rows = rowsAt(sts, runs);
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)'], 'no row is left for the overwritten workflow');
+  assert.deepStrictEqual(read.setAside.map((r) => r.workflowName), ['CI heavy / e2e (push)']);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, true, 'the nightly does not veto the head');
+});

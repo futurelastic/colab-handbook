@@ -280,6 +280,13 @@ function runTrigger(r) {
  *     going keeps it red — newest per workflow, as GitHub folds it.
  * A cleared row keeps its context and event, reads `completed`/`success`, and carries `clearedBy`.
  * Never adds a row, never turns green into red. Pure; the same `rows` array back when nothing clears.
+ *
+ * #821: the row's `event` is corrected to its own run's REAL trigger (`runTrigger`) whenever the two
+ * differ. A status context's trailing `(<event>)` is the workflow's trigger DECLARATION, not what fired
+ * this run: Forgejo labels a scheduled nightly's status `(push)`, so every rule that matches on
+ * `schedule` (verify-runs.js `setAsideReason`, release-cut.js `DOWNSTREAM_EVENTS`) missed it and a red
+ * nightly read as a red push. `readAt` reads the runs only when a row failed, so a green or pending
+ * nightly still passes through unchanged; a row whose run is not found keeps today's event.
  */
 function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
   if (!Array.isArray(rows) || !Array.isArray(runs)) return rows;
@@ -287,13 +294,23 @@ function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
   const atSha = runs.filter((r) => r && typeof r === 'object' && (!want || !r.commit_sha || String(r.commit_sha).toLowerCase() === want));
   let changed = false;
   const out = rows.map((row) => {
-    if (!row || row.status !== 'completed' || row.conclusion === 'success') return row;
+    if (!row) return row;
     const n = runNumberFromUrl(row.url);
-    if (n === null) return row;
-    const own = atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n);
+    const own = n === null ? null : (atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n));
+    // #821: report the run's real trigger in place of the context's declared one. A row with no event
+    // of its own (an external CI's status) is left alone — it counts today and still counts.
+    let corrected = row;
+    if (own && typeof row.event === 'string' && row.event) {
+      const trigger = runTrigger(own);
+      if (typeof trigger === 'string' && trigger && trigger !== row.event) {
+        corrected = { ...row, event: trigger };
+        changed = true;
+      }
+    }
+    if (corrected.status !== 'completed' || corrected.conclusion === 'success') return corrected;
     const wf = own && own.workflow_id ? String(own.workflow_id) : '';
     const ownKey = own ? runKey(own) : null;
-    if (!wf || ownKey === null) return row;
+    if (!wf || ownKey === null) return corrected;
     let newest = null;
     for (const r of atSha) {
       if (String(r.workflow_id || '') !== wf) continue;
@@ -301,10 +318,10 @@ function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
       const k = runKey(r);
       if (k !== null && (newest === null || k > newest.k)) newest = { k, r };
     }
-    if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return row;
+    if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return corrected;
     changed = true;
-    return { ...row, status: 'completed', conclusion: 'success',
-      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: runTrigger(newest.r), url: newest.r.html_url || null, was: row.conclusion || null } };
+    return { ...corrected, status: 'completed', conclusion: 'success',
+      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: runTrigger(newest.r), url: newest.r.html_url || null, was: corrected.conclusion || null } };
   });
   return changed ? out : rows;
 }
