@@ -395,6 +395,14 @@ gate and `ci-wait` (any event may clear) and `release cut`'s rows (a verifying e
 dispatch does not, matching how GitHub's verifying rule sets a dispatch aside) cannot disagree
 beyond that. A verdict that was cleared names what cleared it (`cleared`).
 
+**A status's `<event>` is the workflow's trigger declaration, not what fired the run (#821).** Forgejo
+labels a scheduled nightly's status `(push)`, so a rule that matches on `schedule` — the verifying-runs
+set-aside `release cut` and `release finalize` share — missed it, and a red nightly read as a red push
+and vetoed the head. The same runs read corrects each row's event to its own run's real trigger
+(`trigger_event` when Forgejo gives one, else `event`); a row whose run is not found, and every row
+when the runs read fails, keeps the context's label. `readAt` reads the runs only when a row failed, so
+a green or pending nightly still passes through unchanged.
+
 The read is the tracker contract's `ciVerdict` method (tools/lib/tracker.js), which
 tools/lib/ci-forgejo.js implements. The contract scenarios `ci-verdict*` hold it to the same
 expectations as the GitHub adapter.
