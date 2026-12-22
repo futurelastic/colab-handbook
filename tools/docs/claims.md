@@ -52,7 +52,9 @@ anywhere, naming the ref and how to continue it. Each machine sweeps its own wor
   cut), and a commit on trunk whose message references `#N`. When content has no answer (trunk
   has since rewritten the same lines), the tip's **tree** being exactly the tree of such a trunk
   commit proves it too, again only with a commit ahead. A **prepared revert**
-  `<type>/revert-<sha>-N` counts when `<sha>` is a commit on trunk. Only these candidates are
+  `<type>/revert-<sha>-N` counts when `<sha>` is a commit on trunk. `<sha>` is read as the hex
+  prefix (7–40 hex chars) whether or not it is all digits, so `fix/revert-1234567-99` names issue
+  `99`, not `1234567` — a digits-only sha prefix is a sha, never an issue number (#824). Only these candidates are
   fetched (one fetch), so a claim with no branch carrier stays fetch-free. A failed fetch, a branch
   that moved since `ls-remote`, or an `unknown` keeps the branch a carrier. Each skipped ref is
   printed with the reason and its delete command, on success and before a refusal. Nothing is
@@ -127,6 +129,14 @@ unassigns it alongside the caller, and says so whenever that is a different logi
 lost race: there the latest labeler is the winner, whose assignee must stay.
 
 Why, with the measurements: [ADR 363](../../docs/adr/363-claim-release-rationale.md).
+
+**A release for an issue the tracker does not have clears the claim; it does not retry** (#824).
+The tracker answers "no such issue" for `#N`, so the claim is gone with it — `colab release N`
+(and every path through it) reports that, drops the local record, and posts no `✅ Released`
+comment. This is the one failure that must NOT be kept as *release pending*: a pending record is
+retried, and a retry against a number the tracker has never heard of can never succeed. Only the
+tracker saying **this** number is absent counts — a resolve failure naming a different issue, a
+missing *repository*, a generic `404`, and a network or rate-limit failure are all still pending.
 
 Assignee plus `in-progress` is the claim's **mirror for people**, not its lock: it is what a
 human reading the Issue sees, and the half-claim rule above still governs it exactly. It is

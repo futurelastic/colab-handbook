@@ -55,15 +55,15 @@ const git = require('./git.js');
 const landed = require('./landed.js');
 const branchName = require('./branch-name.js');
 
-const REVERT_SEGMENT = /^revert-([0-9a-f]{7,40})-(\d+(?:-\d+)*)$/;
-
 /** `<type>/revert-<sha>-<N…>` → `{ sha, issues }`, or null. Pure. */
 function revertShape(branch) {
   const b = String(branch || '');
   if (!branchName.parse(b)) return null;
-  const m = REVERT_SEGMENT.exec(b.split('/').pop());
-  if (!m) return null;
-  return { sha: m[1], issues: m[2].split('-').map(Number).filter((n) => Number.isInteger(n) && n > 0) };
+  const r = branchName.revertSegment(b.split('/').pop());
+  // A prepared revert NAMES an issue (`revert-<sha>-N…`); a bare `revert-<sha>` with no run is not
+  // one. The shared shape tolerates the missing run (#824), so the run's presence is required here.
+  if (!r || !r.issues.length) return null;
+  return { sha: r.sha, issues: r.issues };
 }
 
 /** Does a commit message reference `#num` (not `#num0`, not `#1num`)? Pure. */

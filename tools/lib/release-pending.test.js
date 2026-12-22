@@ -44,6 +44,10 @@ process.on('exit', () => { for (const d of TMP) { try { fs.rmSync(d, { recursive
  *   - 'ok'                — every write succeeds (both GraphQL-shaped and REST-shaped calls)
  *   - 'both-fail'          — GraphQL AND its REST retry both fail with a rate-limit-shaped error
  *                            (the #164 case: neither transport has quota)
+ *   - 'missing-issue'      — the GraphQL edit says the issue does not exist (#824; the local claim
+ *                            must then be CLEARED, not kept — retrying can never help). Set
+ *                            FAKE_GH_MISSING to a number to make ONLY that issue read as absent, so
+ *                            a worktree holding a missing AND a real issue can be exercised at once.
  */
 function fakeGhFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-releasepending-gh-'));
@@ -53,6 +57,7 @@ function fakeGhFixture() {
   const script = `#!/usr/bin/env node
 const args = process.argv.slice(2);
 const behavior = process.env.FAKE_GH_BEHAVIOR || 'ok';
+const missingNum = process.env.FAKE_GH_MISSING || '';
 function fail(msg) { process.stderr.write(msg + '\\n'); process.exit(1); }
 function ok(out) { if (out) process.stdout.write(out); process.exit(0); }
 if (args[0] === '--version') return ok('gh version 2.0.0 (fake)\\n');
@@ -64,6 +69,7 @@ if (isGraphqlOp) {
     return fail('GraphQL: API rate limit exceeded for installation ID 123. (' +
       (args[1] === 'comment' ? 'addComment' : args[1] === 'view' ? 'issue' : 'updateIssue') + ')');
   }
+  if (behavior === 'missing-issue' && (!missingNum || args[2] === missingNum)) return fail('GraphQL: Could not resolve to an issue or pull request with the number of ' + args[2] + '. (repository.issue)');
   if (args[1] === 'view') return ok('{"state":"OPEN"}\\n');
   return ok();
 }
@@ -106,7 +112,7 @@ function repoFixture() {
 }
 
 /** Run `colab` with a given fake-gh behavior and a real bin dir prepended to PATH. */
-function colab(fx, ghBin, behavior, args) {
+function colab(fx, ghBin, behavior, args, extraEnv = {}) {
   const r = spawnSync('node', [COLAB, ...args], {
     encoding: 'utf8',
     env: {
@@ -116,6 +122,7 @@ function colab(fx, ghBin, behavior, args) {
       COLAB_HOME: fx.home,
       COLAB_SESSION: '',
       COLAB_SESSION_NAME: '',
+      ...extraEnv,
     },
   });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
@@ -225,4 +232,63 @@ test('release: the standalone `colab release` command keeps the claim the same w
   const claim = readState(fx).claims[claimKey(fx.work, 166)];
   assert.ok(claim, '#166 must still have a local claim record after a failed release');
   assert.strictEqual(claim.releasePending, true);
+});
+
+// #824 — the OTHER side of the same coin: when GitHub says the issue does not exist, the claim is
+// gone with it. Keeping it as releasePending (the failure path above) would strand a record that no
+// retry can ever clear; so this path releases and CLEARS it, and says why.
+test('#824 release: an issue GitHub says does not exist is released and the local claim CLEARED, not kept', () => {
+  const fx = repoFixture();
+  const ghBin = fakeGhFixture();
+
+  writeState(fx, {
+    version: 1,
+    worktrees: {},
+    claims: {
+      [claimKey(fx.work, 99)]: {
+        issue: '#99', repo: fx.work, worktree: null, branch: null, host: 'test-host',
+        session: null, sessionName: null, created: new Date().toISOString(),
+      },
+    },
+    ports: {}, solo: {},
+  });
+
+  const r = colab(fx, ghBin, 'missing-issue', ['release', '99', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.match(r.out, /does not exist/i, 'the reason must be said, not silently swallowed');
+  assert.doesNotMatch(r.out, /PENDING/i, 'a missing issue is not a pending release — nothing to retry');
+
+  assert.strictEqual(readState(fx).claims[claimKey(fx.work, 99)], undefined,
+    'the stale local claim must be cleared: GitHub can never accept a release for an issue it does not have');
+});
+
+// #824 — the mixed teardown: one issue GitHub still has, one it never did. Both records go, and the
+// real one is not dragged down by the missing one (nor the missing one kept by the real one).
+test('#824 worktree rm: a worktree holding a missing AND a real issue clears both, naming the missing one', () => {
+  const fx = repoFixture();
+  const ghBin = fakeGhFixture();
+  const name = 'missing-and-real-824';
+  const branch = 'fix/missing-and-real-824';
+  const wtPath = path.join(fx.root, name);
+
+  fx.g(fx.work, 'worktree', 'add', '-b', branch, wtPath, 'origin/main');
+  writeState(fx, {
+    version: 1,
+    worktrees: { [name]: { repo: fx.work, path: wtPath, branch, ports: [], session: null, sessionName: null, created: new Date().toISOString() } },
+    claims: {
+      [claimKey(fx.work, 167)]: { issue: '#167', repo: fx.work, worktree: name, branch, host: 'test-host', session: null, sessionName: null, created: new Date().toISOString() },
+      [claimKey(fx.work, 168)]: { issue: '#168', repo: fx.work, worktree: name, branch, host: 'test-host', session: null, sessionName: null, created: new Date().toISOString() },
+    },
+    ports: {}, solo: {},
+  });
+
+  // Only #167 is absent on the tracker; #168 releases normally.
+  const r = colab(fx, ghBin, 'missing-issue', ['worktree', 'rm', name, '--repo', fx.work], { FAKE_GH_MISSING: '167' });
+  assert.strictEqual(r.code, 0, r.err);
+  assert.match(r.out, /#167 does not exist/i, 'the missing issue must be named, not silently dropped');
+  assert.doesNotMatch(r.out, /FAILED/, 'a missing issue is not a failed release — the missing #167 must not read as a FAILED write');
+
+  const st = readState(fx);
+  assert.strictEqual(st.claims[claimKey(fx.work, 167)], undefined, 'the missing issue\'s record is cleared');
+  assert.strictEqual(st.claims[claimKey(fx.work, 168)], undefined, 'the real issue is released and cleared too');
 });
