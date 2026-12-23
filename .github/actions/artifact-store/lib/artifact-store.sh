@@ -32,6 +32,45 @@ topath_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; e
 abspath() { local p; p="$(topath "$1")"; case "$p" in /*) printf '%s' "$p" ;; *) printf '%s/%s' "$PWD" "$p" ;; esac; }
 trim() { local s="$1"; s="${s#"${s%%[![:space:]]*}"}"; s="${s%"${s##*[![:space:]]}"}"; printf '%s' "$s"; }
 truthy() { case "$1" in true|True|TRUE|1|yes) return 0 ;; *) return 1 ;; esac; }
+# Trim trailing slashes from a URL-like value (bash 3.2: no ${v//} shortcuts beyond POSIX).
+no_slash() { local s="$1"; while [ "${s%/}" != "$s" ]; do s="${s%/}"; done; printf '%s' "$s"; }
+# host[:port] of a URL-like value, without scheme, path or userinfo.
+url_authority() {
+  local s; s="$(no_slash "$1")"; s="${s#*://}"; s="${s%%/*}"; printf '%s' "${s##*@}"
+}
+# host alone, keeping IPv6 brackets and dropping only the port.
+url_host() {
+  local a="$1"
+  case "$a" in
+    \[*\]:*) a="${a%:*}" ;;
+    \[*\]) ;;
+    *:*) a="${a%%:*}" ;;
+  esac
+  printf '%s' "$a"
+}
+# Mask the store's address (#828): the secret key alone is not enough, because GitHub masks
+# only the exact value it is given and a client error (`Could not resolve host: <host>`)
+# names the bare host inside the endpoint. Emitted before the first client call. An empty
+# endpoint is the AWS default and masks nothing.
+mask_endpoint() {
+  local ep="${ENDPOINT:-}" ep_ns auth hostonly hostlower pb pbhost pbhostlower
+  [ -n "$ep" ] || return 0
+  ep_ns="$(no_slash "$ep")"; auth="$(url_authority "$ep")"; hostonly="$(url_host "$auth")"
+  # In publish mode a public-base on the endpoint's host, or on a host that contains it
+  # (a virtual-hosted bucket: <bucket>.<host>), is public by the caller's own choice:
+  # masking that host (or the endpoint URL a published URL may contain) would empty the
+  # job outputs GitHub keeps.
+  if [ "$MODE" = publish ] && [ -n "${AS_PUBLIC_BASE:-}" ] && [ -n "$hostonly" ]; then
+    pb="$(no_slash "${AS_PUBLIC_BASE:-}")"; pbhost="$(url_host "$(url_authority "$pb")")"
+    hostlower="$(printf '%s' "$hostonly" | tr '[:upper:]' '[:lower:]')"
+    pbhostlower="$(printf '%s' "$pbhost" | tr '[:upper:]' '[:lower:]')"
+    case "$pbhostlower" in *"$hostlower"*) return 0 ;; esac
+  fi
+  printf '::add-mask::%s\n' "$ep"
+  if [ "$ep_ns" != "$ep" ]; then printf '::add-mask::%s\n' "$ep_ns"; fi
+  if [ -n "$auth" ] && [ "$auth" != "$ep_ns" ] && [ "$auth" != "$ep" ]; then printf '::add-mask::%s\n' "$auth"; fi
+  if [ -n "$hostonly" ] && [ "$hostonly" != "$auth" ] && [ "$hostonly" != "$ep_ns" ] && [ "$hostonly" != "$ep" ]; then printf '::add-mask::%s\n' "$hostonly"; fi
+}
 
 MODE="${1:-}"
 case "$MODE" in upload|download|publish) ;; *) die "usage: artifact-store.sh upload|download|publish (got '${MODE}')" ;; esac
@@ -53,6 +92,7 @@ if [ "$MODE" != publish ]; then
 fi
 
 [ -z "${AS_SECRET_KEY:-}" ] || printf '::add-mask::%s\n' "$AS_SECRET_KEY"
+mask_endpoint
 TMP_ROOT="$(abspath "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")"
 WORK="$(mktemp -d "$TMP_ROOT/artifact-store.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
