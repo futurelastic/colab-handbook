@@ -553,6 +553,11 @@ function setAsideRowsNote(rows) {
  *   red-serial           a batch of one red after the re-run (or `--split`) — land nothing, serial
  *                        (exit 4, ref deleted); that member returns to its implementer
  *   land                 green → fast-forward trunk if it has not moved
+ *
+ * #830: an `existing` whose ref was KEPT at an older base (`existing.kept`) skips the "is trunk's tip
+ * still my base" check — by construction it is not; it was kept precisely because trunk moved past it
+ * having gained only documentation. Everything below that (members, verdict) is unchanged; its land
+ * step merges the tested head onto the new tip instead of fast-forwarding.
  */
 function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null, trunkNow = null, verdict = null, split = false }) {
   if (!enabled) return { step: 'serial', reason: 'not-enabled' };
@@ -560,7 +565,7 @@ function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null,
   if (trunkCi === 'red') return { step: 'serial', reason: 'trunk-red' };
   if (trunkCi === 'pending') return { step: 'wait-trunk' };
   if (existing) {
-    if (!trunkNow || !String(trunkNow).startsWith(existing.base7)) return { step: 'rebuild', reason: 'trunk-moved' };
+    if (!existing.kept && (!trunkNow || !String(trunkNow).startsWith(existing.base7))) return { step: 'rebuild', reason: 'trunk-moved' };
     if (!existing.matches) return { step: 'rebuild', reason: 'members-changed' };
     if (!verdict || verdict.state === 'pending' || verdict.state === 'none') return { step: 'wait-run' };
     if (verdict.state === 'red') {
@@ -576,6 +581,57 @@ function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null,
   // the setups a repo runs only on ship-batch/** and trunk gate it before trunk moves.
   if (eligibleCount < 1) return { step: 'serial', reason: 'none-ready' };
   return { step: 'build' };
+}
+
+/**
+ * #830: the batch ref was built on an older base and trunk has since moved. Until now the ref was
+ * deleted and rebuilt every time — even when trunk gained nothing but documentation, throwing away a
+ * green combined run and paying another full CI cycle to re-test the same code. The new rule KEEPS the
+ * tested batch when ALL of:
+ *   - every path trunk gained is documentation (`docsOnly.docsOnly`) — a code path, a `ci-docs-skip`
+ *     path, or a diff that could not be read rebuilds, exactly as before;
+ *   - the combined run is green — a run still in flight (or one that never appeared) is not yet a
+ *     verdict, so the caller WAITS (keeping the ref) instead of deleting it while its run may land;
+ *   - the batch merges cleanly onto the new trunk tip (`mergeClean`) — a docs path the batch also
+ *     changed conflicts, and a conflict rebuilds;
+ *   - the merged tree differs from the tested tree only in those gained docs paths (`treeMatches`).
+ * Facts in, decision out: `{ step: 'keep' | 'wait' | 'rebuild', reason }`. `reason` is a stable token
+ * (`trunk-moved`, `trunk-moved-conflict`, `trunk-moved-tree`, `trunk-moved-run-pending`,
+ * `trunk-moved-no-run`) the caller turns into prose. On `keep` the caller names the gained paths.
+ *
+ * #742/#830: a batch whose combined run NEVER APPEARED (`state: 'none'`) is in flight only for the
+ * same grace `foreignBatchStep` gives it, counted from when it was built (`builtAtMs`, the head's
+ * commit time; `nowMs` the clock). Past the grace it is abandoned and REBUILDS exactly as before —
+ * without this bound a run that never fired would pause every later `--batch` at this base forever.
+ * Inside the grace, or with a build time that could not be read, it WAITS (only a provably abandoned
+ * ref is deleted) — and the caller must word that wait as "no run yet", never "still in flight".
+ */
+function trunkMovedStep({ docsOnly, verdict, mergeClean = false, treeMatches = false, builtAtMs = null, nowMs = null, graceSec = LANE_GRACE_SEC } = {}) {
+  if (!docsOnly || !docsOnly.docsOnly) return { step: 'rebuild', reason: 'trunk-moved' };
+  const v = verdict || { state: 'pending' };
+  if (v.state === 'none') {
+    if (Number.isFinite(builtAtMs) && Number.isFinite(nowMs) && (nowMs - builtAtMs) >= graceSec * 1000) {
+      return { step: 'rebuild', reason: 'trunk-moved' };
+    }
+    return { step: 'wait', reason: 'trunk-moved-no-run' };
+  }
+  if (v.state === 'pending') return { step: 'wait', reason: 'trunk-moved-run-pending' };
+  if (v.state !== 'green') return { step: 'rebuild', reason: 'trunk-moved' };
+  if (!mergeClean) return { step: 'rebuild', reason: 'trunk-moved-conflict' };
+  if (!treeMatches) return { step: 'rebuild', reason: 'trunk-moved-tree' };
+  return { step: 'keep' };
+}
+
+/**
+ * #830: is the test-merge's own diff (the batch head laid onto the new trunk tip) confined to paths
+ * trunk gained? `diffPaths` is `git diff --name-only <testedHead>` inside the merged worktree — every
+ * path the landing tree has that the tested tree did not. `gained` is the doc paths trunk gained since
+ * the base. Every diff path must be one of them, so the tested run stands for the landing state; an
+ * empty diff is trivially confined (the merge added nothing the run had not already seen). Pure.
+ */
+function onlyGainedDocs(diffPaths, gainedPaths) {
+  const gained = new Set((Array.isArray(gainedPaths) ? gainedPaths : []).map(String));
+  return (Array.isArray(diffPaths) ? diffPaths : []).every((p) => gained.has(String(p)));
 }
 
 /**
@@ -813,9 +869,14 @@ function notStaged(requested, staged) {
 }
 
 /** The clause each member's 🚢 evidence comment gains: which combined run graded it. */
-function evidenceSuffix({ n, ref, headSha, runIds }) {
+function evidenceSuffix({ n, ref, headSha, runIds, keptFrom = null, gained = null }) {
   const runs = (runIds || []).length ? (runIds || []).join(', ') : '(id unread)';
-  return ` · landed in a batch of ${n} — combined run ${runs} at ${ref}@${String(headSha || '').slice(0, 7)} (#373)`;
+  const base = ` · landed in a batch of ${n} — combined run ${runs} at ${ref}@${String(headSha || '').slice(0, 7)} (#373)`;
+  // #830: trunk moved after the run, but gained only documentation — say so, and name which commit was
+  // tested versus which paths came after it, so the kept (not rebuilt) landing is auditable.
+  if (!keptFrom) return base;
+  const paths = (gained || []).length ? ` (${(gained || []).join(', ')})` : '';
+  return `${base}; trunk moved to ${String(keptFrom).slice(0, 7)} after it gained only docs${paths} — kept, not rebuilt (#830)`;
 }
 
 /** The line every declined batch ends on — the members, handed back one at a time. */
@@ -860,7 +921,7 @@ module.exports = {
   MAX_BATCH, REF_PREFIX, PROBE_REF, TRAILER_KEY, WAIT_KEY, STEPS_KEY, SIZE_TRAILER_KEY, DROP_TRAILER_KEY, DROP_CLASSES,
   parseShipBatch, parseShipBatchWait, parseShipBatchSteps, sizeTrailer, parseSizeTrailer, adaptiveSize, splitHalves, partnerWait, readySince, batchRefName, parseBatchRef, memberTrailer, parseMemberTrailers,
   droppedTrailer, parseDroppedTrailers, appendTrailers,
-  branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, foreignBatchStep, givenUpRefs,
+  branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, trunkMovedStep, onlyGainedDocs, foreignBatchStep, givenUpRefs,
   batchPushArgs, batchDeleteArgs, pushRefusal,
   batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure,
   LANE_GRACE_SEC, laneHold, settledAt, MAX_CHAIN_DEPTH, batchChains, chainedLandStep,

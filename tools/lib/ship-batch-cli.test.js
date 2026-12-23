@@ -41,7 +41,8 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   const statusDir = path.join(root, 'status');
   const seenDir = path.join(root, 'seen');
   const extraDir = path.join(root, 'extra');
-  for (const d of [home, statusDir, seenDir, extraDir]) fs.mkdirSync(d);
+  const markerDir = path.join(root, 'marker');
+  for (const d of [home, statusDir, seenDir, extraDir, markerDir]) fs.mkdirSync(d);
   const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { encoding: 'utf8' });
@@ -73,6 +74,11 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     'if [ "$1" = "run" ] && [ "$2" = "list" ]; then',
     '  BR=""; shift 2',
     '  while [ $# -gt 0 ]; do if [ "$1" = "--branch" ]; then BR="$2"; fi; shift; done',
+    // #830 F4: a marker lets the test move trunk (origin AND the local checkout) during a `ship-batch/*`
+    // run-list call — the window between reading `base` and the merge in `shipBatchLand`.
+    '  case "$BR" in ship-batch/*)',
+    `    if [ -f "${markerDir}/move" ]; then rm -f "${markerDir}/move"; ( cd "${work}" && printf 'x\\n' > MID.js && git add -A && git commit -q -m 'feat: mid-command code commit' && git push -q origin main ); fi ;;`,
+    '  esac',
     '  KEY=$(echo "$BR" | tr / _)',
     `  SHA=$(git -C "${origin}" rev-parse --verify -q "refs/heads/$BR")`,
     `  if [ -n "$SHA" ]; then echo "$SHA" > "${seenDir}/$KEY"; elif [ -f "${seenDir}/$KEY" ]; then SHA=$(cat "${seenDir}/$KEY"); fi`,
@@ -108,7 +114,7 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     'exit 1',
   ].join('\n') + '\n', { mode: 0o755 });
 
-  const fx = { root, origin, work, home, bin, ghLog, statusDir, g };
+  const fx = { root, origin, work, home, bin, ghLog, statusDir, g, markerDir };
   fx.originSha = (ref) => { try { return g(origin, 'rev-parse', '--verify', '-q', `refs/heads/${ref}`); } catch (_) { return ''; } };
   fx.batchRefs = () => g(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/ship-batch/').split('\n').filter(Boolean);
   fx.setStatus = (branch, line) => fs.writeFileSync(path.join(statusDir, branch.replace(/\//g, '_')), `${line}\n`);
@@ -1400,4 +1406,244 @@ test('#605: colab ship --help documents --onto beside "One batch per base"', () 
   const at = h.indexOf('One batch per base');
   assert.ok(at > 0);
   assert.match(h.slice(at, at + 2500), /--onto ship-batch\/<sha7>/);
+});
+
+// ---- #830: keep a tested batch when trunk gained ONLY docs since its base ----
+// The keep rule is OFF when `ci-docs-skip: off` (the fixture default). These fixtures leave it at its
+// default (on), so a docs-only gain can be kept — and their members write CODE (.js), not docs, so each
+// still lands through auto-trunk with a real combined run.
+const YML_KEEP = (extra = 'ship-batch: 3\n') => `tier: B\ntrunk: main\nproduction: null\ndeploy: none\nstack: node\nautonomy: auto-trunk\n${extra}`;
+const codeMember = (fx, b) => member(fx, b, { file: `${b.replace(/\W/g, '_')}.js`, content: `// ${b}\n` });
+/** Move trunk by a docs-only commit (the fixture's `work` checkout is on `main`), returning the new tip. */
+function trunkGainsDocs(fx, file = 'NOTES.md', body = 'notes\n') {
+  fs.writeFileSync(path.join(fx.work, file), body);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `docs: ${file}`);
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+  return fx.originSha('main');
+}
+/** A member that writes several files in one commit (to make its change not-docs-only while touching a doc). */
+function memberWith(fx, branch, files) {
+  const num = branch.match(/-(\d+)$/)[1];
+  fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
+  for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(fx.work, f), c);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`);
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  const cl = colab(fx, ['claim', num, '--branch', branch, '--repo', fx.work]);
+  assert.strictEqual(cl.code, 0, cl.out + cl.err);
+  fx.g(fx.work, 'push', '-q', 'origin', branch);
+}
+
+test('#830: trunk gains ONLY docs after the batch → kept and merged, not rebuilt', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx);
+  assert.notStrictEqual(moved, T);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /trunk gained only docs/);
+  assert.match(r.out, /merged — kept, trunk had gained only docs/);
+  const parents = fx.g(fx.origin, 'rev-list', '--parents', '-n', '1', 'main').split(' ');
+  assert.strictEqual(parents.length, 3, 'a merge commit, not a fast-forward');
+  assert.ok(parents.includes(tested), 'the tested head is a parent of the landing');
+  assert.ok(parents.includes(moved), 'the moved trunk tip is a parent of the landing');
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the ref is deleted once it lands');
+  // the evidence names the tested commit AND the docs trunk gained after it
+  assert.match(ghLog(fx), /kept, not rebuilt \(#830\)/);
+  assert.match(ghLog(fx), /gained only docs \(NOTES\.md\)/);
+});
+
+test('#830: trunk gains a CODE path → the batch is rebuilt, as before', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  fs.writeFileSync(path.join(fx.work, 'app.js'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: app');
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+  const moved = fx.originSha('main');
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.match(r.out, /BATCH-PENDING/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+  assert.deepStrictEqual(fx.batchRefs(), [`ship-batch/${moved.slice(0, 7)}`], 'rebuilt at the new tip');
+});
+
+test('#830: trunk gains a ci-docs-skip path → rebuilt (the suite reads it)', () => {
+  const fx = fixture({ yml: YML_KEEP('ship-batch: 3\nci-docs-skip: [SPEC.md]\n') });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx, 'SPEC.md', 'spec\n');
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830: trunk gains a docs path the batch also changes → the conflict rebuilds', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  memberWith(fx, 'fix/a-11', { 'a.js': '// a\n', 'README.md': 'member\n' });
+  member(fx, 'fix/b-12', { file: 'b.js', content: '// b\n' });
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, ['fix/a-11', 'fix/b-12']).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx, 'README.md', 'trunk\n');
+  const r = batch(fx, ['fix/a-11', 'fix/b-12']);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /conflict\(s\)/);
+  assert.match(r.out, /rebuilding/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830: a kept batch whose combined run is still in flight WAITS — the ref is not deleted', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+
+  trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /still in flight — keeping it and waiting/);
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'the ref is kept while its run is in flight');
+  assert.strictEqual(fx.originSha(ref), tested, 'the ref is untouched');
+  assert.doesNotMatch(ghLog(fx), /run cancel/);
+});
+
+test('#830: a chain ROOT is kept too — the child waits on it, neither is deleted', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const P = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(P, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  const pHead = fx.originSha(P);
+  const C = `ship-batch/${pHead.slice(0, 7)}`;
+  fx.setStatus(C, 'in_progress null 1');
+  assert.strictEqual(onto(fx, ['fix/c-13'], P).code, 3);
+  fx.setStatus(P, 'completed success 1');
+  fx.setStatus(C, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx);
+  const r = onto(fx, ['fix/c-13'], P);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk gained only docs/);
+  assert.match(r.out, new RegExp(`BATCH-CHAINED ${C}@`));
+  assert.match(r.out, /is chained on .* which is kept/);
+  assert.deepStrictEqual(fx.batchRefs().sort(), [P, C].sort(), 'both the kept root and its child stay');
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+
+  // #830 finding 3: the root's lander lands it by MERGE; then the child's OWN --onto call must find
+  // its kept ref and resume it — not decline with "no such batch ref on origin".
+  const landRoot = batch(fx, MEMBERS.slice(0, 2));
+  assert.strictEqual(landRoot.code, 0, landRoot.out + landRoot.err);
+  assert.deepStrictEqual(fx.batchRefs(), [C], 'the root landed; the child stays for its own call');
+  const landChild = onto(fx, ['fix/c-13'], P);
+  assert.strictEqual(landChild.code, 0, landChild.out + landChild.err);
+  assert.match(landChild.out, /merged — kept/);
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the child landed on its existing run — no rebuild, no second run');
+});
+
+test('#830/#742: a keep candidate whose combined run NEVER appeared is cleared past the grace → rebuilt', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  // built 20 minutes ago (the build commits the head, so its commit time is the build time)
+  const old = new Date(Date.now() - 20 * 60000).toISOString();
+  assert.strictEqual(batch(fx, MEMBERS, [], { GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old }).code, 3);
+  fx.setStatus(ref, 'none');
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.doesNotMatch(r.out, /still in flight/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+  assert.deepStrictEqual(fx.batchRefs(), [`ship-batch/${moved.slice(0, 7)}`], 'rebuilt at the new tip');
+});
+
+test('#830: a keep candidate with no run yet, INSIDE the grace, waits — and is not called "in flight"', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+  fx.setStatus(ref, 'none');
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /no combined run has appeared/);
+  assert.doesNotMatch(r.out, /still in flight/);
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'kept while its (absent) run is inside the grace');
+  assert.strictEqual(fx.originSha(ref), tested, 'untouched');
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830 finding 2: a root that WAITS keeps its chained child — neither deleted, no run cancelled', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const P = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(P, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  const pHead = fx.originSha(P);
+  const C = `ship-batch/${pHead.slice(0, 7)}`;
+  fx.setStatus(C, 'in_progress null 1');
+  assert.strictEqual(onto(fx, ['fix/c-13'], P).code, 3);
+
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx, MEMBERS.slice(0, 2));
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /still in flight — keeping it and waiting/);
+  assert.match(r.out, /is chained on .* which is kept and waiting/);
+  assert.deepStrictEqual(fx.batchRefs().sort(), [P, C].sort(), 'both refs stay');
+  assert.doesNotMatch(ghLog(fx), /run cancel/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830 finding 4: a code commit reaching trunk between the read and the merge → nothing lands', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  trunkGainsDocs(fx); // a docs-only gain → the batch is a keep candidate
+  fs.writeFileSync(path.join(fx.markerDir, 'move'), ''); // the next ship-batch run-list call moves trunk
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /moved to .* after the batch was tested/);
+  assert.match(r.out, /Re-run this command once/);
+  assert.doesNotMatch(r.out, /merged — kept/);
+  // the code commit the stub pushed IS trunk's tip, but the tested batch was never merged onto it
+  assert.strictEqual(fx.g(fx.origin, 'log', '-1', '--format=%s', 'main'), 'feat: mid-command code commit');
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'the batch ref stays — nothing landed');
 });
