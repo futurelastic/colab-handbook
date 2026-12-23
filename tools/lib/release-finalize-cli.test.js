@@ -435,6 +435,40 @@ test('#566 human row: the run that cut the candidate was cancelled — an older 
   assert.ok(ready.body.checks.find((x) => x.condition === 'cut-run').ok);
 });
 
+test('#819 human row: the tag records the cutting run, so an ignored workflow\'s failed run at the cut does not refuse it', () => {
+  const fx = fixture(HUMAN_YML + 'ship-ignore-workflows:\n  - Smoke (lane)\n');
+  const cut = colab(fx, ['cut'], { env: { GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '902', GITHUB_WORKFLOW: 'Release (auto)' } });
+  assert.strictEqual(cut.code, 0, cut.out + cut.err);
+  const rc = cut.body.tag;
+  assert.match(fx.g('tag', '-l', '--format=%(contents)', rc), /^Cut-Run: 902$/m, 'the cut records the run that pushed the tag');
+  const sha = fx.g('rev-parse', `${rc}^{commit}`);
+  const cutMs = Date.parse(fx.g('tag', '-l', '--format=%(taggerdate:iso-strict)', rc));
+  const at = (min) => new Date(cutMs + min * 60000).toISOString();
+  const row = (over) => ({ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'Release (auto)', event: 'workflow_run', headBranch: 'main', ...over });
+  writeState(fx, (s) => {
+    s.runsAtCommit = [
+      row({ databaseId: 902, createdAt: at(-3), updatedAt: at(25) }), // cut the candidate, green — the run the tag records
+      row({ databaseId: 905, createdAt: at(1), updatedAt: at(2), conclusion: 'failure', workflowName: 'Smoke (lane)' }), // ship-ignore-workflows, cut nothing
+      row({ databaseId: 1, createdAt: at(-90), updatedAt: at(-70), workflowName: 'ci', event: 'push' }),
+    ];
+  });
+  // A run id is passed, and the calling workflow named, so CI's own env can never decide this test.
+  const env = { GITHUB_ACTIONS: '', GITHUB_RUN_ID: '', GITHUB_WORKFLOW: '' };
+  const clean = finalize(fx, ['--dry'], { env });
+  assert.strictEqual(clean.body.state, 'candidate-ready', clean.out + clean.err);
+  const c = clean.body.checks.find((x) => x.condition === 'cut-run');
+  assert.strictEqual(c.ok, true, c.detail);
+  assert.match(c.detail, /Smoke \(lane\) run 905 set aside \(ship-ignore-workflows\): not the run that cut/);
+
+  // The tag's run cancelled: #566 stays — its publish may not exist, whatever the ignore list says.
+  writeState(fx, (s) => { s.runsAtCommit[0].conclusion = 'cancelled'; });
+  const refused = finalize(fx, ['--dry'], { env });
+  assert.strictEqual(refused.body.state, 'refused');
+  const c2 = refused.body.checks.find((x) => x.condition === 'cut-run');
+  assert.strictEqual(c2.ok, false);
+  assert.match(c2.detail, /Release \(auto\) run 902 concluded cancelled/);
+});
+
 test('#772 a scheduled nightly at the candidate sha does not outrank the candidate\'s own green heavy dispatch (heavy-lane, ci-green, full-suite)', () => {
   const fx = fixture(HUMAN_YML);
   fs.mkdirSync(path.join(fx.work, '.github', 'workflows'), { recursive: true });

@@ -1580,7 +1580,10 @@ does not make a workflow a code verifier, and a sha whose tree cannot be read re
   trigger; every other workflow at the sha is set aside. Declare it when a workflow that verifies
   the code is not push-triggered.
 - **`ship-ignore-workflows`** — set these aside as well, even when push-triggered (a deploy that
-  fires on a push to trunk). A name in both lists is set aside.
+  fires on a push to trunk). A name in both lists is set aside. `colab release finalize`'s `cut-run`
+  check reads the same list (#819): a run of an ignored workflow at the candidate's commit that is
+  neither the run the tag records as the cutter nor a run on the candidate's own tag is named and
+  set aside, so a deploy that simply began at the same commit does not refuse a good candidate.
 - Values are workflow **names** (the workflow file's `name:`), the one workflow identity every run
   read carries. A single string is read as a one-item list. An empty list, or an entry that is not a
   non-empty string, is a finding, and the reader ignores that key and applies the default.

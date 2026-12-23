@@ -2365,7 +2365,7 @@ function releaseCutRun(argv) {
   let created = false;
   let published = null; // #443: { ok, detail } once a tag was created — null when nothing was cut
   if (verdict.ok && !opts.dry) {
-    const message = releaseCut.tagMessage(verdict, { sha, lastFinal, checkedBy: checkedByLine() });
+    const message = releaseCut.tagMessage(verdict, { sha, lastFinal, checkedBy: checkedByLine(), cutRun: releaseCut.cutRunFromEnv(process.env) }); // #819
     const t = git.git(['tag', '-a', '--cleanup=verbatim', verdict.tag, sha, '-m', message], repoAbs);
     if (!t.ok) throw new UserError(`git tag ${verdict.tag} failed: ${(t.stderr || '').split('\n')[0]}`);
     const push = git.git(['push', remote, `refs/tags/${verdict.tag}`], repoAbs);
@@ -2627,7 +2627,8 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
   test-period   from max(candidate tag date, tracking issue creation), release: test-period long
   cut-run       the run that cut the candidate (in progress at the tag's date) concluded success — a
                 cancelled publish refuses; an earlier green run at the commit that cut nothing never
-                vouches for it (#566)
+                vouches for it (#566); the tag records the cutter (Cut-Run:), so a ship-ignore-workflows
+                run that is neither it nor on the tag is set aside rather than refusing (#819)
   trunk-green   every run since the period began on main — and on project.yml's trunk: when that is
                 another branch (trunk: dev, #437) — of the workflows that ran at the candidate,
                 none red — required only where the final is automatic, or for an older --tag (#548)
@@ -2838,10 +2839,16 @@ function cmdReleaseFinalize(argv) {
     });
     // #566: only the run that CUT the candidate vouches for what it published — read from the rows
     // BEFORE the #425 own-workflow filter (the release workflow is the cutter), minus this run itself.
+    // #819: the tag's own `Cut-Run:` header names that cutter, so an unrelated run of a workflow in
+    // ship-ignore-workflows that fell inside the cut window is told apart from it. An unread tag (a
+    // candidate cut by a colab older than this change) records nothing, and the verdict then refuses.
+    const tagMessage = forge ? null : git.git(['for-each-ref', `refs/tags/${cand.tag}`, '--format=%(contents)'], repoAbs);
     const cutRunOpts = {
       tag: cand.tag, cutAt: cand.cutAt, ownRunId: process.env.GITHUB_ACTIONS === 'true' ? process.env.GITHUB_RUN_ID || null : null,
       jobCount: forge ? null : (id) => git.ghRunJobCount(repoAbs, id), // #681: a commit status has no jobs to count
       jobsOf: forge ? null : (id) => git.ghRunJobs(repoAbs, id), // #749: a skipped run whose every job skipped is gated off
+      policy: forge ? null : verifyingPolicy(repoAbs, 'main'), // #819: which workflows are ship-ignore-workflows
+      cutRunId: tagMessage && tagMessage.ok ? releaseFinalize.parseCutRun(tagMessage.stdout) : null, // #819: the run the tag records as the cutter
     };
     const cutRun = releaseFinalize.cutRunVerdict(rawRows, cutRunOpts);
     // #565: a run that failed only in its deploy jobs (staging) — the three run-reading conditions
