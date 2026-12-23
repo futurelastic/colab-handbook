@@ -101,6 +101,48 @@ fi
 if pub 1.2.0 >/dev/null 2>&1; then fail "re-publishing a version must be refused"; fi
 pub 1.2.0 env AS_OVERWRITE=true >/dev/null || fail "overwrite: true must re-publish"
 
+# #828: when publish's public-base is on the endpoint's own host, that host is public by the
+# caller's choice: neither the host nor the endpoint URL is masked, so the published URLs stay.
+same_host="$(AS_APP="$APP" AS_VERSION=1.2.2 AS_PATH=dist AS_PUBLIC_BASE=https://dl.example.com \
+  AS_ENDPOINT=http://dl.example.com:8333/ bash "$lib" publish 2>&1)" || fail "publish with same-host public-base"
+case "$same_host" in *"https://dl.example.com/$APP/1.2.2/App-1.2.0.dmg"*) ;; *) fail "same-host publish must keep its output URLs: $same_host" ;; esac
+case "$same_host" in *"::add-mask::dl.example.com"*|*"::add-mask::http://dl.example.com:8333"*) fail "same-host publish must not mask the public host or endpoint URL: $same_host" ;; esac
+# A different host is still masked in publish mode.
+other_host="$(AS_APP="$APP" AS_VERSION=1.2.3 AS_PATH=dist AS_PUBLIC_BASE=https://dl.example.com \
+  AS_ENDPOINT=http://store.invalid:8333/ bash "$lib" publish 2>&1)" || fail "publish with a different host"
+case "$other_host" in *"https://dl.example.com/$APP/1.2.3/App-1.2.0.dmg"*) ;; *) fail "publish must keep its output URLs: $other_host" ;; esac
+case "$other_host" in *"::add-mask::store.invalid"*) ;; *) fail "publish with a different host must mask its host: $other_host" ;; esac
+
+# #828: the store's address is masked before the client's first output. A store that does not
+# resolve and one that refuses the connection both make the client name the host (fake aws
+# prints the usual errors). Virtual addressing names <bucket>.<host>, covered by the host mask.
+check_net_masks() {  # <label> <endpoint> <fail-mode> <addressing> <client error needle>
+  local label="$1" ep="$2" failmode="$3" style="$4" needle="$5" log ep_ns auth hostport hostonly first m ln
+  if log="$(AS_NAME=file AS_PATH=one.txt AS_CLIENT=aws AS_ENDPOINT="$ep" AS_ADDRESSING_STYLE="$style" \
+       FAKE_AWS_NET_FAIL="$failmode" bash "$lib" upload 2>&1)"; then
+    fail "$label: upload to an unreachable store must fail: $log"
+  fi
+  case "$log" in *"$needle"*) ;; *) fail "$label: the client's error naming the host is missing: $log" ;; esac
+  first="$(printf '%s\n' "$log" | grep -n -m1 -E 'client aws-cli/|Could not resolve host:|Failed to connect' | cut -d: -f1 || true)"
+  [ -n "$first" ] || fail "$label: no client output in the log: $log"
+  ep_ns="${ep%/}"
+  auth="${ep_ns#*://}"; auth="${auth%%/*}"; auth="${auth##*@}"
+  hostport="$auth"; hostonly="${auth%%:*}"
+  for m in "::add-mask::$ep" "::add-mask::$ep_ns" "::add-mask::$hostport" "::add-mask::$hostonly"; do
+    ln="$(printf '%s\n' "$log" | grep -n -F -x -m1 -- "$m" | cut -d: -f1 || true)"
+    [ -n "$ln" ] || fail "$label: missing mask line '$m': $log"
+    [ "$ln" -lt "$first" ] || fail "$label: mask line '$m' is not before the client's first output: $log"
+  done
+}
+check_net_masks "unresolvable host" "http://store.invalid:8333/" resolve path "Could not resolve host: store.invalid"
+check_net_masks "refused connection" "http://store.invalid:8334" refuse path "Failed to connect to store.invalid:8334"
+check_net_masks "virtual addressing" "http://store.invalid:8333" resolve virtual "Could not resolve host: artifacts.store.invalid"
+
+# An empty endpoint (the AWS default) masks nothing but the secret key.
+empty_ep="$(AS_NAME=file AS_PATH=one.txt AS_CLIENT=aws AS_SECRET_KEY=s3cr3t bash "$lib" upload 2>&1)" || fail "upload with empty endpoint"
+[ "$(printf '%s\n' "$empty_ep" | grep -c '^::add-mask::' || true)" = 1 ] || fail "empty endpoint must mask only the secret key: $empty_ep"
+case "$empty_ep" in *"::add-mask::s3cr3t"*) ;; *) fail "the secret key must still be masked: $empty_ep" ;; esac
+
 # A missing client fails loudly, before anything else.
 [ "$real" = 1 ] || if err="$(PATH=/usr/bin:/bin AS_CLIENT=mc AS_NAME=file AS_PATH="$t/got/x" bash "$lib" download 2>&1)"; then fail "missing client must fail"; fi
 [ "$real" = 1 ] || case "$err" in *"no S3 client"*) ;; *) fail "missing-client message: $err" ;; esac

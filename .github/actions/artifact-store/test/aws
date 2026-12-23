@@ -6,7 +6,9 @@
 # Also `--version` and `configure get <key>` (the step's client report, #756), the latter read
 # from $AWS_CONFIG_FILE as a real client would; and every s3 call records the AWS_* settings it
 # saw in $FAKE_S3_ROOT.env and snapshots the config it read to $FAKE_S3_ROOT.config, so a test can
-# assert what the action handed the client.
+# assert what the action handed the client. FAKE_AWS_NET_FAIL=resolve|refuse makes an s3 call
+# fail the way a real client does on a store that does not resolve or refuses the connection
+# (printing the host, #828); in virtual addressing the resolve error names <bucket>.<host>.
 set -euo pipefail
 root="${FAKE_S3_ROOT:?FAKE_S3_ROOT is not set}"
 if command -v cygpath >/dev/null 2>&1; then root="$(cygpath -u "$root")"; fi
@@ -22,10 +24,10 @@ esac
 env | grep -E '^AWS_(CONFIG_FILE|SHARED_CREDENTIALS_FILE|REQUEST_CHECKSUM_CALCULATION|RESPONSE_CHECKSUM_VALIDATION)=' \
   | sort > "$root.env" || true
 [ -r "${AWS_CONFIG_FILE:-}" ] && cp "$AWS_CONFIG_FILE" "$root.config" || true
-args=(); del=0; rec=0; ct=""; cc=""
+args=(); del=0; rec=0; ct=""; cc=""; ep=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --endpoint-url) shift ;;
+    --endpoint-url) shift; ep="${1:-}" ;;
     --only-show-errors|--no-progress) ;;
     --delete) del=1 ;;
     --recursive) rec=1 ;;
@@ -37,6 +39,30 @@ while [ $# -gt 0 ]; do
 done
 loc() { case "$1" in s3://*) printf '%s/%s' "$root" "${1#s3://}" ;; *) printf '%s' "$1" ;; esac; }
 [ "${args[0]:-}" = s3 ] || { echo "fake aws: unsupported: ${args[*]:-}" >&2; exit 252; }
+if [ -n "${FAKE_AWS_NET_FAIL:-}" ]; then
+  ep="${ep:-${AS_ENDPOINT:-}}"
+  auth="${ep#*://}"; auth="${auth%%/*}"; auth="${auth##*@}"
+  case "$auth" in
+    \[*\]:*) hostport="$auth"; hostonly="${auth%:*}" ;;
+    \[*\]) hostport="$auth"; hostonly="$auth" ;;
+    *:*) hostport="$auth"; hostonly="${auth%%:*}" ;;
+    *) hostport="$auth"; hostonly="$auth" ;;
+  esac
+  bucket=""
+  for a in ${args[@]+"${args[@]}"}; do
+    case "$a" in s3://*) bucket="${a#s3://}"; bucket="${bucket%%/*}"; break ;; esac
+  done
+  case "$FAKE_AWS_NET_FAIL" in
+    resolve)
+      shown="$hostonly"
+      if [ "${AS_ADDRESSING_STYLE:-path}" = virtual ] && [ -n "$bucket" ]; then shown="$bucket.$hostonly"; fi
+      echo "Could not resolve host: $shown" >&2 ;;
+    refuse)
+      echo "Failed to connect to $hostport: Connection refused" >&2 ;;
+    *) echo "fake aws: unsupported FAKE_AWS_NET_FAIL: $FAKE_AWS_NET_FAIL" >&2; exit 252 ;;
+  esac
+  exit 255
+fi
 case "${args[1]:-}" in
   sync)
     src="$(loc "${args[2]}")"; dst="$(loc "${args[3]}")"
