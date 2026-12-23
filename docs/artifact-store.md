@@ -94,13 +94,15 @@ the client uses `<bucket>.<host>`; the bare-host mask covers that too, because G
 value wherever it appears within a log line. An empty `endpoint` (the AWS default) masks nothing
 beyond the secret key.
 
-**One deliberate exception: `publish` with a same-host `public-base`.** GitHub drops a job output
-that contains a masked value. In `publish` mode, when `public-base` is on the same host as
-`endpoint`, none of the address masks (the endpoint URLs or the host) is set: that host is public
-by the caller's own choice, and masking it would empty the published URLs. The secret key is
-still masked. If `endpoint` is itself stored as a secret and `public-base` starts with that
-secret's value, GitHub already masks that URL in the outputs, so the action cannot keep those job
-outputs; store `public-base` as a variable (or use a base the secret does not prefix).
+**One deliberate exception: `publish` with a `public-base` on the endpoint's host, or on a host
+that contains it.** GitHub drops a job output that contains a masked value. In `publish` mode,
+when `public-base` is on the endpoint's own host, or on a host that contains it — such as the
+bucket-prefixed `<bucket>.<host>` of a virtual-hosted bucket — none of the address masks (the
+endpoint URLs or the host) is set: that host is public by the caller's own choice, and masking
+it would empty the published URLs. The secret key is still masked. If `endpoint` is itself
+stored as a secret and `public-base` starts with that secret's value, GitHub already masks that
+URL in the outputs, so the action cannot keep those job outputs; store `public-base` as a
+variable (or use a base the secret does not prefix).
 
 **A step of your own before the action.** The action's masks apply only from the moment it runs.
 If a workflow step uses `endpoint` before the action — a preflight check, `curl`, `aws` — mask
@@ -334,7 +336,8 @@ It writes:
   updater to poll.
 
 The outputs `urls` and `latest-urls` list `<public-base>/<key>`, one per line. When `public-base`
-is on the endpoint's own host, that host is not masked, so these outputs survive in the job log
+is on the endpoint's own host, or on a host that contains it (such as `<bucket>.<host>`), that
+host is not masked, so these outputs survive in the job log
 (see [Masking in the log](#masking-in-the-log)).
 
 **A published version is immutable.** If `<app>/<version>/` already holds files, the step is

@@ -107,6 +107,21 @@ same_host="$(AS_APP="$APP" AS_VERSION=1.2.2 AS_PATH=dist AS_PUBLIC_BASE=https://
   AS_ENDPOINT=http://dl.example.com:8333/ bash "$lib" publish 2>&1)" || fail "publish with same-host public-base"
 case "$same_host" in *"https://dl.example.com/$APP/1.2.2/App-1.2.0.dmg"*) ;; *) fail "same-host publish must keep its output URLs: $same_host" ;; esac
 case "$same_host" in *"::add-mask::dl.example.com"*|*"::add-mask::http://dl.example.com:8333"*) fail "same-host publish must not mask the public host or endpoint URL: $same_host" ;; esac
+# #828: a bucket-prefixed public-base (virtual-hosted bucket) has a host that contains the
+# endpoint's host; masking that host would mask the published URLs too, so no address mask
+# is set. No mask line's value may occur in the output URLs.
+bucket_host="$(AS_APP="$APP" AS_VERSION=1.2.4 AS_PATH=dist AS_PUBLIC_BASE=https://releases.store.example.com \
+  AS_ENDPOINT=http://store.example.com:8333/ bash "$lib" publish 2>&1)" || fail "publish with bucket-prefixed public-base"
+case "$bucket_host" in *"https://releases.store.example.com/$APP/1.2.4/App-1.2.0.dmg"*) ;; *) fail "bucket-prefixed publish must keep its output URLs: $bucket_host" ;; esac
+bucket_urls="$(printf '%s\n' "$bucket_host" | grep '^https://' || true)"
+bucket_masks="$(printf '%s\n' "$bucket_host" | grep '^::add-mask::' || true)"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  val="${line#::add-mask::}"
+  case "$bucket_urls" in *"$val"*) fail "bucket-prefixed publish must not mask a value its URLs contain: $line" ;; esac
+done <<EOF
+$bucket_masks
+EOF
 # A different host is still masked in publish mode.
 other_host="$(AS_APP="$APP" AS_VERSION=1.2.3 AS_PATH=dist AS_PUBLIC_BASE=https://dl.example.com \
   AS_ENDPOINT=http://store.invalid:8333/ bash "$lib" publish 2>&1)" || fail "publish with a different host"

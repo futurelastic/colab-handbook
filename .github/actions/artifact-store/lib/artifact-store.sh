@@ -53,17 +53,18 @@ url_host() {
 # names the bare host inside the endpoint. Emitted before the first client call. An empty
 # endpoint is the AWS default and masks nothing.
 mask_endpoint() {
-  local ep="${ENDPOINT:-}" ep_ns auth hostonly pb pbhost
+  local ep="${ENDPOINT:-}" ep_ns auth hostonly hostlower pb pbhost pbhostlower
   [ -n "$ep" ] || return 0
   ep_ns="$(no_slash "$ep")"; auth="$(url_authority "$ep")"; hostonly="$(url_host "$auth")"
-  # In publish mode a public-base on the same host is public by the caller's own choice:
+  # In publish mode a public-base on the endpoint's host, or on a host that contains it
+  # (a virtual-hosted bucket: <bucket>.<host>), is public by the caller's own choice:
   # masking that host (or the endpoint URL a published URL may contain) would empty the
   # job outputs GitHub keeps.
-  if [ "$MODE" = publish ] && [ -n "${AS_PUBLIC_BASE:-}" ]; then
+  if [ "$MODE" = publish ] && [ -n "${AS_PUBLIC_BASE:-}" ] && [ -n "$hostonly" ]; then
     pb="$(no_slash "${AS_PUBLIC_BASE:-}")"; pbhost="$(url_host "$(url_authority "$pb")")"
-    if [ -n "$hostonly" ] && [ "$(printf '%s' "$pbhost" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$hostonly" | tr '[:upper:]' '[:lower:]')" ]; then
-      return 0
-    fi
+    hostlower="$(printf '%s' "$hostonly" | tr '[:upper:]' '[:lower:]')"
+    pbhostlower="$(printf '%s' "$pbhost" | tr '[:upper:]' '[:lower:]')"
+    case "$pbhostlower" in *"$hostlower"*) return 0 ;; esac
   fi
   printf '::add-mask::%s\n' "$ep"
   if [ "$ep_ns" != "$ep" ]; then printf '::add-mask::%s\n' "$ep_ns"; fi
