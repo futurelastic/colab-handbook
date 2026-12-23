@@ -208,14 +208,16 @@ jobs:
           # #785: a CLI older than the fix prints its progress lines (the `↻ dispatched …` of the heavy
           # lane, #610) on stdout AHEAD of the document — the verdict is there, behind prose. The
           # document is the last one the CLI wrote, indented from a `{` alone on its line: take that.
-          if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
+          # #827: an EMPTY file is no verdict either — an older jq (1.6) exits 0 on empty input, so `! jq -e`
+          # alone read a crashed run's empty stdout as a verdict. An empty file never has prose to recover.
+          if [ ! -s "$OUT" ] || ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
             sed -n '/^{$/,$p' "$OUT" > "$OUT.verdict" 2> /dev/null
-            if jq -e 'has("ok")' "$OUT.verdict" > /dev/null 2>&1; then
+            if [ -s "$OUT.verdict" ] && jq -e 'has("ok")' "$OUT.verdict" > /dev/null 2>&1; then
               echo "::notice::colab release cut wrote prose ahead of its verdict (an older CLI, #785) — read the verdict behind it."
               cat "$OUT.verdict" > "$OUT"
             fi
           fi
-          if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
             echo "::error::colab release cut produced no verdict (exit $rc)"
             echo "colab release cut produced no verdict (exit $rc) — the reason is in this step's log." >> "$GITHUB_STEP_SUMMARY"
             cat "$OUT"
@@ -288,7 +290,7 @@ jobs:
           rc=0
           DRY=(); [ "${DRY_RUN:-false}" = "true" ] && DRY=(--dry)
           retry_transient node "$COLAB" release finalize --auto ${DRY[@]+"${DRY[@]}"} --json > "$OUT" || rc=$?
-          if ! jq -e 'has("state")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("state")' "$OUT" > /dev/null 2>&1; then
             echo "::error::colab release finalize produced no verdict (exit $rc)"
             echo "colab release finalize produced no verdict (exit $rc) — the reason is in this step's log." >> "$GITHUB_STEP_SUMMARY"
             cat "$OUT"
@@ -342,7 +344,7 @@ jobs:
           set -uo pipefail
           OUT="$RUNNER_TEMP/npm.json"
           node "$COLAB" release npm --json > "$OUT" 2> /dev/null || true
-          if ! jq -e 'has("publish")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("publish")' "$OUT" > /dev/null 2>&1; then
             echo "::warning::colab release npm gave no verdict (a HANDBOOK_REF older than #433?) — nothing is published to npm"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0

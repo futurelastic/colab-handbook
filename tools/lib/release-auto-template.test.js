@@ -56,6 +56,22 @@ function stepScript(name, text = TEXT) {
 }
 
 const HAS_JQ = spawnSync('jq', ['--version']).status === 0;
+// #827: the absolute path to a real jq, so a jq-1.6 lookalike on PATH can defer to it for a document
+// that is not empty. Resolved where the test file loads; empty when jq is not installed.
+const REAL_JQ = HAS_JQ ? String(spawnSync('sh', ['-c', 'command -v jq'], { encoding: 'utf8' }).stdout || '').trim() : '';
+
+/**
+ * #827: a jq 1.6 lookalike. jq 1.6 exits 0 on an EMPTY file where a later jq exits 4, which is how a
+ * crashed CLI's empty stdout passed a `! jq -e 'has(...)'` guard. Used to prove the guards now read an
+ * empty file as "no verdict" whatever jq the runner ships (the local jq here is 1.8, which would hide it).
+ */
+function jq16StubBody() {
+  return [
+    'last="${!#}"',
+    'if [ -f "$last" ] && [ ! -s "$last" ]; then exit 0; fi',
+    `exec ${JSON.stringify(REAL_JQ)} "$@"`,
+  ].join('\n');
+}
 
 /** The dedented value of the workflow-level `env:` block scalar `name: |` (#464's retry helper). */
 function envBlock(name, text = TEXT) {
@@ -1714,4 +1730,51 @@ test('#785 cut: output that holds no verdict anywhere still fails the step', { s
   const r = runStep(CUT, { cwd: fx.repo, env: { COLAB: fx.stub, EVENT: 'workflow_dispatch', RUN_SHA: '' } });
   assert.strictEqual(r.status, 1);
   assert.match(r.stdout, /::error::colab release cut produced no verdict/);
+});
+
+// ---- #827: an empty output is no verdict, even under jq 1.6 ----------------------------------------
+
+/** A `colab` that crashed: nothing on stdout, exit 1 (what a refused `git fetch` left in the log, #827). */
+function emptyColab(dir) {
+  const p = path.join(dir, 'colab-empty.js');
+  fs.writeFileSync(p, 'process.stdout.write(""); process.exitCode = 1;\n');
+  return p;
+}
+
+test('#827 the jq 1.6 stub is faithful: it exits 0 on an empty file and defers to real jq otherwise', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  assert.ok(REAL_JQ, 'jq must be installed for this test');
+  const dir = tmpdir('release-auto-jq16-');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'jq'), `#!/bin/bash\n${jq16StubBody()}\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const run = (file) => spawnSync('bash', ['-c', `jq -e 'has("ok")' "$1" > /dev/null 2>&1; echo $?`, '_', file], { env, encoding: 'utf8' }).stdout.trim();
+  const empty = path.join(dir, 'empty.json');
+  fs.writeFileSync(empty, '');
+  assert.strictEqual(run(empty), '0', 'the OLD guard (`! jq -e ...` on empty) would have seen a verdict — this is the bug');
+  const full = path.join(dir, 'full.json');
+  fs.writeFileSync(full, '{}\n');
+  assert.strictEqual(run(full), '1', 'a real document still defers to jq ({} has no "ok")');
+});
+
+test('#827 cut: an empty output fails the step under a jq 1.6 (it exits 0 on empty) — no verdict', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(CUT, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir), EVENT: 'workflow_dispatch', RUN_SHA: '' } });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::colab release cut produced no verdict/);
+});
+
+test('#827 finalize: an empty output fails the step under a jq 1.6 — no verdict', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(FIN, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir) } });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::colab release finalize produced no verdict/);
+});
+
+test('#827 npm target: an empty output is a warning (publish=false), never a red run, under a jq 1.6', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(NPM_TARGET, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir) } });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning::colab release npm gave no verdict/);
+  assert.strictEqual(r.output.publish, 'false');
 });

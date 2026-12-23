@@ -2046,7 +2046,16 @@ function measurePromotion(repoAbs, { sha, trunk, remote, fetched }) {
  * #617: the push remote's tag names, read with `ls-remote` — what a release cut/finalize may read.
  * Fails closed: an unreadable remote tag set means the version cannot be computed the way CI would.
  */
-function remoteTagSetOrThrow(repoAbs, remote) {
+function remoteTagSetOrThrow(repoAbs, remote, { offline = false } = {}) {
+  if (offline) {
+    // #827: a --dry run in a private repository has no credential (the checkout sets
+    // persist-credentials: false), so neither `git fetch` nor `git ls-remote` can reach the remote. The
+    // full checkout already fetched the remote's refs and tags, so read the tags this clone holds — a
+    // fresh CI checkout holds exactly the remote's. Only reached from the dry-run fallback above.
+    const r = git.git(['tag', '--list'], repoAbs);
+    if (!r.ok) throw new UserError(`git tag --list failed — the release version is computed from ${remote}'s tags only, so nothing is decided without them (${r.stderr})`);
+    return new Set(r.stdout.split('\n').map((s) => s.trim()).filter(Boolean));
+  }
   const r = releaseTag.remoteTagNames(repoAbs, remote);
   if (!r.ok) throw new UserError(`git ls-remote --tags ${remote} failed — the release version is computed from ${remote}'s tags only, so nothing is decided without them (${r.stderr})`);
   return r.names;
@@ -2243,10 +2252,15 @@ function releaseCutRun(argv) {
   const offTrunk = !!trunk && trunk !== releaseCut.RELEASE_BRANCH;
 
   const fetched = git.git(['fetch', '--tags', remote, 'main'], repoAbs);
-  if (!fetched.ok) {
+  // #827: a --dry run in a private repository cannot authenticate the fetch (the checkout sets
+  // persist-credentials: false), yet the checkout itself already fetched the remote's refs and tags.
+  // Fall back to those for a dry run so it can still print a verdict; a real cut still fails closed —
+  // only a dry run may read the refs the checkout left behind.
+  const offline = !fetched.ok && !!opts.dry;
+  if (!fetched.ok && !offline) {
     throw new UserError(`git fetch --tags ${remote} main failed — a candidate is recorded on ${remote}, so nothing is cut without it (${(fetched.stderr || '').split('\n')[0] || fetched.code})`);
   }
-  const trunkFetch = offTrunk && opts.auto ? git.git(['fetch', remote, trunk], repoAbs) : null;
+  const trunkFetch = offTrunk && opts.auto && !offline ? git.git(['fetch', remote, trunk], repoAbs) : null;
   const shaR = git.git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/main^{commit}`], repoAbs);
   if (!shaR.ok || !shaR.stdout) throw new UserError(`no ${remote}/main — candidates are cut from main (CONVENTIONS.md §6: never from dev)`);
   const head = shaR.stdout;
@@ -2275,7 +2289,7 @@ function releaseCutRun(argv) {
   // #617: every tag this cut reads is one the push remote holds — a fresh CI checkout sees only those,
   // and a clone holding more (a fork's fetched `upstream` line) must reach the same verdict, not cut
   // a version off a line the remote never carried.
-  const remoteTags = remoteTagSetOrThrow(repoAbs, remote);
+  const remoteTags = remoteTagSetOrThrow(repoAbs, remote, { offline });
   const lastFinal = releaseTag.latestReleaseTag(repoAbs, { ref: `${remote}/main`, onlyTags: remoteTags });
   const suggestion = lastFinal
     ? semverSuggestion(ccSummary(repoAbs, `${lastFinal}..${sha}`)) // #622: the bump reads what the tagged commit carries
@@ -2758,12 +2772,16 @@ function cmdReleaseFinalize(argv) {
   const remote = git.remoteFor(repoAbs); // #301
 
   const fetched = git.git(['fetch', '--tags', remote, 'main'], repoAbs);
-  if (!fetched.ok) throw new UserError(`git fetch --tags ${remote} main failed — candidates and finals live on ${remote} (${(fetched.stderr || '').split('\n')[0] || fetched.code})`);
+  // #827: same dry-run fallback as `release cut` — a private repository refuses the fetch without a
+  // credential, so a dry read falls back to the refs and tags the full checkout already fetched. A real
+  // finalize still fails closed.
+  const offline = !fetched.ok && !!opts.dry;
+  if (!fetched.ok && !offline) throw new UserError(`git fetch --tags ${remote} main failed — candidates and finals live on ${remote} (${(fetched.stderr || '').split('\n')[0] || fetched.code})`);
   const shaR = git.git(['rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/main^{commit}`], repoAbs);
   if (!shaR.ok || !shaR.stdout) throw new UserError(`no ${remote}/main — releases are cut from main (CONVENTIONS.md §6)`);
   const mainSha = shaR.stdout;
   // #617: candidates and finals are the push remote's — never a tag only this clone holds.
-  const remoteTags = remoteTagSetOrThrow(repoAbs, remote);
+  const remoteTags = remoteTagSetOrThrow(repoAbs, remote, { offline });
   const lastFinal = releaseTag.latestReleaseTag(repoAbs, { ref: `${remote}/main`, onlyTags: remoteTags });
 
   const fe = git.git(['for-each-ref', 'refs/tags', '--format=%(refname:short)%09%(objecttype)%09%(*objectname)%09%(objectname)%09%(taggerdate:iso-strict)%09%(contents:subject)'], repoAbs);

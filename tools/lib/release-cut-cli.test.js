@@ -512,6 +512,43 @@ test('#617: a fork with its own final on origin computes from it, never from a h
   assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1']);
 });
 
+// ---- #827: a private repository refuses the dry-run fetch; a dry run still prints its verdict -------
+
+/**
+ * #827: model a private repository the dry-run checkout cannot authenticate to — `persist-credentials:
+ * false` leaves no credential, so `git fetch`/`ls-remote` are refused. The full checkout has ALREADY
+ * fetched origin's refs and tags, so a `--dry` read falls back to them. Fetch once (the checkout's own
+ * fetch created `refs/remotes/origin/main` and origin's tags), then point origin at a path that is not
+ * a repository, so every later fetch fails locally with no credential (the same refusal the issue saw).
+ */
+function privateOrigin(fx) {
+  fx.g('fetch', '-q', '--tags', 'origin');
+  fx.g('remote', 'set-url', 'origin', path.join(fx.root, 'no-such-origin.git'));
+  const probe = spawnSync('git', ['fetch', '--tags', 'origin', 'main'], { cwd: fx.work, encoding: 'utf8' });
+  assert.notStrictEqual(probe.status, 0, 'fixture: origin should now be unreachable');
+}
+
+test('#827: --dry on a private repo (fetch refused) prints the verdict the checkout already holds, and pushes nothing', () => {
+  const fx = fixture();
+  privateOrigin(fx);
+  const r = cut(fx, ['--auto', '--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.lastFinal, 'v1.2.0', JSON.stringify(r.body));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.1');
+  assert.strictEqual(r.body.created, false, 'a dry run creates nothing');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'a dry run still cannot push');
+});
+
+test('#827: a real cut (no --dry) on a private repo still refuses — only a dry run reads the local refs', () => {
+  const fx = fixture();
+  privateOrigin(fx);
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(r.body, null, `a UserError prints no JSON: ${r.out}`);
+  assert.match(r.err, /git fetch --tags origin main failed/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'nothing reached origin');
+});
+
 // ---- --auto (#422) and the pre-tag checks (#424) ----------------------------------------------
 
 test('--auto: a fix cuts a patch candidate and writes every signal into the tag', () => {
