@@ -590,19 +590,32 @@ function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null,
  * tested batch when ALL of:
  *   - every path trunk gained is documentation (`docsOnly.docsOnly`) — a code path, a `ci-docs-skip`
  *     path, or a diff that could not be read rebuilds, exactly as before;
- *   - the combined run is green — a pending/absent run is not yet a verdict, so the caller WAITS
- *     (keeping the ref) instead of deleting it while its run is still in flight;
+ *   - the combined run is green — a run still in flight (or one that never appeared) is not yet a
+ *     verdict, so the caller WAITS (keeping the ref) instead of deleting it while its run may land;
  *   - the batch merges cleanly onto the new trunk tip (`mergeClean`) — a docs path the batch also
  *     changed conflicts, and a conflict rebuilds;
  *   - the merged tree differs from the tested tree only in those gained docs paths (`treeMatches`).
  * Facts in, decision out: `{ step: 'keep' | 'wait' | 'rebuild', reason }`. `reason` is a stable token
- * (`trunk-moved`, `trunk-moved-conflict`, `trunk-moved-tree`, `trunk-moved-run-pending`) the caller
- * turns into prose. On `keep` the caller names the gained paths itself.
+ * (`trunk-moved`, `trunk-moved-conflict`, `trunk-moved-tree`, `trunk-moved-run-pending`,
+ * `trunk-moved-no-run`) the caller turns into prose. On `keep` the caller names the gained paths.
+ *
+ * #742/#830: a batch whose combined run NEVER APPEARED (`state: 'none'`) is in flight only for the
+ * same grace `foreignBatchStep` gives it, counted from when it was built (`builtAtMs`, the head's
+ * commit time; `nowMs` the clock). Past the grace it is abandoned and REBUILDS exactly as before —
+ * without this bound a run that never fired would pause every later `--batch` at this base forever.
+ * Inside the grace, or with a build time that could not be read, it WAITS (only a provably abandoned
+ * ref is deleted) — and the caller must word that wait as "no run yet", never "still in flight".
  */
-function trunkMovedStep({ docsOnly, verdict, mergeClean = false, treeMatches = false } = {}) {
+function trunkMovedStep({ docsOnly, verdict, mergeClean = false, treeMatches = false, builtAtMs = null, nowMs = null, graceSec = LANE_GRACE_SEC } = {}) {
   if (!docsOnly || !docsOnly.docsOnly) return { step: 'rebuild', reason: 'trunk-moved' };
   const v = verdict || { state: 'pending' };
-  if (v.state === 'pending' || v.state === 'none') return { step: 'wait', reason: 'trunk-moved-run-pending' };
+  if (v.state === 'none') {
+    if (Number.isFinite(builtAtMs) && Number.isFinite(nowMs) && (nowMs - builtAtMs) >= graceSec * 1000) {
+      return { step: 'rebuild', reason: 'trunk-moved' };
+    }
+    return { step: 'wait', reason: 'trunk-moved-no-run' };
+  }
+  if (v.state === 'pending') return { step: 'wait', reason: 'trunk-moved-run-pending' };
   if (v.state !== 'green') return { step: 'rebuild', reason: 'trunk-moved' };
   if (!mergeClean) return { step: 'rebuild', reason: 'trunk-moved-conflict' };
   if (!treeMatches) return { step: 'rebuild', reason: 'trunk-moved-tree' };

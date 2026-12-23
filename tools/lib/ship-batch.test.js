@@ -318,8 +318,14 @@ test('#830 trunkMovedStep: keep only when docs-only, green, a clean merge, and a
   assert.deepStrictEqual(sb.trunkMovedStep({}), { step: 'rebuild', reason: 'trunk-moved' });
   // a run still in flight is not yet a verdict: wait (keep the ref), never delete it mid-run
   assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'pending' }, mergeClean: true, treeMatches: true }), { step: 'wait', reason: 'trunk-moved-run-pending' });
-  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' } }), { step: 'wait', reason: 'trunk-moved-run-pending' });
   assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  // #742/#830: a run that NEVER APPEARED waits only inside the grace — a distinct reason (the caller
+  // must not call it "in flight"), and an unreadable build time keeps waiting (never a silent rebuild)
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' } }), { step: 'wait', reason: 'trunk-moved-no-run' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 899 * 1000 }), { step: 'wait', reason: 'trunk-moved-no-run' });
+  // past the grace (or exactly at it) the abandoned ref rebuilds, exactly as before #830
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 900 * 1000 }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 5000 * 1000 }), { step: 'rebuild', reason: 'trunk-moved' });
   // red, a conflict, or a merge that adds an untested path all rebuild
   assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'red' }, mergeClean: true, treeMatches: true }), { step: 'rebuild', reason: 'trunk-moved' });
   assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: false }), { step: 'rebuild', reason: 'trunk-moved-conflict' });

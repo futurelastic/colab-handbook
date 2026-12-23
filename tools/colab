@@ -17497,16 +17497,27 @@ function cmdShipBatch(opts) {
       ? docsOnly.rangeDocsOnly(git, repoAbs, baseSha, trunkNow, docRead)
       : { docsOnly: false, files: 0, paths: [], offenders: [], reason: keptDoc.reason };
     const verdict = shipBatch.combinedVerdict(batchRunsAt(repoAbs, b.parsed.ref, b.sha), batchRead(b.parsed.ref));
-    let tm = null;
-    if (dm.docsOnly && verdict.state === 'green') {
-      // the head object must be local to test the merge; a missing one makes the merge fail, which reads
-      // as "does not merge cleanly" — a rebuild, never a silent keep.
-      if (!git.git(['cat-file', '-e', `${b.sha}^{commit}`], repoAbs).ok) git.git(['fetch', '-q', remote, `refs/heads/${b.parsed.ref}`], repoAbs);
-      tm = testMerge(repoAbs, trunkNow, b.sha);
+    // the head object must be local to test the merge OR to read its build time; a missing one makes
+    // both fail, which reads as "not docs-only"/"could not read the build time" — a rebuild or a
+    // wait, never a silent keep.
+    if (dm.docsOnly && (verdict.state === 'green' || verdict.state === 'none')
+      && !git.git(['cat-file', '-e', `${b.sha}^{commit}`], repoAbs).ok) {
+      git.git(['fetch', '-q', remote, `refs/heads/${b.parsed.ref}`], repoAbs);
     }
+    let tm = null;
+    if (dm.docsOnly && verdict.state === 'green') tm = testMerge(repoAbs, trunkNow, b.sha);
     const mergeClean = !!(tm && tm.ok);
     const treeMatches = mergeClean ? shipBatch.onlyGainedDocs(tm.diffPaths, dm.paths) : false;
-    return { ...shipBatch.trunkMovedStep({ docsOnly: dm, verdict, mergeClean, treeMatches }), gained: dm.paths, why: tm && tm.why ? tm.why : null };
+    // #742/#830: a run that never appeared is aged from the build, which commits the head — the same
+    // reading foreignBatchStep uses at a foreign ref.
+    let builtAtMs = null;
+    if (verdict.state === 'none') {
+      const bt = git.git(['log', '-1', '--format=%cI', b.sha], repoAbs);
+      const t = bt.ok ? Date.parse(bt.stdout.trim()) : NaN;
+      if (Number.isFinite(t)) builtAtMs = t;
+    }
+    return { ...shipBatch.trunkMovedStep({ docsOnly: dm, verdict, mergeClean, treeMatches, builtAtMs, nowMs: Date.now() }),
+      gained: dm.paths, why: tm && tm.why ? tm.why : null };
   };
   const unrooted = batchRefs.filter((x) => !chains.get(x.parsed.ref).rooted);
   // Phase 1: settle each unrooted ref (the git/gh reads happen once, here). A ref whose base trunk
@@ -17521,10 +17532,14 @@ function cmdShipBatch(opts) {
   }
   // A ref is KEPT when its own decision is keep (a tested-green batch on an older base), or when it is
   // a chain child whose root is kept — its root's run stands, so its own is not thrown away either.
+  // #830: a root whose decision is WAIT keeps its chain the same way — its run is not gone, and
+  // deleting its child (and cancelling the child's run) would throw away a live lane under the root.
   const kept = new Map();
+  const waitedRoots = new Map(); // ref → reason, for a root kept because its run has not settled (#830)
   for (const b of unrooted) {
     const d = decisions.get(b.parsed.ref);
     if (d.step === 'keep') kept.set(b.parsed.ref, { gained: d.gained, why: d.why, base7: b.parsed.base7, sha: b.sha, root: true });
+    else if (d.step === 'wait') waitedRoots.set(b.parsed.ref, d.reason);
   }
   const keptRootOf = (ref) => {
     let cur = ref;
@@ -17534,6 +17549,7 @@ function cmdShipBatch(opts) {
       if (!c || !c.parentRef || seen.has(c.parentRef)) return null;
       seen.add(c.parentRef);
       if (kept.has(c.parentRef)) return c.parentRef;
+      if (waitedRoots.has(c.parentRef)) return c.parentRef; // #830: a root that waits keeps its chain too
       cur = c.parentRef;
     }
     return null;
@@ -17541,7 +17557,7 @@ function cmdShipBatch(opts) {
   for (const b of unrooted) {
     if (kept.has(b.parsed.ref) || decisions.get(b.parsed.ref).step !== 'orphan') continue;
     const r = keptRootOf(b.parsed.ref);
-    if (r) kept.set(b.parsed.ref, { gained: [], why: null, base7: b.parsed.base7, sha: b.sha, root: false, chainedOn: r });
+    if (r) kept.set(b.parsed.ref, { gained: [], why: null, base7: b.parsed.base7, sha: b.sha, root: false, chainedOn: r, chainedWait: waitedRoots.has(r) });
   }
   // Phase 2: sweep — print what happens, delete only what is not kept, and pause on a kept batch whose
   // run is still in flight rather than delete it out from under itself.
@@ -17553,18 +17569,26 @@ function cmdShipBatch(opts) {
     const k = kept.get(b.parsed.ref);
     // A ref built on a head trunk never reached (an orphaned chain link) may still have its run going;
     // nothing can ever land it, so cancel that run. A ref on an OLD trunk tip is #830's case.
+    // #830: a batch on an OLD trunk tip whose combined run has not settled is KEPT — not deleted —
+    // and its chain children are kept with it (below). A run that never appeared says so; it is not
+    // "in flight" (it may never fire), and past its grace the decision above rebuilds instead.
+    if (d.step === 'wait') {
+      const noRun = d.reason === 'trunk-moved-no-run';
+      print(`  trunk moved since ${b.parsed.ref} was built (${b.parsed.base7} → ${shortSha(trunkNow)}), but ${noRun
+        ? `no combined run has appeared for ${shortSha(b.sha)} yet`
+        : 'its combined run is still in flight'} — keeping it and waiting, not deleting it (#830).`);
+      waited = waited || { ref: b.parsed.ref, reason: d.reason };
+      continue;
+    }
     if (k && k.root) {
       const paths = k.gained.length ? ` — ${k.gained.join(', ')}` : '';
       print(`  ${b.parsed.ref} was tested green at ${shortSha(b.sha)}, and ${b.parsed.base7} is now behind ${shortSha(trunkNow)}: trunk gained only docs${paths}. Keeping it — it lands on that run, merged onto ${trunk}'s tip (#830).`);
       continue;
     }
-    if (d.step === 'wait') {
-      print(`  trunk moved since ${b.parsed.ref} was built (${b.parsed.base7} → ${shortSha(trunkNow)}), but its combined run is still in flight — keeping it and waiting, not deleting it (#830).`);
-      waited = waited || b.parsed.ref;
-      continue;
-    }
     if (k) {
-      print(`  ${b.parsed.ref} is chained on ${k.chainedOn}, which is kept (#830) — keeping the chain intact.`);
+      print(k.chainedWait
+        ? `  ${b.parsed.ref} is chained on ${k.chainedOn}, which is kept and waiting on its run (#830) — keeping the chain intact.`
+        : `  ${b.parsed.ref} is chained on ${k.chainedOn}, which is kept (#830) — keeping the chain intact.`);
       continue;
     }
     if (d.step === 'orphan') {
@@ -17577,8 +17601,10 @@ function cmdShipBatch(opts) {
     deleteRef(b.parsed.ref, b.sha);
   }
   if (waited) {
-    J.step = 'trunk-moved-run-pending';
-    print(`  ${waited}'s combined run is still in flight — wait on it (bounded, B1a), then run this command again; the batch is kept and lands on that run (#830).`);
+    J.step = waited.reason === 'trunk-moved-no-run' ? 'trunk-moved-no-run' : 'trunk-moved-run-pending';
+    print(waited.reason === 'trunk-moved-no-run'
+      ? `  ${waited.ref} has no combined run yet — wait on it (bounded, B1a), then run this command again; past the lane grace with no run it is rebuilt (#742/#830).`
+      : `  ${waited.ref}'s combined run is still in flight — wait on it (bounded, B1a), then run this command again; the batch is kept and lands on that run (#830).`);
     return 3;
   }
   const rooted = batchRefs.filter((x) => chains.get(x.parsed.ref).rooted);
@@ -17592,6 +17618,7 @@ function cmdShipBatch(opts) {
   // batch sits on from here on; without --onto it is trunk's tip, and nothing below changes.
   let base = trunkNow;
   let parent = null; // { ref, sha, chain, verdict } while the parent has not landed
+  let resumedKept = null; // #830: our own kept ref this --onto call resumes after its root landed by merge
   if (opts.onto) {
     const want = shipBatch.parseBatchRef(opts.onto).ref;
     const p = batchRefs.find((x) => x.parsed.ref === want) || null;
@@ -17605,7 +17632,11 @@ function cmdShipBatch(opts) {
         return serial('its parent batch was discarded, or trunk moved some other way — the chain cannot land in order', ours.members.map((m) => m.branch));
       }
       // The parent landed and its lander deleted the ref: our batch (if staged) now sits on trunk's tip.
-      const atTip = rooted.find((x) => trunkNow.startsWith(x.parsed.base7));
+      // #830: after a KEPT root lands by MERGE, trunk's tip is the merge commit, not the root's head —
+      // so our own staged batch (kept as the root's chain child) is not `rooted`. Find it among the
+      // kept refs that carry the requested members, so this command resumes and lands it (no rebuild).
+      const atTip = rooted.find((x) => trunkNow.startsWith(x.parsed.base7))
+        || batchRefs.find((x) => kept.has(x.parsed.ref) && carriedBy(x.parsed.ref, trunkNow, x.sha).some((m) => members.includes(m.branch)));
       const landedParent = !p && atTip && carriedBy(atTip.parsed.ref, trunkNow, atTip.sha).some((m) => members.includes(m.branch));
       if (!landedParent && p) {
         throw new UserError(`--onto ${want}: it is not rooted at ${trunk}'s tip (${chains.get(want).why}) — build on ${trunk} instead (drop --onto)`);
@@ -17618,6 +17649,7 @@ function cmdShipBatch(opts) {
         print(`✗ ship-batch: --onto ${want}: no such batch ref on ${remote} — it was discarded, landed under other members, or never existed.`);
         return serial(`nothing to chain onto — build on ${trunk} instead (the same command without --onto)`);
       }
+      if (kept.has(atTip.parsed.ref)) resumedKept = atTip; // #830: our kept child — resume it below
       print(`  ${want} is gone and ${atTip.parsed.ref} at ${trunk}'s tip carries this batch — its parent landed; resuming on ${trunk}'s tip`);
     } else {
       const pc = chains.get(want);
@@ -17647,6 +17679,9 @@ function cmdShipBatch(opts) {
   }
   Object.assign(J, { base, parentRef: parent ? parent.ref : null, rootSha: trunkNow, depth: parent ? parent.chain.depth + 1 : 1, ref: shipBatch.batchRefName(base) });
   const atBase = rooted.find((x) => (!parent || x.parsed.ref !== parent.ref) && base.startsWith(x.parsed.base7))
+    // #830: our own kept chain child this --onto call resumes after its root landed by merge (its base
+    // is still trunk's tip, so the rooted match above missed it — it is not rooted).
+    || (resumedKept && (!parent || resumedKept.parsed.ref !== parent.ref) ? resumedKept : null)
     // #830: a KEPT ref is not rooted (trunk is past its base), but it is the batch to resume. Prefer an
     // exact-base match (a kept chain child under --onto), then a kept ROOT whose base trunk advanced
     // past — the standalone case, which lands by merge rather than fast-forward.
@@ -18035,6 +18070,16 @@ function shipBatchLand(repoAbs, doc, trunk, remote, base, existing, verdict, opt
   };
 
   const preMergeSha = git.git(['rev-parse', 'HEAD'], repoAbs).stdout;
+  // #830: the kept path MERGES, and `merge --no-ff` does not refuse when trunk moved — so a code
+  // commit that reached trunk in the window between reading `base` and this write would be merged and
+  // pushed UNTESTED. The fast-forward path is its own atomic check; here we must assert it: the
+  // checkout must still be at the very tip the batch was kept against (`base`).
+  if (existing.kept && preMergeSha !== base) {
+    release();
+    print(`✗ ship-batch: ${trunk} moved to ${shortSha(preMergeSha)} after the batch was tested at ${shortSha(base)} — nothing landed.`);
+    print(`  Re-run this command once — the next call re-reads ${trunk} and rebuilds the batch on its new head.`);
+    return 3;
+  }
   // #830: a KEPT batch was tested at an older base and trunk has moved past it — so there is nothing
   // to fast-forward. Merge the tested head onto the new tip instead (a merge commit, so the tested tree
   // is still in trunk's history): the same non-forced push below is the check, and a conflict here is a

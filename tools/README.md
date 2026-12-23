@@ -1715,8 +1715,9 @@ docs paths, the tested batch is **kept** — merged (`--no-ff`) and pushed — a
 tested commit and the docs paths gained after it. A kept batch whose run is still in flight waits
 (exit 3) rather than being deleted; any failed git read, a non-doc path, a conflict, or a tree that
 differs in anything else rebuilds as before. The same rule applies to a chain root named by `--onto`;
-a child of a kept root waits on it. While trunk's own run for a landed batch head is still in
-flight, `ship`'s trunk-CI row accepts the batch ref's green run for that same sha, only when the
+a child of a kept root waits on it, and once the root lands by merge the child's own `--onto` call
+finds the kept child and lands it the same way — no rebuild, no second combined run. While trunk's
+own run for a landed batch head is still in flight, `ship`'s trunk-CI row accepts the batch ref's green run for that same sha, only when the
 workflows firing on a trunk push and on a `ship-batch/**` push are the same set.
 
 A member dropped at build is recorded on the batch head as `Ship-Batch-Dropped: <ref>

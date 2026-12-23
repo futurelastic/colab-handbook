@@ -557,7 +557,9 @@ the heavy lane must also be green at the batch head; a heavy red re-runs or spli
    paths gained after it. A kept batch whose run is still in flight is kept and waits (exit `3`)
    rather than deleted. Any failed git read, a non-doc path, a conflict, or a tree that differs
    in anything else rebuilds as before. The same rule applies to a chain root named by `--onto`;
-   a child of a kept root waits on it (exit `3`). Each member's evidence names the combined run. While that run is in
+   a child of a kept root waits on it (exit `3`), and once the root lands by merge the child's own
+   `--onto` call finds the kept child and lands it the same way — no rebuild, no second combined run.
+   Each member's evidence names the combined run. While that run is in
    flight (or green, within a grace), the batch **holds the trunk lane**: serial ships pause (#581).
    **One batch per base**: a `--batch` naming other members waits (exit `3`) on a batch at its
    base by the same bound — pending, or green within that grace. A red one is declined (#391),
