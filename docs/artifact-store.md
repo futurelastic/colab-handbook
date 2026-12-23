@@ -83,6 +83,32 @@ Each artifact goes to `path/<name>`, or straight into `path` with `merge-multipl
 **Outputs:** `upload` gives `key` (the `s3://` prefix it wrote) and `file-count`. `download`
 gives `download-path`.
 
+## Masking in the log
+
+The secret key is always masked. When `endpoint` is given, `upload`, `download` and `object` also
+mask the store's address before any client runs (#828): the endpoint as given, the endpoint
+without a trailing slash, its host with the port, and its bare host. Clients name the bare host
+in errors such as `Could not resolve host: <host>`, and GitHub masks only the exact values it is
+given, so masking the full URL alone does not hide the host inside it. In `virtual` addressing
+the client uses `<bucket>.<host>`; the bare-host mask covers that too, because GitHub masks the
+value wherever it appears within a log line. An empty `endpoint` (the AWS default) masks nothing
+beyond the secret key.
+
+**One deliberate exception: `publish` with a `public-base` on the endpoint's host, or on a host
+that contains it.** GitHub drops a job output that contains a masked value. In `publish` mode,
+when `public-base` is on the endpoint's own host, or on a host that contains it — such as the
+bucket-prefixed `<bucket>.<host>` of a virtual-hosted bucket — none of the address masks (the
+endpoint URLs or the host) is set: that host is public by the caller's own choice, and masking
+it would empty the published URLs. The secret key is still masked. If `endpoint` is itself
+stored as a secret and `public-base` starts with that secret's value, GitHub already masks that
+URL in the outputs, so the action cannot keep those job outputs; store `public-base` as a
+variable (or use a base the secret does not prefix).
+
+**A step of your own before the action.** The action's masks apply only from the moment it runs.
+If a workflow step uses `endpoint` before the action — a preflight check, `curl`, `aws` — mask
+the endpoint and its host there yourself: the endpoint as given and without a trailing slash,
+`host:port`, and `host` (each with `echo "::add-mask::<value>"`).
+
 ## What the runner needs
 
 - **A client on the runner image: the AWS CLI or the MinIO client (`mc`, or `mcli`).** The
@@ -205,11 +231,13 @@ The action never installs anything. The credentials need list permission on the 
 `download`'s do: without it, AWS answers 403 for a missing key instead of 404, and `get` reports
 that 403 as the store's error instead of looking in an earlier attempt.
 
-**Credentials stay out of the log and off the command line.** The secret key is masked. It
-reaches curl in a config file (`curl -K <file>`) in the step's own temporary directory, which is
-removed when the step ends, so it is never in curl's arguments. Standard input would have kept it
-off the disk too, but curl rejected a config piped from Windows PowerShell 5.1 ("found an unknown
-config option"), even with a BOM-less `$OutputEncoding`.
+**Credentials stay out of the log and off the command line; the store's address is masked too.**
+The secret key is masked, and `object` masks the endpoint as `upload` and `download` do (see
+[Masking in the log](#masking-in-the-log)). The secret key reaches curl in a config file
+(`curl -K <file>`) in the step's own temporary directory, which is removed when the step ends, so
+it is never in curl's arguments. Standard input would have kept it off the disk too, but curl
+rejected a config piped from Windows PowerShell 5.1 ("found an unknown config option"), even with
+a BOM-less `$OutputEncoding`.
 
 **Failures are loud, as with the other two.** A missing file fails with the key it looked for and
 the attempts it searched. A refused signature, a wrong region, a missing bucket or denied access
@@ -307,7 +335,10 @@ It writes:
   `latest: false`. `latest.json` is `{"app","version","files":[{"name","url"}]}`, for an
   updater to poll.
 
-The outputs `urls` and `latest-urls` list `<public-base>/<key>`, one per line.
+The outputs `urls` and `latest-urls` list `<public-base>/<key>`, one per line. When `public-base`
+is on the endpoint's own host, or on a host that contains it (such as `<bucket>.<host>`), that
+host is not masked, so these outputs survive in the job log
+(see [Masking in the log](#masking-in-the-log)).
 
 **A published version is immutable.** If `<app>/<version>/` already holds files, the step is
 refused. Under a one-year cache header, silently replacing a version would serve two different

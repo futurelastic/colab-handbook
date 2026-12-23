@@ -59,11 +59,34 @@ if ($mode -ne 'get' -and $mode -ne 'put') { Fail "mode must be get or put (got '
 $bucket = EnvOr 'AS_BUCKET' ''
 if (-not $bucket) { Fail "input 'bucket' is empty - pass it from a secret or a variable (docs/artifact-store.md)" }
 $region = EnvOr 'AS_REGION' 'us-east-1'
-$endpoint = (EnvOr 'AS_ENDPOINT' "https://s3.$region.amazonaws.com").TrimEnd('/')
+$rawEndpoint = EnvOr 'AS_ENDPOINT' ''
+if ($rawEndpoint) { $endpoint = $rawEndpoint.TrimEnd('/') } else { $endpoint = "https://s3.$region.amazonaws.com" }
 $prefix = (EnvOr 'AS_KEY_PREFIX' '').Trim('/')
 $ak = EnvOr 'AS_ACCESS_KEY' ''
 $sk = EnvOr 'AS_SECRET_KEY' ''
 if ($sk) { Write-Output "::add-mask::$sk" }
+# Mask the store's address (#828): a client error names the bare host, and the runner masks
+# only the exact values it was given. Emitted before curl runs. An empty endpoint (the AWS
+# default) masks nothing.
+if ($rawEndpoint) {
+  $noSlash = $rawEndpoint.TrimEnd('/')
+  $auth = $noSlash
+  $i = $auth.IndexOf('://'); if ($i -ge 0) { $auth = $auth.Substring($i + 3) }
+  $i = $auth.IndexOf('/'); if ($i -ge 0) { $auth = $auth.Substring(0, $i) }
+  $i = $auth.LastIndexOf('@'); if ($i -ge 0) { $auth = $auth.Substring($i + 1) }
+  $hostOnly = $auth
+  if ($auth.Length -gt 0 -and $auth.Substring(0, 1) -eq '[') {
+    $j = $auth.IndexOf(']')
+    if ($j -ge 0) { $hostOnly = $auth.Substring(0, $j + 1) }
+  } else {
+    $j = $auth.IndexOf(':')
+    if ($j -ge 0) { $hostOnly = $auth.Substring(0, $j) }
+  }
+  Write-Output "::add-mask::$rawEndpoint"
+  if ($noSlash -ne $rawEndpoint) { Write-Output "::add-mask::$noSlash" }
+  if ($auth -and $auth -ne $noSlash -and $auth -ne $rawEndpoint) { Write-Output "::add-mask::$auth" }
+  if ($hostOnly -and $hostOnly -ne $auth -and $hostOnly -ne $noSlash -and $hostOnly -ne $rawEndpoint) { Write-Output "::add-mask::$hostOnly" }
+}
 
 $name = EnvOr 'AS_NAME' ''
 if (-not $name) { Fail "input 'name' is empty" }
