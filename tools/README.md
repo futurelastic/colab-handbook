@@ -1704,10 +1704,18 @@ colab ship --batch fix/a-11,fix/b-12,fix/c-13 [--split] [--dry]
 | members | each: pushed head = local head · its own `ship --dry --json` ok · an ordinary auto-trunk squash into trunk · `green` at its own head (or no run can arrive) · edits no workflow. File-disjoint first, capped at the batch size (N, or the adaptive step — below) | none → exit 4 |
 | build | trunk head + one squash commit per member (own `Closes #N`, `Ship-Batch:` trailer) in a throwaway detached worktree; a member conflicting with those already in drops to the next batch → push `ship-batch/<trunk-sha7>` | **exit 3** — wait on the combined run, then run the same command |
 | verdict | every run at the batch head: pending → exit 3 · red on attempt 1 → exit 4 with `gh run rerun <id> --failed` for a `red:infra` (ref kept), and — two or more members — the `--split` command for a `red:finding` · red again, or `--split`: two or more members → **split** (#557): the same ref is rebuilt with the first half, exit 3; one member → exit 4, ref deleted · green → land | |
-| land | trunk not moved → `merge --ff-only` + a plain, non-forced push; a rejected push rolls back and exits 3 (rebuild on the next call). Then the ref is deleted, post-ship runs once, and each member gets B3–i2 with its own squash sha; the 🚢 comment names the combined run | **exit 0** |
+| land | trunk not moved → `merge --ff-only` + a plain, non-forced push; a rejected push rolls back and exits 3 (rebuild on the next call). Trunk moved but gained **only docs** (#830) → the tested batch is **kept**: `merge --no-ff` onto the new tip, same non-forced push. Then the ref is deleted, post-ship runs once, and each member gets B3–i2 with its own squash sha; the 🚢 comment names the combined run | **exit 0** |
 
 A trunk that moved since the batch was built deletes the stale ref and rebuilds on the new head —
-nothing untested ever reaches trunk. While trunk's own run for a landed batch head is still in
+nothing untested ever reaches trunk. **Except when the move gained only docs** (#830): if every path
+trunk gained since the batch's base is docs-only (`lib/docs-only.js`; a `ci-docs-skip:` path does not
+count, and `ci-docs-skip: off` disables the rule), the batch's combined run is green, and the batch
+merges cleanly onto the new tip leaving a tree that differs from the tested tree only in those gained
+docs paths, the tested batch is **kept** — merged (`--no-ff`) and pushed — and its evidence names the
+tested commit and the docs paths gained after it. A kept batch whose run is still in flight waits
+(exit 3) rather than being deleted; any failed git read, a non-doc path, a conflict, or a tree that
+differs in anything else rebuilds as before. The same rule applies to a chain root named by `--onto`;
+a child of a kept root waits on it. While trunk's own run for a landed batch head is still in
 flight, `ship`'s trunk-CI row accepts the batch ref's green run for that same sha, only when the
 workflows firing on a trunk push and on a `ship-batch/**` push are the same set.
 

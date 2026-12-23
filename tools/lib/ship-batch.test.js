@@ -309,6 +309,44 @@ test('nextStep (#557): a red batch of k > 1 splits instead of going serial', () 
   assert.deepStrictEqual(sb.nextStep({ ...base, existing: ex, verdict: { state: 'pending' }, split: true }), { step: 'wait-run' });
 });
 
+test('#830 trunkMovedStep: keep only when docs-only, green, a clean merge, and a tested tree', () => {
+  const docs = { docsOnly: true, paths: ['README.md'] };
+  const green = { state: 'green' };
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: true, treeMatches: true }), { step: 'keep' });
+  // a code path, a ci-docs-skip path, or an unreadable diff rebuilds, exactly as before — the default
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: { docsOnly: false }, verdict: green, mergeClean: true, treeMatches: true }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({}), { step: 'rebuild', reason: 'trunk-moved' });
+  // a run still in flight is not yet a verdict: wait (keep the ref), never delete it mid-run
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'pending' }, mergeClean: true, treeMatches: true }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' } }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  // red, a conflict, or a merge that adds an untested path all rebuild
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'red' }, mergeClean: true, treeMatches: true }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: false }), { step: 'rebuild', reason: 'trunk-moved-conflict' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: true, treeMatches: false }), { step: 'rebuild', reason: 'trunk-moved-tree' });
+});
+
+test('#830 onlyGainedDocs: every path the merge adds must be one trunk gained; an empty diff is confined', () => {
+  assert.strictEqual(sb.onlyGainedDocs(['README.md', 'docs/x.md'], ['README.md', 'docs/x.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(['docs/x.md'], ['README.md', 'docs/x.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs([], ['README.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(null, ['README.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(['src/a.js'], ['README.md']), false);
+  assert.strictEqual(sb.onlyGainedDocs(['README.md', 'src/a.js'], ['README.md']), false);
+});
+
+test('#830 nextStep: a KEPT batch skips the base check and lands on the moved trunk', () => {
+  const base = { enabled: true, wired: true, trunkCi: 'green', trunkNow: 'fffffff000' };
+  const kept = { base7: 'abcdef0', matches: true, kept: true };
+  // its base7 is the OLD base, so trunkNow does not start with it — a normal batch would rebuild
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: { ...kept, kept: false }, verdict: { state: 'green' } }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: kept, verdict: { state: 'green' } }), { step: 'land' });
+  // members changed still rebuilds, even kept
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: { ...kept, matches: false }, verdict: { state: 'green' } }), { step: 'rebuild', reason: 'members-changed' });
+  // a kept batch whose run has not settled still waits
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: kept, verdict: { state: 'pending' } }), { step: 'wait-run' });
+});
+
 test('splitHalves (#557): the first ceil(k/2) in batch order are tested next; the rest are held', () => {
   assert.deepStrictEqual(sb.splitHalves(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']), { first: ['a', 'b', 'c', 'd'], held: ['e', 'f', 'g', 'h'] });
   assert.deepStrictEqual(sb.splitHalves(['a', 'b', 'c']), { first: ['a', 'b'], held: ['c'] });
@@ -431,6 +469,9 @@ test('batchGreenCoversTrunk: only green, same workflows, enough rows, and no rea
 test('evidenceSuffix and serialLine', () => {
   assert.strictEqual(sb.evidenceSuffix({ n: 3, ref: 'ship-batch/abcdef0', headSha: '1234567890', runIds: [9001] }),
     ' · landed in a batch of 3 — combined run 9001 at ship-batch/abcdef0@1234567 (#373)');
+  // #830: a kept batch names the moved trunk tip and the docs paths, and says it was kept, not rebuilt
+  assert.strictEqual(sb.evidenceSuffix({ n: 2, ref: 'ship-batch/abcdef0', headSha: '1234567890', runIds: [9001], keptFrom: 'feedface99', gained: ['README.md', 'docs/x.md'] }),
+    ' · landed in a batch of 2 — combined run 9001 at ship-batch/abcdef0@1234567 (#373); trunk moved to feedfac after it gained only docs (README.md, docs/x.md) — kept, not rebuilt (#830)');
   assert.strictEqual(sb.serialLine(['fix/a-11', 'fix/b-12']), '→ SERIAL: colab ship --branch fix/a-11 · colab ship --branch fix/b-12');
 });
 
