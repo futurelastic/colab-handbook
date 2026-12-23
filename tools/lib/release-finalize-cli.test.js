@@ -937,3 +937,40 @@ test('#803: a failed publish never undoes the final — it exits finalized with 
   assert.match(done.err, /! release NOT published: gh release create v1\.2\.1 failed \(HTTP 403\)/);
   assert.match(done.err, /publish it by hand: gh release create v1\.2\.1 --verify-tag --latest --generate-notes/);
 });
+
+// ---- #827: a private repository refuses the dry-run fetch; a dry finalize still reads the checkout --
+
+/**
+ * #827: break `origin` the way a private repo's credential-less dry-run checkout is broken, AFTER the
+ * candidate is cut, so the clone holds `refs/remotes/origin/main` and origin's tags (as a full checkout
+ * does) but the CLI's own `git fetch` is now refused. See release-cut-cli.test.js for the same model.
+ */
+function unreachableOrigin(fx) {
+  fx.g('fetch', '-q', '--tags', 'origin');
+  fx.g('remote', 'set-url', 'origin', path.join(fx.root, 'no-such-origin.git'));
+  assert.notStrictEqual(spawnSync('git', ['fetch', '--tags', 'origin', 'main'], { cwd: fx.work, encoding: 'utf8' }).status, 0, 'fixture: origin should now be unreachable');
+}
+
+test('#827: finalize --dry on a private repo (fetch refused) still judges the candidate, and writes nothing', () => {
+  const fx = fixture();
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.2.1-rc.1');
+  unreachableOrigin(fx);
+
+  const dry = finalize(fx, ['--dry']);
+  assert.strictEqual(dry.code, 1, dry.out + dry.err);
+  assert.ok(dry.body, `no verdict: ${dry.out}${dry.err}`);
+  assert.strictEqual(dry.body.state, 'testing', dry.out + dry.err);
+  assert.deepStrictEqual(tracking(fx), [], '--dry opens nothing');
+});
+
+test('#827: a real finalize (no --dry) on a private repo still refuses — only a dry run reads the local refs', () => {
+  const fx = fixture();
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.2.1-rc.1');
+  unreachableOrigin(fx);
+
+  const r = finalize(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(r.body, null, `a UserError prints no JSON: ${r.out}`);
+  assert.match(r.err, /git fetch --tags origin main failed/);
+  assert.deepStrictEqual(tracking(fx), [], 'a refused finalize writes nothing');
+});
