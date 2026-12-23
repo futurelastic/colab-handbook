@@ -9,7 +9,10 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"; lib="$here/../lib/artifact-store.sh"
 t="$(mktemp -d "${TMPDIR:-/tmp}/as-roundtrip.XXXXXX")"; trap 'rm -rf "$t"' EXIT
 real=0; [ -z "${AS_ENDPOINT:-}" ] || real=1
-export RUNNER_TEMP="$t/tmp" GITHUB_OUTPUT="$t/out" GITHUB_REPOSITORY=acme/widget
+# The attempt is the script's own, not the surrounding run's (#825): a re-run inherits an
+# attempt >1, which keys uploads elsewhere and breaks the read-back that expects attempt 1.
+# The attempt-2 checks further down set 2 explicitly where they mean it.
+export RUNNER_TEMP="$t/tmp" GITHUB_OUTPUT="$t/out" GITHUB_REPOSITORY=acme/widget GITHUB_RUN_ATTEMPT=1
 if [ "$real" = 1 ]; then
   export GITHUB_RUN_ID="rt-$$-$(date +%s)"   # unique, so a shared bucket never sees a prior run
 else
