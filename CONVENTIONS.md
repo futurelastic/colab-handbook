@@ -964,7 +964,9 @@ has not moved since, it is not repeated.
 ### Batch landing — one combined run, then a fast-forward (#373)
 
 Several branches land together only after CI has passed on their combined result; trunk then
-moves to exactly that tested commit. How the CLI builds, reads and lands a batch:
+moves to exactly that tested commit — or, when trunk moved past the batch's base but gained only
+docs-only paths, to the merge of that tested commit onto the new tip (#830). How the CLI builds,
+reads and lands a batch:
 [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#batch-landing--one-combined-run-then-a-fast-forward-373).
 
 ### Is a shipped half actually shippable? — the mechanical gate is not the judgement call (#263)

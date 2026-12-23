@@ -47,7 +47,12 @@ arrive), merge-clean against trunk — land through one command instead of one s
      exactly as B1a records one; the batch ref stays for the next pass.
    - **`0` — landed.** Trunk fast-forwarded to the tested head; each member's claim, worktree,
      branch and 🚢 comment are handled as a serial ship handles them. Go to B2b for the
-     per-issue evidence (the 🚢 line already names the combined run).
+     per-issue evidence (the 🚢 line already names the combined run). When trunk moved since the
+     batch's base but gained **only docs** (#830), it is the same `0`: the tested batch is kept
+     and merged (`--no-ff`) onto the new tip, its evidence naming the tested commit and the docs
+     paths gained after it — nothing is rebuilt. (If its combined run is still in flight it is
+     kept and waits, exit `3`, not deleted; a non-doc path, a conflict, or a tree differing in
+     anything else rebuilds as before.)
    - **`4` — declined; nothing landed.** The last line is `→ SERIAL: colab ship --branch …` —
      ship those members one at a time from B0. If the reason was a **red combined run**, first
      classify it like any branch red (B1a, *Telling infra from finding*): `red:infra` → run the

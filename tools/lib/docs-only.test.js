@@ -181,6 +181,56 @@ test('branchChanges: an unreadable range refuses, never throws', () => {
   } finally { r.cleanup(); }
 });
 
+// ---- #830: rangeDocsOnly, the commit-range shape the keep rule reads --------------------------
+
+test('#830 rangeDocsOnly: a docs commit added after base is docs-only and names every path', () => {
+  const r = repo();
+  try {
+    fs.writeFileSync(path.join(r.dir, 'NOTES.md'), 'n\n');
+    fs.mkdirSync(path.join(r.dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(r.dir, 'docs/guide.md'), 'g\n');
+    r.commit('docs');
+    const v = d.rangeDocsOnly(git, r.dir, 'main', 'b');
+    assert.equal(v.docsOnly, true, v.reason);
+    assert.deepEqual(v.paths, ['NOTES.md', 'docs/guide.md']);
+    assert.equal(v.files, 2);
+  } finally { r.cleanup(); }
+});
+
+test('#830 rangeDocsOnly: a code commit added after base refuses and names it', () => {
+  const r = repo();
+  try {
+    fs.writeFileSync(path.join(r.dir, 'src.js'), 'x\n'); r.commit('code');
+    fs.writeFileSync(path.join(r.dir, 'README.md'), 'r2\n'); r.commit('docs too');
+    const v = d.rangeDocsOnly(git, r.dir, 'main', 'b');
+    assert.equal(v.docsOnly, false);
+    assert.deepEqual(v.paths, ['README.md', 'src.js']);
+    assert.deepEqual(v.offenders.map((o) => o.path), ['src.js']);
+  } finally { r.cleanup(); }
+});
+
+test('#830 rangeDocsOnly: an unreadable range refuses, never throws, and yields no paths', () => {
+  const r = repo();
+  try {
+    const v = d.rangeDocsOnly(git, r.dir, 'main', 'no-such-branch');
+    assert.equal(v.docsOnly, false);
+    assert.deepEqual(v.paths, []);
+    assert.match(v.reason, /could not read/);
+  } finally { r.cleanup(); }
+});
+
+test('#830 rangeDocsOnly: honours ci-docs-skip — a path the suite reads is documentation but not keepable', () => {
+  const r = repo();
+  try {
+    fs.mkdirSync(path.join(r.dir, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(r.dir, 'docs/api.md'), 'a\n'); r.commit('doc api');
+    const v = d.rangeDocsOnly(git, r.dir, 'main', 'b', { exclude: ['docs/api.md'] });
+    assert.equal(v.docsOnly, false);
+    assert.match(v.reason, /listed in ci-docs-skip/);
+    assert.deepEqual(v.paths, ['docs/api.md']);
+  } finally { r.cleanup(); }
+});
+
 test('directChanges: no creation time, or no commits since it, refuses', () => {
   const r = repo();
   try {
