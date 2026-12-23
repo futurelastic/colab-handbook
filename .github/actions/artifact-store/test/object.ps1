@@ -54,19 +54,35 @@ function LineIndex([string]$text, [string]$needle, [bool]$exact = $false) {
 }
 # CheckMasks: a get against an unreachable endpoint fails after curl names the host; the URL,
 # host:port and host mask lines must all come before that first client output (#828).
+# A failure echoes the captured output with its add-mask lines defused: printed at the start of
+# a line they would register the test endpoint as a job secret in the runner's log.
+function MaskText([string]$text) {
+  $lines = @()
+  foreach ($line in ($text -split "`r?`n")) {
+    if ($line.StartsWith('::add-mask::')) { $lines += '[add-mask line]' } else { $lines += $line }
+  }
+  return ($lines -join "`n")
+}
 function CheckMasks([string]$label, [string]$endpoint, [string]$hostPort, [string]$hostOnly) {
   $saved = [Environment]::GetEnvironmentVariable('AS_ENDPOINT')
   $env:AS_ENDPOINT = $endpoint
   $r = RunAll 'get' 'handoff' 'handoff.bin' (Join-Path $t ("got/mask-$label.bin"))
   $env:AS_ENDPOINT = $saved
-  if ($r.exit -eq 0) { Fail "$label`: a get from an unreachable store must fail: $($r.text)" }
+  if ($r.exit -eq 0) { Fail "$label`: a get from an unreachable store must fail: $(MaskText $r.text)" }
   $first = LineIndex $r.text 'curl exit' $false
-  if ($first -lt 0) { Fail "$label`: no curl error in the output: $($r.text)" }
-  $masks = @('::add-mask::' + $endpoint, '::add-mask::' + $endpoint.TrimEnd('/'), '::add-mask::' + $hostPort, '::add-mask::' + $hostOnly)
-  foreach ($m in ($masks | Select-Object -Unique)) {
+  if ($first -lt 0) { Fail "$label`: no curl error in the output: $(MaskText $r.text)" }
+  $masks = @(
+    ('::add-mask::' + $endpoint),
+    ('::add-mask::' + $endpoint.TrimEnd('/')),
+    ('::add-mask::' + $hostPort),
+    ('::add-mask::' + $hostOnly)
+  )
+  $unique = @()
+  foreach ($m in $masks) { if ($unique -notcontains $m) { $unique += $m } }
+  foreach ($m in $unique) {
     $at = LineIndex $r.text $m $true
-    if ($at -lt 0) { Fail "$label`: missing mask line '$m': $($r.text)" }
-    if ($at -ge $first) { Fail "$label`: mask line '$m' came after the client's output: $($r.text)" }
+    if ($at -lt 0) { Fail "$label`: missing mask line '$m': $(MaskText $r.text)" }
+    if ($at -ge $first) { Fail "$label`: mask line '$m' came after the client's output: $(MaskText $r.text)" }
   }
 }
 function Bytes([string]$p) { return [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) }
