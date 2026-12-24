@@ -84,4 +84,10 @@ function humanDoorEvidence(door) {
     : ` · merged through the human door (#525): ${door.why}`;
 }
 
-module.exports = { isAgentShell, humanDoorVerdict, humanDoorFromProcess, humanDoorCommands, humanDoorEvidence };
+/** #826: the 🚢 clause of a merge that landed on no checks — the one place a reader learns nothing ran. */
+function noChecksEvidence(v) {
+  if (!v || !v.ok) return '';
+  return ` · NO CHECKS RAN (#826): accepted by ${v.answeredBy}, owner answer ${v.answerId}, for head ${v.head}, spent`;
+}
+
+module.exports = { isAgentShell, humanDoorVerdict, humanDoorFromProcess, humanDoorCommands, humanDoorEvidence, noChecksEvidence };
