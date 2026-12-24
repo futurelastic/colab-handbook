@@ -31,9 +31,11 @@ function forge(t) {
   const server = http.createServer((req, res) => {
     const m = /^\/api\/v1\/repos\/acme\/widgets\/commits\/([0-9a-f]{40})\/status\?/.exec(req.url);
     if (!m) { res.writeHead(404); res.end('{}'); return; }
-    const list = statuses[m[1]];
+    // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+    const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+    const list = statuses[m[1]] && statuses[m[1]].slice((page - 1) * 50, page * 50);
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(list
+    res.end(JSON.stringify(list && list.length
       ? { state: list[0].status, sha: m[1], total_count: list.length, statuses: list }
       : { state: '', sha: '', total_count: 0, statuses: null, repository: null, commit_url: '', url: '' }));
   });

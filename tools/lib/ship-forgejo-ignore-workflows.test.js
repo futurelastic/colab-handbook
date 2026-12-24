@@ -33,9 +33,13 @@ function forge(t) {
     const base = '/api/v1/repos/acme/app';
     let m;
     if ((m = new RegExp(`^${base}/commits/([0-9a-f]{40})/status\\?`).exec(req.url))) {
-      if (m[1] in state.statusReads && state.statusReads[m[1]]-- <= 0) { json(500, {}); return; }
       const list = state.statuses[m[1]] || [];
-      json(200, { state: 'x', sha: m[1], total_count: list.length, statuses: list });
+      // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+      const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+      // one read of a sha starts at page 1 (#839: it asks on until the empty page)
+      if (page === 1 && m[1] in state.statusReads && state.statusReads[m[1]]-- <= 0) { json(500, {}); return; }
+      const slice = list.slice((page - 1) * 50, page * 50);
+      json(200, slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null });
     } else if ((m = new RegExp(`^${base}/actions/runs\\?head_sha=([0-9a-f]{40})&`).exec(req.url))) {
       const list = state.runs[m[1]];
       if (list === null || list === undefined) json(500, {}); else json(200, { total_count: list.length, workflow_runs: list });
