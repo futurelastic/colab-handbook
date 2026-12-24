@@ -1770,15 +1770,18 @@ test('#830 finding 4: a code commit reaching trunk between the read and the merg
 });
 
 // #834: a DOCS-ONLY member is also judged by the report's docs-only row, which must read the same
-// counted rows the member class does. `failure`, not `cancelled`: the row never refused a cancel.
-test('#834: a docs-only member whose ignored run FAILED at its head joins the batch', () => {
+// counted rows the member class does. `failed` is the case that declined it; `cancelled` is the
+// issue's own wording (the row never refused a cancel, and must go on not refusing one).
+test('#834: a docs-only member whose ignored run failed or was cancelled at its head joins the batch', () => {
   const yml = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n').replace('ci-docs-skip: off\n', '');
-  const fx = fixture({ yml, ci: CI_ALL_PUSH });
-  member(fx, 'fix/a-11', { file: 'guide.md' });
-  const { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { aside: asideRuns('Deploy').failed });
-  const single = JSON.parse(colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work, '--dry', '--json']).out);
-  assert.ok(single.checks.some((c) => c.name === 'branch CI (docs-only, #606)'), 'the fixture member must be docs-only');
-  assert.strictEqual(code, 0, out + err);
-  assert.strictEqual(m.eligible, true, JSON.stringify(m));
-  assert.strictEqual(m.inBatch, true);
+  for (const what of ['failed', 'cancelled']) {
+    const fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11', { file: 'guide.md' });
+    const { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { aside: asideRuns('Deploy')[what] });
+    const single = JSON.parse(colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work, '--dry', '--json']).out);
+    assert.ok(single.checks.some((c) => c.name === 'branch CI (docs-only, #606)'), 'the fixture member must be docs-only');
+    assert.strictEqual(code, 0, `${what}: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+  }
 });
