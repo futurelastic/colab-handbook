@@ -13495,14 +13495,16 @@ function classifyCiRunRaw(repoAbs, run, at) {
   // #559: wedge age and zero-jobs floor follow the repo's measured CI (cached profile; bootstrap = 6h / 2m).
   const th = ciProfileFor(repoAbs).th;
   const wedgeOpts = { wedgeAgeSec: th.wedgeAgeSec, zeroJobsFloorSec: th.zeroJobsFloorSec };
-  let wedge = ciVerdict.wedgedVerdict({ status: run.status, createdAt: run.createdAt, jobCount, jobs }, wedgeOpts);
+  // #833: startedAt beside createdAt — the age is the current attempt's, so a re-run is not judged old.
+  const measured = { status: run.status, createdAt: run.createdAt, startedAt: run.startedAt, jobCount, jobs };
+  let wedge = ciVerdict.wedgedVerdict(measured, wedgeOpts);
   // #705: a `pending` run with zero jobs may only be waiting for its concurrency group — an older run
   // of the same workflow on the same ref still in progress. One more read, made only here, for a run
   // that would otherwise read WEDGED on zero jobs; an unreadable answer keeps the verdict above.
   if (wedge.shape === 'zero-jobs' && run.status === 'pending' && run.workflowId != null && run.headBranch) {
     const active = git.ghActiveRunsOfWorkflow(repoAbs, run.workflowId, run.headBranch);
     const queuedBehind = ciVerdict.concurrencyBlocker(run, active);
-    if (queuedBehind) wedge = ciVerdict.wedgedVerdict({ status: run.status, createdAt: run.createdAt, jobCount, jobs, queuedBehind }, wedgeOpts);
+    if (queuedBehind) wedge = ciVerdict.wedgedVerdict({ ...measured, queuedBehind }, wedgeOpts);
   }
   if (wedge.wedged) {
     return { ok: false, class: HUMAN_GATED, wedge: wedge.shape, detail: `run for ${at}: status=${run.status} — WEDGED (${wedge.reason}); ${ciVerdict.wedgeExit(wedge)}` };

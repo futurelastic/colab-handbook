@@ -39,10 +39,11 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   const home = path.join(root, 'colab-home');
   const ghLog = path.join(root, 'gh.log');
   const statusDir = path.join(root, 'status');
+  const stampDir = path.join(root, 'stamps');
   const seenDir = path.join(root, 'seen');
   const extraDir = path.join(root, 'extra');
   const markerDir = path.join(root, 'marker');
-  for (const d of [home, statusDir, seenDir, extraDir, markerDir]) fs.mkdirSync(d);
+  for (const d of [home, statusDir, stampDir, seenDir, extraDir, markerDir]) fs.mkdirSync(d);
   const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { encoding: 'utf8' });
@@ -87,10 +88,12 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     `  if [ -f "${statusDir}/$KEY" ]; then read ST CO AT UP < "${statusDir}/$KEY"; fi`,
       // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
       '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
+      // #833: the CI row's timestamps; `fx.setStamps` replaces them (a re-run of an old run)
+      `  STAMPS='"createdAt":"2099-01-01T00:00:00Z"'; if [ -f "${stampDir}/$KEY" ]; then STAMPS=$(cat "${stampDir}/$KEY"); fi`,
       // #832: the CI row is omitted when its status is `none`, so a head can carry ONLY the extras
       // (the runs policy sets aside); extras are emitted regardless. `none` + no extras still reads [].
       '  ROWS=""',
-      '  if [ "$ST" != "none" ]; then ROWS="{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",\\"createdAt\\":\\"2099-01-01T00:00:00Z\\"$UPJ}"; fi',
+      '  if [ "$ST" != "none" ]; then ROWS="{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",$STAMPS$UPJ}"; fi',
       // #794: extra run rows beside the CI row — a batch head with more than one workflow (fx.setExtra)
       `  if [ -f "${extraDir}/$KEY" ]; then E="$(cat "${extraDir}/$KEY")"; if [ -n "$ROWS" ]; then ROWS="$ROWS,$E"; else ROWS="$E"; fi; fi`,
       '  if [ -z "$ROWS" ]; then echo "[]"; exit 0; fi',
@@ -121,6 +124,7 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   const fx = { root, origin, work, home, bin, ghLog, statusDir, g, markerDir };
   fx.originSha = (ref) => { try { return g(origin, 'rev-parse', '--verify', '-q', `refs/heads/${ref}`); } catch (_) { return ''; } };
   fx.batchRefs = () => g(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/ship-batch/').split('\n').filter(Boolean);
+  fx.setStamps = (branch, stamps) => fs.writeFileSync(path.join(stampDir, branch.replace(/\//g, '_')), JSON.stringify(stamps).slice(1, -1));
   fx.setStatus = (branch, line) => fs.writeFileSync(path.join(statusDir, branch.replace(/\//g, '_')), `${line}\n`);
   // #794: extra run rows the `run list` stub appends beside its CI row — a batch head with a second
   // workflow (e.g. an ignored one) that a single status line cannot express. `rows` are objects in
@@ -699,6 +703,38 @@ test('#373: a red trunk declines the batch — the doors apply per member, never
   assert.strictEqual(r.code, 4, r.out + r.err);
   assert.match(r.out, /a batch never passes the cure\/grant doors; each member meets them on its own/);
   assert.deepStrictEqual(fx.batchRefs(), []);
+});
+
+/** #833: a batch in flight, then trunk's run is re-run — `stamps` is what its row then carries. */
+function rerunTrunk(status, stamps) {
+  const fx = fixture();
+  for (const b of MEMBERS.slice(0, 2)) member(fx, b);
+  const ref = `ship-batch/${fx.originSha('main').slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  fx.setStatus('main', `${status} null 2`);
+  fx.setStamps('main', stamps);
+  return { fx, ref, r: batch(fx, MEMBERS.slice(0, 2)) };
+}
+const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
+
+for (const status of ['queued', 'in_progress']) {
+  test(`#833: a ${status} re-run of a 13h-old trunk run is waited on — exit 3, the batch ref is kept`, () => {
+    const { fx, ref, r } = rerunTrunk(status, { createdAt: hoursAgo(13), startedAt: hoursAgo(1 / 60) });
+    assert.strictEqual(r.code, 3, r.out + r.err);
+    assert.match(r.out, /trunk CI is still running/);
+    assert.doesNotMatch(r.out, /WEDGED/);
+    assert.deepStrictEqual(fx.batchRefs(), [ref]);
+  });
+}
+
+test('#833: a trunk attempt older than the backstop, or a row with no startedAt, still reads WEDGED', () => {
+  for (const stamps of [{ createdAt: hoursAgo(20), startedAt: hoursAgo(13) }, { createdAt: hoursAgo(13) }]) {
+    const { fx, r } = rerunTrunk('queued', stamps);
+    assert.strictEqual(r.code, 4, r.out + r.err);
+    assert.match(r.out, /WEDGED \(status=queued for 13\.0h/);
+    assert.deepStrictEqual(fx.batchRefs(), []);
+  }
 });
 
 test('#373: --dry builds the plan locally and pushes nothing', () => {

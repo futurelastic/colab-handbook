@@ -445,3 +445,15 @@ test('#723 CLI: --sha --branch where only an unrelated workflow ran and CI never
   assert.strictEqual(r2.status, 0, r2.stdout + r2.stderr);
   fs.rmSync(fx.root, { recursive: true, force: true });
 });
+
+test('#833: a re-run\'s run_started_at survives the REST row and the summary (null when absent)', () => {
+  const git = require('./git');
+  const rest = { id: 1, name: 'CI', head_sha: 'a', status: 'queued', created_at: '2026-12-23T16:00:00Z', run_started_at: '2026-12-24T05:37:46Z', run_attempt: 2 };
+  const row = cw.restRow(rest);
+  assert.strictEqual(row.startedAt, rest.run_started_at);
+  const sum = git.summarizeRunsForCommit([row], 'a');
+  assert.deepStrictEqual([sum.createdAt, sum.startedAt], [rest.created_at, rest.run_started_at]);
+  const bare = cw.restRow({ id: 1, name: 'CI', head_sha: 'a', status: 'queued' });
+  assert.strictEqual(bare.startedAt, null);
+  assert.strictEqual('startedAt' in git.summarizeRunsForCommit([bare], 'a'), false);
+});
