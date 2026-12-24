@@ -96,6 +96,7 @@ const localAdopt = require('./lib/local-adopt'); // #393
 const ownerBranch = require('./lib/owner-branch'); // #394
 const humanDoor = require('./lib/ship-human-door'); // #525
 const ownerAnswer = require('./lib/ship-owner-answer'); // #790
+const noChecks = require('./lib/no-checks'); // #826
 const instructionGate = require('./lib/instruction-gate'); // #588
 const instructionFile = require('./lib/instruction-file'); // #602
 const {
@@ -12128,6 +12129,14 @@ Sequence (each step gated; any failure aborts before the push — the target is 
                         before the first write, and a refused spend refuses the ship. It does not take an
                         open needs-decision (#695) nor lower the data bar (#762) — those stay the human door's.
                         COLAB_HUMAN=1 + --answered-by works as before.
+                        NO CHECKS (#826): with --owner-answer the same answer may also pass trunk's CI row on a
+                        repo that has none — no CI defined on trunk or on the branch, and no run, check or
+                        status at either. The record must add head (the full sha), branch and
+                        accepts: ["no-checks"] (colab asks with --head --branch --needs no-checks); the branch
+                        must contain trunk's tip and be committed longer ago than the empty-read grace. A red,
+                        running, unread or missing run still refuses, as do workflow files with no runner.
+                        The answer is spent once, just before the push (a failed push needs a new one), and the
+                        squash carries CI-Owner-Answer:. COLAB_HUMAN=1 and autonomy: auto-trunk do not open it.
   b. preconditions      target CI alive+green (UNLESS the branch proves the CURE RULE, #281 — no
                         human step needed — OR every issue the branch carries holds a valid
                         \`colab ci-grant\` over trunk's CURRENT red sha, #105 — see below) · no new
@@ -13021,7 +13030,7 @@ function descriptorHolds(doc) {
  * caller can build the --dry --json `ciGrant`/`ciCure` payloads from the SAME verdicts the prose
  * detail string was built from — see ciGrantPayload/ciCurePayload, below.
  */
-function shipCiCheck(repoAbs, gh, target, trunk, grantThunk, cureThunk, branch = null, docsOnlyThunk = null) {
+function shipCiCheck(repoAbs, gh, target, trunk, grantThunk, cureThunk, branch = null, docsOnlyThunk = null, noChecksThunk = null) {
   const name = `${target === trunk ? 'trunk' : 'line'} CI green`;
   const r = readCiVerdict(repoAbs, gh, target, trunk);
   // #678: on a forge the engine map names, the #482 no-workflow door is not offered — it counts
@@ -13031,13 +13040,112 @@ function shipCiCheck(repoAbs, gh, target, trunk, grantThunk, cureThunk, branch =
   // so neither the cure rule nor a ci-grant nor the release-only door was ever asked.
   const forge = !!forgeCi(repoAbs);
   const nw = forge ? null : noWorkflowTrunkDoor(repoAbs, r, target, trunk, branch, docsOnlyThunk);
-  if (nw) return { name, ...nw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null };
-  if (r.final) return { name, ...r.verdict, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null };
+  if (nw && nw.ok) return { name, ...nw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null };
+  // #826: after #482/#711 (an answer they did not need is neither used nor spent), and ahead of trunk's
+  // grace window — a trunk that defines no CI never draws a run.
+  const nc = noChecksThunk ? noChecksThunk(r) : null;
+  if (nc && nc.ok) return { name, ok: true, class: null, detail: nc.detail, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null, noChecksVerdict: nc };
+  const shut = (res) => (!nc ? res : { ...res, noChecksVerdict: nc, ...(res.ok ? {} : {
+    class: nc.class === SELF_CLEARING ? SELF_CLEARING : res.class,
+    detail: `${res.detail}; the no-checks door (#826) stayed shut: ${nc.reason}` }) });
+  if (nw) return shut({ name, ...nw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null });
+  if (r.final) return shut({ name, ...r.verdict, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null });
   // #736: the release-only door is built here, not passed in — it needs only the branch, so every
   // caller (the table, --dry, B1) gets it without a new parameter, and a call with no branch never does.
   const releaseOnlyThunk = branch ? (redSha) => shipReleaseOnly(repoAbs, target, trunk, redSha, branch) : null;
-  return applyRedTrunkExemptions({ name, ...r.verdict }, target, trunk, r.run.sha, grantThunk, cureThunk, releaseOnlyThunk);
+  return shut(applyRedTrunkExemptions({ name, ...r.verdict }, target, trunk, r.run.sha, grantThunk, cureThunk, releaseOnlyThunk));
 }
+
+/**
+ * #826: the owner's verified answer lands a change on a repo that has NO CHECKS. The one CI row it may
+ * pass is trunk's, and only when that row reads `none` — never a red, a running or an unread one.
+ *
+ * Returns null when the door is not asked (no `--owner-answer`, or nothing for it to open), else
+ * `{ ok, class, reason | detail, … }`. Every condition fails closed, in this order: the commit ship
+ * would squash is the branch's head on the remote and contains trunk's tip; it changes something; no
+ * CI is defined on trunk or on it (lib/no-checks.js), nor declared by `ship-gate-workflows`; the answer
+ * service was asked about the repo ship pushes to; the head is older than the empty-read grace (an
+ * outside CI may not have reported yet); the answer names this head and branch and accepts "no-checks";
+ * and the host holds no run, check or status at either commit.
+ */
+function shipNoChecksDoor(opts, repoAbs, gh, r, target, trunk, branch) {
+  if (!opts.ownerAnswer || target !== trunk || !branch || !r.run || r.run.status !== 'none' || r.verdict.ok) return null;
+  const shut = (reason, cls = HUMAN_GATED) => ({ ok: false, class: cls, reason });
+  const tip = forgeRemoteHead(repoAbs, trunk);
+  const head = forgeRemoteHead(repoAbs, branch);
+  if (!head) return shut('the branch is not on the remote — push it, then ask the owner about that head');
+  const local = git.git(['rev-parse', '--verify', '-q', `${shipRefFor(repoAbs, branch)}^{commit}`], repoAbs);
+  if (!local.ok || local.stdout !== head) return shut(`the commit ship would squash is not ${branch}'s head on the remote (${shortSha(head)})`);
+  if (!tip || git.git(['merge-base', '--is-ancestor', tip, head], repoAbs).code !== 0) {
+    return shut(`${branch} does not contain ${trunk}'s tip — sync, push, and ask the owner about the new head`);
+  }
+  if (git.git(['diff', '--quiet', tip, head], repoAbs).code !== 1) return shut('the branch introduces no change (or the diff could not be read)');
+  for (const [name, sha] of [[trunk, tip], [branch, head]]) {
+    const defs = noChecks.ciDefinitions(git, repoAbs, sha);
+    if (!defs) return shut(`could not read the tree of ${name}@${shortSha(sha)}`);
+    if (defs.length) {
+      return shut(`CI is defined on ${name}@${shortSha(sha)} (${defs.slice(0, 3).join(', ')}), so this repo has checks — ` +
+        'runs that never start (no runner) are not "no checks": register a runner, or a person lands it outside this door');
+    }
+  }
+  const policy = verifyRuns.parsePolicy(projectDocAt(repoAbs, tip));
+  if (!policy.valid || policy.gate) return shut(`project.yml on ${trunk} declares ship-gate-workflows, so checks are expected (or the declaration is unreadable)`);
+  const origin = git.git(['remote', 'get-url', 'origin'], repoAbs);
+  const push = git.git(['remote', 'get-url', '--push', '--all', git.remoteInfo(repoAbs).name || 'origin'], repoAbs);
+  if (!origin.ok || !push.ok || push.stdout.split('\n').some((u) => noChecks.remoteIdentity(u) !== noChecks.remoteIdentity(origin.stdout))) {
+    return shut('ship would push somewhere other than the `origin` repository the answer is about');
+  }
+  const age = ciVerdict.emptyReadVerdict(git.commitTimeMs(repoAbs, head), { graceSec: ciProfileFor(repoAbs).th.emptyReadGraceSec });
+  if (age.fresh) return shut(`the head was committed ${age.minutes.toFixed(1)}m ago — a check may not have reported yet; retry after ${Math.round(age.graceMinutes * 10) / 10}m`, SELF_CLEARING);
+  if (age.minutes === null || age.minutes < 0) return shut('the head commit\'s time is unreadable or in the future');
+  const answer = ownerAnswer.judgeNoChecksAnswer(opts._ownerAnswerRead, { head, branch });
+  if (!answer.ok) return shut(answer.reason);
+  const fc = forgeCi(repoAbs);
+  if (!fc && !gh) return shut(`gh not usable (${ghUnusableWhy(repoAbs)})`, SELF_CLEARING);
+  for (const sha of new Set([tip, head, r.run.sha])) {
+    if (fc) {
+      const n = typeof fc.statusCountAt === 'function' ? fc.statusCountAt(sha) : null;
+      if (n === null) return shut(`could not read the commit statuses at ${shortSha(sha)} — an unread answer is never "none"`, SELF_CLEARING);
+      if (n) return shut(`commit statuses exist at ${shortSha(sha)}, so the repo has checks`);
+    } else {
+      const c = noChecks.githubChecksAt((endpoint) => git.ghTotalCount(repoAbs, endpoint), sha);
+      if (!c.ok) return shut(c.reason, c.unread ? SELF_CLEARING : HUMAN_GATED);
+    }
+  }
+  const { id: answerId, answeredBy, target: answerTarget } = opts._ownerAnswerRead;
+  return { ok: true, class: null, head, branch, trunkSha: tip, answerId, answeredBy, answerTarget,
+    detail: `no checks ran — no CI is defined on ${trunk}@${shortSha(tip)} or ${branch}@${shortSha(head)}, and neither has a run, check or status; ` +
+      `accepted by ${answeredBy}, owner answer ${answerId}, for head ${head} (#826)` };
+}
+
+/** #826: what one owner-answer consume costs — the same spend for the autonomy door and the no-checks door. */
+const ownerAnswerRun = (argv) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { status: r.error ? 127 : r.status, stdout: r.stdout }; };
+
+/**
+ * #826: the commit ship would squash, resolved ONCE before the gate, so the owner-answer service is
+ * asked about that head (and told when the trees define no CI, so it can pick the answer that says so).
+ */
+function shipBindOwnerHead(opts, repoAbs, target, branch) {
+  if (!opts.ownerAnswer || !branch) return;
+  const head = git.git(['rev-parse', '--verify', '-q', `${shipRefFor(repoAbs, branch)}^{commit}`], repoAbs);
+  if (!head.ok || !head.stdout) return;
+  const none = [`${git.remoteInfo(repoAbs).name || 'origin'}/${target}`, head.stdout].every((ref) => {
+    const sha = git.git(['rev-parse', '--verify', '-q', `${ref}^{commit}`], repoAbs);
+    const defs = sha.ok ? noChecks.ciDefinitions(git, repoAbs, sha.stdout) : null;
+    return !!defs && !defs.length;
+  });
+  opts._ownerHead = { head: head.stdout, branch, needs: none ? 'no-checks' : null };
+}
+
+/**
+ * #826: a squash message may carry `CI-Owner-Answer:` only when ship wrote it — a branch commit's body
+ * is carried into the squash, so one could otherwise forge the record. The refusal's detail, or null.
+ */
+function shipForgedAnswerTrailer(repoAbs, target, branch, opts) {
+  const message = opts.message ? String(opts.message) : buildSquashMessage(repoAbs, target, branch, [], [], []);
+  return noChecks.trailerProblem(message);
+}
+const SHIP_FORGED_TRAILER_ROW = 'no forged owner-answer trailer (#826)';
 
 /**
  * #736: the release-only door's measurement — I/O only; the rule is tools/lib/release-only.js.
@@ -13680,7 +13788,13 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
   // no run to judge (the stale-base row speaks for those).
   const headCi = fc ? staleBase.branchHeadCiVerdict({ headSha, run, branch, engine: fc.kind })
     : (gh ? staleBase.githubBranchHeadRedVerdict({ headSha, run: verifiedRun, branch }) : null);
-  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh) }), run, headSha, headCi };
+  // #826: on a forge, a head with no status is only "nothing to be stale" where neither tree defines CI.
+  let forgeCiDefined;
+  if (fc && headSha && run && run.status === 'none') {
+    const defs = [headSha, baseTip].map((s) => noChecks.ciDefinitions(git, repoAbs, s));
+    forgeCiDefined = defs.some((d) => d === null) ? null : defs.some((d) => d.length > 0);
+  }
+  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh), forgeCiDefined }), run, headSha, headCi };
 }
 
 /** #682: the branch-head CI row's name (forge; on GitHub a finished-red head only, #691) — one spelling for the JSON and the prose table. */
@@ -14499,6 +14613,7 @@ function cmdShipDryJson(opts) {
   // rule short-circuits before the grant is even consulted once it succeeds).
   let ciCurePayloadVal = null;
   let releaseOnlyPayloadVal = null; // #736
+  let noChecksPayloadVal = null; // #826: null unless --owner-answer had a `none` trunk row to open
   // #293: null unless the sha this branch was cut from turned out to be measurably red — see
   // `baseCiAdvisory`'s doc comment. ADVISORY ONLY: never folds into `ok` — the `checks` row it also
   // produces (below) is always `ok: true` for the same reason.
@@ -14526,6 +14641,7 @@ function cmdShipDryJson(opts) {
       migrationGrant: migrationGrantPayload, ciGrant: ciGrantPayloadVal, ciCure: ciCurePayloadVal, releaseOnly: releaseOnlyPayloadVal,
       baseCi: baseCiPayloadVal, dirtyOwners: dirtyOwnersPayloadVal, autonomyGate: autonomyGatePayloadVal,
       coreReview: coreReviewPayloadVal,
+      noChecks: noChecksPayloadVal,
       ...machineTrailerPayload(mode === 'squash' || mode === 'pr-pending'),
       // #591: the verified hand-off (or its refusal), so `ship --batch` puts this member's
       // Colab-Handoff trailer on its squash and words a refusal exactly as the single door does.
@@ -14575,6 +14691,7 @@ function cmdShipDryJson(opts) {
   }
 
   // ---- (a) AUTONOMY GATE — does NOT short-circuit here; an unattended caller wants the whole table ----
+  shipBindOwnerHead(opts, repoAbs, target, sess.branch); // #826
   const autonomyGate = shipAutonomyGate(doc, () => docsOnly.branchChanges(git, repoAbs, target, shipRefFor(repoAbs, sess.branch)),
     shipDoor(opts, repoAbs, sess.issues), // #525
     () => configSet.branchTuning(git, repoAbs, target, shipRefFor(repoAbs, sess.branch))); // #561
@@ -14586,7 +14703,10 @@ function cmdShipDryJson(opts) {
   const ciResultJson = shipCiCheck(repoAbs, gh, target, trunk,
     (redSha) => shipCiGrants(repoAbs, gh, sess.issues, sess.branch, trunk, redSha),
     (redSha) => shipCiCure(repoAbs, gh, target, trunk, redSha, sess.branch), sess.branch,
-    () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch)); // #711: the #482 door learns the #606 measurement
+    () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch), // #711: the #482 door learns the #606 measurement
+    (r) => shipNoChecksDoor(opts, repoAbs, gh, r, target, trunk, sess.branch)); // #826
+  const ncj = ciResultJson.noChecksVerdict;
+  if (ncj) noChecksPayloadVal = ncj.ok ? { ok: true, head: ncj.head, answerId: ncj.answerId, answeredBy: ncj.answeredBy } : { ok: false, reason: ncj.reason };
   ciGrantPayloadVal = ciGrantPayload(ciResultJson);
   ciCurePayloadVal = ciCurePayload(ciResultJson);
   releaseOnlyPayloadVal = releaseOnlyPayload(ciResultJson);
@@ -14736,6 +14856,9 @@ function cmdShipDryJson(opts) {
 
   // ---- (d) the two checks the machine-facing path was missing entirely ----
   const dryCommits = branchCommits(repoAbs, target, dryShipRef);
+
+  const forgedJson = shipForgedAnswerTrailer(repoAbs, target, dryShipRef, opts); // #826
+  if (forgedJson) checks.push({ name: SHIP_FORGED_TRAILER_ROW, ok: false, class: HUMAN_GATED, detail: forgedJson });
 
   // #87: B1b's cross-check, same rule as the prose path — only over the issues that would CLOSE.
   const dryCorr = shipguard.corroborateIssues(closeIssues, sess.branch, dryCommits);
@@ -15585,8 +15708,8 @@ function shipDoor(opts, repoAbs, issues) {
     const target = ownerAnswer.shipTarget(remote.ok ? ownerAnswer.slugFromRemoteUrl(remote.stdout) : null, issues);
     if (!opts._ownerAnswerRead || opts._ownerAnswerRead.target !== target) {
       opts._ownerAnswerRead = ownerAnswer.verifyOwnerAnswer({
-        cmd: ownerAnswer.commandFromEnv(process.env), target, now: Date.now(),
-        run: (argv) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { status: r.error ? 127 : r.status, stdout: r.stdout }; },
+        cmd: ownerAnswer.commandFromEnv(process.env), target, now: Date.now(), run: ownerAnswerRun,
+        ...(opts._ownerHead || {}), // #826: absent on --direct, where a head-bound answer is then refused
       });
     }
     oa = opts._ownerAnswerRead;
@@ -15648,10 +15771,13 @@ function shipConfirmAtTerminal(question) {
 function shipHumanDoorGo(gate, opts, what) {
   if (gate.via !== 'human') return true;
   if (gate.human.how === 'owner-answer') {
+    // #826: a ship admitted on no checks spends the SAME answer once, just before the push.
+    if (opts._noChecks) return true;
     // #790: the spend, once, right before the first write. A refused spend refuses the ship.
+    const read = opts._ownerAnswerRead || {};
     const spent = ownerAnswer.consumeOwnerAnswer({
-      cmd: ownerAnswer.commandFromEnv(process.env), target: gate.human.target, id: gate.human.answerId,
-      run: (argv) => { const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8' }); return { status: r.error ? 127 : r.status, stdout: r.stdout }; },
+      cmd: ownerAnswer.commandFromEnv(process.env), target: gate.human.target, id: gate.human.answerId, run: ownerAnswerRun,
+      head: read.head, branch: read.branch, // #826: only what the verified record carried
     });
     if (!spent.ok) {
       process.stderr.write(`✗ The owner's answer could not be spent: ${spent.reason}. Nothing was changed. Ask the owner to answer "ship" again and re-run \`colab ship --owner-answer\`, or use the human door: \`COLAB_HUMAN=1 colab ship … --answered-by "<your name>"\`.\n`);
@@ -15903,6 +16029,7 @@ function cmdShip(argv) {
 
   // ---- (a) AUTONOMY GATE — granted by the repo file, never by the caller ----
   // #345: …or the branch's diff is documentation only, computed here from git — never asserted.
+  shipBindOwnerHead(opts, repoAbs, target, sess.branch); // #826
   const autonomyGate = shipAutonomyGate(doc, () => docsOnly.branchChanges(git, repoAbs, target, shipRefFor(repoAbs, sess.branch)),
     shipDoor(opts, repoAbs, sess.issues), // #525
     () => configSet.branchTuning(git, repoAbs, target, shipRefFor(repoAbs, sess.branch))); // #561
@@ -15959,8 +16086,12 @@ function cmdShip(argv) {
   const ciResult = shipCiCheck(repoAbs, gh, target, trunk,
     (redSha) => shipCiGrants(repoAbs, gh, sess.issues, sess.branch, trunk, redSha),
     (redSha) => shipCiCure(repoAbs, gh, target, trunk, redSha, sess.branch), sess.branch,
-    () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch)); // #711: the #482 door learns the #606 measurement
+    () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch), // #711: the #482 door learns the #606 measurement
+    (r) => shipNoChecksDoor(opts, repoAbs, gh, r, target, trunk, sess.branch)); // #826
   const ciOk = ciResult.ok;
+  // #826: fixed HERE for the whole ship. B1 re-enters the door only if the table did, and must pass it
+  // again; the answer is then spent once, just before the push.
+  opts._noChecks = ciResult.noChecksVerdict && ciResult.noChecksVerdict.ok ? ciResult.noChecksVerdict : null;
   checks.push([ciResult.ok ? '✓' : '✗', ciResult.name, ciResult.detail]);
 
   // #293: advisory only — was the sha this branch was cut from actually green? Never a
@@ -16079,7 +16210,10 @@ function cmdShip(argv) {
   // issue can be reopened, but the false claim stays in trunk's immutable history, and GitHub will
   // have closed it the instant trunk was pushed. #263: gateOk joins the same list — an unticked
   // checklist with no declared remainder is exactly as unrecoverable once `Closes #N` ships.
-  const preOk = ciOk && migOk && loweringOk && treeOk && corr.ok && gateOk && decisionOk && syncResult.ok && (docsCi.applies ? docsRowOk : staleResult.ok) && headCiOk && coreOk && recOk && heavyOk;
+  const forged = shipForgedAnswerTrailer(repoAbs, target, shipRefFor(repoAbs, sess.branch), opts); // #826
+  if (forged) checks.push(['✗', SHIP_FORGED_TRAILER_ROW, forged]);
+
+  const preOk = !forged && ciOk && migOk && loweringOk && treeOk && corr.ok && gateOk && decisionOk && syncResult.ok && (docsCi.applies ? docsRowOk : staleResult.ok) && headCiOk && coreOk && recOk && heavyOk;
 
   // ---- report the table ----
   print(`ship ${shortRepo(repoAbs)} · branch ${sess.branch} → ${target}` +
@@ -16347,6 +16481,7 @@ function cmdShip(argv) {
   if (!shipHumanDoorGo(autonomyGate, opts, mode.evidenceClose
     ? `evidence-close ${sess.issues.map((n) => '#' + n).join(' ')} (${sess.branch} has nothing to merge)`
     : `squash-merge ${sess.branch} into ${target}`)) return 1;
+  if (opts._noChecks) opts.humanDoorEvidence = (opts.humanDoorEvidence || '') + humanDoor.noChecksEvidence(opts._noChecks); // #826
 
   // ---- (b3) evidence-close: the whole B0–B2 sequence is skipped, because there is nothing to merge ----
   if (mode.evidenceClose) return shipEvidenceClose({
@@ -16506,7 +16641,8 @@ function cmdShip(argv) {
     const measureB1 = () => shipCiCheck(repoAbs, gh, target, trunk,
       (redSha) => shipCiGrants(repoAbs, gh, sess.issues, sess.branch, trunk, redSha),
       (redSha) => shipCiCure(repoAbs, gh, target, trunk, redSha, sess.branch), sess.branch,
-      () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch)); // #711, same door as the table row
+      () => shipDocsOnlyCi(repoAbs, doc, target, sess.branch), // #711, same door as the table row
+      opts._noChecks ? (r) => shipNoChecksDoor(opts, repoAbs, gh, r, target, trunk, sess.branch) : null); // #826
     let ciResultB1 = measureB1();
     // #538: the table admitted this branch through a door (cure or grant) at red sha X, and B1 —
     // seconds later, at the SAME red sha — refused. Nothing the door judges moved (trunk's head is
@@ -16520,6 +16656,17 @@ function cmdShip(argv) {
       warn(`  B1: the ${tableDoor} admitted this branch in the table at ${target}@${shortSha(ciResult.redSha)} but refused on the re-check at the same sha — re-measuring once (a failed read refuses).`);
       ciWait.sleepSync(B1_REMEASURE_MS);
       ciResultB1 = measureB1();
+    }
+    if (opts._noChecks) {
+      // #826: admitted on "no checks", so it must still BE that — a check that appeared since, or any
+      // other way through, aborts. The record never says nothing ran over a ship that saw one run.
+      const again = ciResultB1.noChecksVerdict;
+      if (!again || !again.ok || again.head !== opts._noChecks.head || again.answerId !== opts._noChecks.answerId) {
+        cleanupEphemeral();
+        process.stderr.write(`✗ B1: the table passed this on no checks (#826) and the re-check does not — aborting before merge. Nothing pushed, the owner's answer is not spent. (${ciResultB1.detail})\n  See what the rows read now: \`colab ship --branch ${sess.branch} --owner-answer --dry\`.\n`);
+        return 1;
+      }
+      opts._noChecks = again;
     }
     if (!ciResultB1.ok) {
       cleanupEphemeral();
@@ -16664,7 +16811,8 @@ function cmdShip(argv) {
     (publicOmit ? (m) => print(`  ${m}`) : warn)(`Machine trailer ${machineTrailerSummary(trailerDecision)}`);
   }
   const machineLine = trailerDecision.line;
-  const ciTrailerLines = [ciTrailer, adoptTrailer, shipHandoff.handoffTrailer(sess.handoff), machineLine].filter(Boolean);
+  const answerTrailer = opts._noChecks ? noChecks.answerTrailer(opts._noChecks) : null; // #826
+  const ciTrailerLines = [ciTrailer, answerTrailer, adoptTrailer, shipHandoff.handoffTrailer(sess.handoff), machineLine].filter(Boolean);
   if (opts.message) {
     // --message overrides the subject/body, but Closes is spliced in as its own paragraph — never
     // concatenated. Appending it welded ` — Closes #N` onto whatever the message ended with, which
@@ -16673,7 +16821,7 @@ function cmdShip(argv) {
     for (const tl of ciTrailerLines) {
       if (commitMsg.toLowerCase().includes(tl.toLowerCase())) continue;
       const lastLine = commitMsg.split('\n').pop().trim();
-      commitMsg += (/^(?:Co-authored-by|Signed-off-by|Claude-Session|Reviewed-by|CI-Grant|CI-Cure|CI-Release-Only|Colab-Adopted|Colab-Handoff|Machine):\s*\S/i.test(lastLine) ? '\n' : '\n\n') + tl;
+      commitMsg += (/^(?:Co-authored-by|Signed-off-by|Claude-Session|Reviewed-by|CI-Grant|CI-Cure|CI-Release-Only|CI-Owner-Answer|Colab-Adopted|Colab-Handoff|Machine):\s*\S/i.test(lastLine) ? '\n' : '\n\n') + tl;
     }
   } else {
     // Preserve the branch's crafted commit (subject + footers); insert Closes/Refs above the footers.
@@ -16758,6 +16906,13 @@ function cmdShip(argv) {
     }
   }
 
+  const forgedB1 = noChecks.trailerProblem(commitMsg, answerTrailer); // #826
+  if (forgedB1) {
+    cleanupEphemeral(); cleanupTarget();
+    process.stderr.write(`✗ B1: ${forgedB1}. Nothing pushed.\n  Reword it, push, then re-run \`colab ship --branch ${sess.branch}\`.\n`);
+    return 1;
+  }
+
   // #322: the target's tip BEFORE the squash lands, so B2 can put it back if the push is rejected.
   // Read as a full sha (not `--short`) because it is used as a reset destination, not as prose.
   const preMergeSha = git.git(['rev-parse', 'HEAD'], targetDir).stdout;
@@ -16787,6 +16942,30 @@ function cmdShip(argv) {
   const mergeSha = git.git(['rev-parse', 'HEAD'], targetDir).stdout;
   print(`  committed ${sha}: ${commitMsg}`);
 
+  // #826: what a commit hook left is re-read; on no checks the squash must sit on the trunk tip the
+  // door measured and hold exactly the accepted head's tree. Only then is the answer spent — once.
+  const written = git.git(['log', '-1', '--format=%B', mergeSha], targetDir);
+  let answerRefusal = written.ok ? noChecks.trailerProblem(written.stdout, answerTrailer) : 'could not read the commit just made';
+  if (!answerRefusal && opts._noChecks) {
+    const at = (ref) => git.git(['rev-parse', '--verify', '-q', ref], targetDir).stdout;
+    if (at(`${mergeSha}^`) !== opts._noChecks.trunkSha) answerRefusal = `the squash does not sit on ${target}@${shortSha(opts._noChecks.trunkSha)}, the tip the owner's answer was checked against`;
+    else if (!at(`${mergeSha}^{tree}`) || at(`${mergeSha}^{tree}`) !== at(`${opts._noChecks.head}^{tree}`)) answerRefusal = `the squash is not the tree the owner accepted (head ${shortSha(opts._noChecks.head)}) — a hook or a merge changed it`;
+    else {
+      const read = opts._ownerAnswerRead || {};
+      const spent = ownerAnswer.consumeOwnerAnswer({
+        cmd: ownerAnswer.commandFromEnv(process.env), target: opts._noChecks.answerTarget, id: opts._noChecks.answerId,
+        head: read.head, branch: read.branch, run: ownerAnswerRun,
+      });
+      if (!spent.ok) answerRefusal = `the owner's answer could not be spent: ${spent.reason} — ask the owner to answer "ship" again`;
+    }
+  }
+  if (answerRefusal) {
+    const rolled = git.git(['rev-parse', 'HEAD'], targetDir).stdout === mergeSha && git.git(['reset', '--hard', preMergeSha], targetDir).ok;
+    process.stderr.write(`✗ B1: ${answerRefusal}. ${rolled ? `${target} rolled back to ${shortSha(preMergeSha)}` : `${target} is committed locally at ${sha} — reset it to ${shortSha(preMergeSha)} by hand`}; nothing pushed.\n  Fix what it names, then re-run \`colab ship --branch ${sess.branch} --owner-answer\`.\n`);
+    cleanupEphemeral(); cleanupTarget();
+    return 1;
+  }
+
   // ---- (e) B2: push the target with COLAB_SHIP=1 (the sanctioned-path signal for pre-push-guard) ----
   print(`B2: pushing ${target} …`);
   assertNotOwnerBranch(repoAbs, target); // #394: last line before the push
@@ -16813,6 +16992,7 @@ function cmdShip(argv) {
     if (rolled) {
       process.stderr.write(`  ${target} rolled back to ${shortSha(preMergeSha)} — the merge did NOT land, locally or on ${shipRemote}.\n`);
       process.stderr.write(`  Nothing is lost: ${sess.branch} still carries the work. Re-run \`colab ship\` (B0 re-syncs first).\n`);
+      if (opts._noChecks) process.stderr.write(`  The owner's answer ${opts._noChecks.answerId} is SPENT (#826): ask the owner to answer "ship" again before re-running.\n`);
     } else {
       process.stderr.write(`  ${target} is committed locally at ${sha} and NOT pushed, and could not be rolled back automatically.\n`);
       process.stderr.write(`  Put the checkout back before anything else reads it, then re-run \`colab ship\`:\n`);
@@ -17978,7 +18158,7 @@ function cmdShipBatch(opts) {
       [shipHandoff.handoffTrailer(m.report.handoff), machineLine, shipBatch.memberTrailer({ ref, branch: m.branch, sha: m.sha })].filter(Boolean));
     const coverage = msg ? shipguard.closesCoverage({ message: msg, closeIssues, refsIssues, commits: branchCommits(repoAbs, trunkRef, m.sha) }) : { ok: false, missing: [] };
     const inherited = msg && refsIssues.length ? squash.inheritedClosingKeywordConflicts(msg, refsIssues) : [];
-    if (!msg || !coverage.ok || inherited.length) {
+    if (!msg || !coverage.ok || inherited.length || noChecks.trailerProblem(msg)) { // #826: a batch writes no answer trailer
       git.git(['reset', '--hard', 'HEAD'], dir);
       dropped.push({ branch: m.branch, sha: m.sha, cls: 'message', why: !msg ? 'no commit of its own to take a squash subject from' : 'its composed message does not close exactly what it claims — ship it alone to see why' });
       continue;

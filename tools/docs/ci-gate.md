@@ -379,7 +379,8 @@ the same rule as GitHub runs (tools/lib/git.js `summarizeRunsForCommit`):
 - `pending` has not finished, so it is not green yet.
 - Only `success` counts as green. `failure`, `error` and `warning` are all red.
 - A `skipped` context beside one that can verify the code does not decide the sha (#688, as above).
-- A commit with no status reads `none`.
+- A commit with no status reads `none`. Forgejo 15 answers it with `"statuses": null` and
+  `"total_count": 0` (#826).
 - A failed read is never green: no response, an HTTP error, unparseable JSON, or more statuses
   than ten pages.
 
@@ -412,8 +413,8 @@ expectations as the GitHub adapter.
 
 | Row | On a Forgejo remote |
 |---|---|
-| trunk CI green, and B1's re-check before the merge | trunk's remote head, by commit status. A finished red still goes through the red-trunk doors (release-only, cure rule, ci-grant), with their evidence read from commit statuses. What a status cannot supply (steps, an attempt count, a `gh workflow run`) makes that door refuse with its reason: see [red-trunk.md, *On a Forgejo remote*](red-trunk.md#on-a-forgejo-remote--the-same-three-doors-evidence-from-commit-statuses-765) (#765). The trunk row also sets aside, and names in its detail, what GitHub's verifying-runs rule would (#781): a context whose workflow (the part of the context before ` / `) is in `ship-ignore-workflows`, or outside `ship-gate-workflows` when that list is declared; and a failed run of a **tag** push (a release workflow that runs only on tag pushes lands its status on the commit the tag points at, which is not the branch's verdict). A status cannot say tag from branch, so the run's ref is read from the runs API and, failing that, its short ref is looked up among the remote's tags and branches; a run whose ref cannot be told (or that shares its workflow with a branch run at the sha) stays red, and the detail says so. Only the name rules apply to a forge: its verdict has never filtered on event. The GitHub-only doors are not offered: by-commit re-read, docs-only tip, batch substitute, tree-green citation, no-workflow trunk. A failed read is `SELF_CLEARING`. |
-| branch run contains current base (#395) | the branch head's commit status, through the same method. A branch behind trunk is `stale-base`. An unreadable status refuses as `unread`. |
+| trunk CI green, and B1's re-check before the merge | trunk's remote head, by commit status. A finished red still goes through the red-trunk doors (release-only, cure rule, ci-grant), with their evidence read from commit statuses. What a status cannot supply (steps, an attempt count, a `gh workflow run`) makes that door refuse with its reason: see [red-trunk.md, *On a Forgejo remote*](red-trunk.md#on-a-forgejo-remote--the-same-three-doors-evidence-from-commit-statuses-765) (#765). The trunk row also sets aside, and names in its detail, what GitHub's verifying-runs rule would (#781): a context whose workflow (the part of the context before ` / `) is in `ship-ignore-workflows`, or outside `ship-gate-workflows` when that list is declared; and a failed run of a **tag** push (a release workflow that runs only on tag pushes lands its status on the commit the tag points at, which is not the branch's verdict). A status cannot say tag from branch, so the run's ref is read from the runs API and, failing that, its short ref is looked up among the remote's tags and branches; a run whose ref cannot be told (or that shares its workflow with a branch run at the sha) stays red, and the detail says so. Only the name rules apply to a forge: its verdict has never filtered on event. The GitHub-only doors are not offered: by-commit re-read, docs-only tip, batch substitute, tree-green citation, no-workflow trunk. The owner-answer door on a repo with no checks (#826) **is** offered. A failed read is `SELF_CLEARING`. |
+| branch run contains current base (#395) | the branch head's commit status, through the same method. A branch behind trunk is `stale-base`. An unreadable status refuses as `unread`. A head with **no** status passes only where neither its tree nor trunk's defines CI (#826): otherwise a check has not reported, and the row refuses. |
 | branch CI green at its head (#682) | the same read, judged on its own: a failing context refuses `HUMAN_GATED` and is named; a context still running is not ready (`SELF_CLEARING`) and the row names the `colab ci-wait` to run. A head with no status adds no row: Branch CI's `none` governs it, as on GitHub. On GitHub the row appears only for a head whose run finished red (#691), or where a workflow that should have run there has none (#723); a running or green head adds none, and code-ship B1a reads the class through `colab ci-wait`. |
 | tracker writes after the push (🚢 evidence, group-label and container teardown, PR close) | skipped. One `B4:` line names the issues the adopter's tracker should close. Skipping never fails the ship. |
 
@@ -466,6 +467,50 @@ file:
   measurement on Forgejo.
 - **The CI read is still the commit status.** Whatever the file is, `colab ship` judges trunk and
   the branch by the combined commit status (above), so a job's context name is what a reader sees.
+
+## No checks — the owner's verified answer (#826)
+
+A small or new repo with no CI at all can never draw a green run, so nothing could ever land there.
+`colab ship --owner-answer` passes trunk's CI row — that row only — when **all** of these hold, and
+refuses on any one that cannot be read:
+
+- the trunk row reads `none` (#482 and #711 are tried first, and then the answer is not needed);
+- the commit ship would squash is the branch's head on the remote, contains trunk's tip, and changes
+  something;
+- **no CI is defined** on trunk or on the branch: nothing in `.github/workflows`, `.forgejo/workflows`
+  or `.gitea/workflows`, no `.woodpecker*`, `.circleci/`, `.gitlab-ci.yml`, `Jenkinsfile`,
+  `.drone.yml`, `.travis.yml`, `azure-pipelines.yml` or `bitbucket-pipelines.yml`, and no
+  `ship-gate-workflows` in trunk's `project.yml`;
+- **nothing ran or reported** at either commit: zero workflow runs, check runs and commit statuses
+  (on a forge, commit statuses), of any colour;
+- the head was committed longer ago than the empty-read grace, so a system outside the repo has had
+  time to report;
+- the answer is verified, for this target, unexpired and unconsumed, and its record adds `head` (the
+  full sha), `branch` and `accepts: ["no-checks"]`;
+- ship pushes to the repository `origin` names, which is the one the answer is about.
+
+A repo with workflow files and **no runner** is not this case. Its runs never start, which cannot be
+told from a slow queue, so it is refused: register a runner, or a person lands the change outside
+this door. A CI system that leaves no file in the repo and reports nothing cannot be detected at all.
+
+The answer is spent once, just before the push — whichever gate opened autonomy — after colab has
+re-read the commit it made: it must sit on the trunk tip that was checked and hold exactly the
+accepted head's tree. A pause or a failed commit hook leaves the answer unspent; a failed push does
+not, and needs a new answer. The squash carries
+`CI-Owner-Answer: no-checks head <sha> answer <id> by <name>` (on a forge, the only record); ship
+refuses a message that holds such a line it did not write. B1 re-runs every condition, and a check
+that appeared since the table aborts the ship.
+
+**The service contract.** colab asks with `--head <sha> --branch <name>`, plus `--needs no-checks`
+when neither tree defines CI, and repeats the call without them if the service rejects it. A service
+holding a head or branch for an answer must return it, asked for or not, and sets `accepts` from the
+question the owner saw, never by echoing the request. An answer naming another head or branch is
+refused by every door, `--direct` included. A service that returns none keeps the #790 autonomy door
+and never opens this one.
+
+**Trust limit.** Whoever can set `COLAB_OWNER_ANSWER_CMD` chooses the service; colab does not verify
+the owner's proof itself (#790). An agent must not point it anywhere else, and the answer id in the
+record can be audited at the service.
 
 ## Docs-only — no CI wait (#606)
 

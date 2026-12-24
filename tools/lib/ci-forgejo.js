@@ -419,10 +419,18 @@ function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
   return out;
 }
 
+/**
+ * #826: Forgejo (v15, `GetCombinedCommitStatusByRef`) answers a commit that has NO status with an
+ * empty struct — `{"total_count": 0, "statuses": null, …}` — which is `none`, not an unread commit.
+ * Exactly that shape; a missing list with any other count stays unread.
+ */
+const isEmptyStatus = (p) => !!p && p.statuses === null && p.total_count === 0;
+
 /** The status rows for `sha` from a sequence of combined-status pages, or null when any page failed. Pure. */
 function rowsFromPages(sha, pages) {
   const rows = [];
   for (const p of pages) {
+    if (isEmptyStatus(p)) continue;
     if (!p || !Array.isArray(p.statuses)) return null;
     for (const st of p.statuses) rows.push(statusRow(sha, st));
   }
@@ -515,6 +523,19 @@ function create(repoAbs, eng) {
   };
   const rowsAt = (full, o) => { const r = readAt(full, o); return r ? r.rows : null; };
 
+  /** #826: how many commit statuses sit at a full sha (0 = none at all), or null when unread. */
+  const statusCountAt = (sha) => {
+    const full = fullOf(sha);
+    if (!full) return null;
+    const r = httpGet(`${base}/commits/${full}/status?page=1&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+    if (r.status !== 200) return null;
+    let j;
+    try { j = JSON.parse(r.body); } catch (_) { return null; }
+    if (!j || typeof j !== 'object' || typeof j.total_count !== 'number') return null;
+    if (isEmptyStatus(j) || (Array.isArray(j.statuses) && !j.statuses.length && j.total_count === 0)) return 0;
+    return Array.isArray(j.statuses) && j.statuses.length ? j.statuses.length : null;
+  };
+
   /** #781: 'tag' | 'branch' | null for one workflow run — from its full ref, else its short `prettyref` against the remote's refs. */
   let _refs; // lazily: { tags:Set, heads:Set } | null
   const remoteRefs = () => {
@@ -555,6 +576,7 @@ function create(repoAbs, eng) {
     kind: 'forgejo',
     repo: repoAbs,
     engine: eng,
+    statusCountAt,
 
     /**
      * The CI verdict at `sha` (tracker contract, #678). `branch` is accepted and ignored: a commit

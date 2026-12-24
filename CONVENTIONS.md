@@ -927,7 +927,7 @@ classes, the bounded wait, the one re-run) is the CLI's:
 
 ### Docs-only — no CI wait (#606)
 
-A change that touches only documentation does not wait for CI — the one exception to
+A change that touches only documentation does not wait for CI — an exception to
 invariant 3 of [the CI contract](#what-ship-reads--the-ci-contract-607). Which paths count, and
 how the CLI decides: [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#docs-only--no-ci-wait-606).
 
@@ -2155,8 +2155,13 @@ the repo's business; these four invariants hold whatever it runs (#635):
    as "the latest run".
 3. **[Hard C7.contract.03 — refuse: a landing whose branch head has no finished green result]**
    A branch lands only on its own green, at its own head
-   ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314)); a documentation-only
-   change is the one exception ([*Docs-only*](#docs-only--no-ci-wait-606)).
+   ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314)). Two exceptions: a
+   documentation-only change ([*Docs-only*](#docs-only--no-ci-wait-606)), and a repo with **no
+   checks** — no CI defined on trunk or the branch, nothing run or reported at either — on the
+   owner's verified answer for that branch and head, saying they accept that nothing tests it
+   ([mechanics](tools/docs/ci-gate.md#no-checks--the-owners-verified-answer-826), #826). No flag,
+   environment variable or `autonomy:` grant passes it alone, and a red, running, unread or missing
+   run is never passed.
 4. **`project.yml` declares what CI a repo has**:
    [`ship-gate-workflows`](project.schema.md#ship-gate-workflows-ship-ignore-workflows--optional)
    names the workflows whose runs are its CI; absent, the runs that pushes and pull requests
