@@ -13543,10 +13543,12 @@ function baseCiAdvisory(repoAbs, gh, base, branch) {
   if (!mb.ok || !mb.stdout) return null;
   const baseSha = mb.stdout.trim();
 
-  const ownRun = git.ghRunForSha(repoAbs, branch);
+  // #832: read the same rows the verdict COUNTS — a policy-set-aside run (ship-ignore-workflows, or a
+  // workflow outside ship-gate-workflows) is not a red, so the advisory never grades the base on one.
+  const ownRun = git.ghRunForSha(repoAbs, branch, undefined, undefined, { verifying: verifyingPolicy(repoAbs, branch) });
   if (ownRun && ownRun.sha === baseSha) return null; // zero divergence — shipCiCheck already asks this exact question
 
-  const baseRun = git.ghRunForCommit(repoAbs, baseName, baseSha);
+  const baseRun = git.ghRunForCommit(repoAbs, baseName, baseSha, undefined, { verifying: verifyingPolicy(repoAbs, baseName) });
   if (!baseRun) return null;
   const verdict = baseCiVerdict.classify(baseRun, ownRun);
   if (!verdict.severity) return null;
@@ -17861,7 +17863,11 @@ function cmdShipBatch(opts) {
         ...(handoffs[b] ? { handoff: handoffs[b] } : {}) });
       report = rep.body;
       files = branchChangedFiles(repoAbs, trunkRef, refs.remoteSha);
-      ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch: b }) : git.ghRunForSha(repoAbs, b), workflowsFiringAt(repoAbs, refs.remoteSha, b).length > 0);
+      // #832: the member's own head is graded on the rows splitVerifying COUNTS — a run policy sets
+      // aside (ship-ignore-workflows, or a workflow outside ship-gate-workflows) never decides it.
+      // A single ship of the same branch/head already reads this way (shipStaleBaseCheck's
+      // `verifying: verifyingPolicy`), so the member class and the single verdict now agree.
+      ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch: b, policy: verifyingPolicy(repoAbs, b) }) : git.ghRunForSha(repoAbs, b, undefined, undefined, { verifying: verifyingPolicy(repoAbs, b) }), workflowsFiringAt(repoAbs, refs.remoteSha, b).length > 0);
       const el = rep.error ? { ok: false, why: rep.error }
         // #591: a refused hand-off is worded as the single door words it — the same reason, the same detail.
         : (report && report.handoff && !report.handoff.ok) ? { ok: false, why: `Refusing --handoff: ${report.handoff.detail}` }
@@ -18566,10 +18572,11 @@ Wait for CI and exit with its outcome. The ONE way to wait for a run: never hand
                   when the target is trunk, the branch bound for any other branch, the larger
                   for a bare run id; 15m while the repo has no CI history. Skills omit it.
 
-Polls at 0s, then +30s, +60s, +120s, +120s … until the deadline (a repo whose CI bound is past 15m
-gets the same schedule stretched in proportion — never a faster one). Every poll after the first is a
-conditional request (If-None-Match); a 304 is not counted against the REST rate limit. After two
-304s in a row, and on the last poll before the deadline, it re-reads unconditionally: a stale ETag
+Polls at 0s, then +30s, +60s, +120s, +120s … until the deadline — the step is capped at 120s
+whatever the bound, so a run that finishes is seen within a step even on a slow repo (#831). Every
+poll after the first is a conditional request (If-None-Match); a 304 is not counted against the REST
+rate limit. After two 304s in a row, and on the last poll before the deadline, it re-reads
+unconditionally: a stale ETag
 can cost one paid call, never the whole wait (#505). A 15-minute run costs about 10 requests. One wait per run per checkout: a second waiter is refused.
 
 Exit codes — branch on these, never on the text:
@@ -18956,7 +18963,7 @@ the measured p95 a repo will wait. Every bound:
   wedged-run age        factor × the longer wait, never above 6h
   empty-read grace      factor × push→run p95, never below 2m
   zero-jobs floor       2m (not measurable from the run list)
-  poll backoff          30/60/120s, stretched in proportion to a wait past 15m — never faster
+  poll backoff          30/60/120s, capped at 120s whatever the wait — only the deadline grows (#831)
 
 The profile is cached per checkout for a day (<git common dir>/colab-ci-profile.json;
 COLAB_CI_PROFILE_TTL seconds overrides, 0 = no cache and no read: the bootstrap). The bounds are

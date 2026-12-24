@@ -62,8 +62,9 @@ const PLATFORM_FLOOR_SEC = ciVerdict.ZERO_JOBS_AGE_FLOOR_MINUTES * 60;
 /**
  * Today's values, exactly — what a repo with no history gets, built from the constants that hold
  * them rather than restated. The 6 h wedge age is also a CAP: it is the hosted-runner job limit, so
- * measurement may only lower it (a safety limit a repo may only tighten, epic #558). Likewise the
- * 30/60/120 s poll schedule is a REST-quota floor — measurement may only stretch it.
+ * measurement may only lower it (a safety limit a repo may only tighten, epic #558). The 30/60/120 s
+ * poll schedule is a REST-quota floor (#559) and also a CAP (#831): a longer deadline never stretches
+ * the step, so a finished run is seen within a step on any repo.
  */
 const BOOTSTRAP = Object.freeze({
   branchWaitSec: 15 * 60,
@@ -73,6 +74,13 @@ const BOOTSTRAP = Object.freeze({
   zeroJobsFloorSec: PLATFORM_FLOOR_SEC,
   scheduleSec: ciWait.DEFAULT_SCHEDULE_SEC,
 });
+
+/**
+ * The cap on the step between two reads (#831): the largest bootstrap step, 120 s. The step is a
+ * REST-quota floor (#559) AND a ceiling — a deadline that grows with a slow repo must not stretch it,
+ * or a run that finishes sits unnoticed for minutes. Derived from the schedule, never restated.
+ */
+const MAX_STEP_SEC = Math.max(...BOOTSTRAP.scheduleSec);
 
 /**
  * `ci-wait-factor: <number ≥ 1>` — absent → 2. A malformed value falls back to the documented
@@ -231,10 +239,14 @@ function boundFor(k, factor, bootstrapSec) {
   return { sec: ceilMinute(PLATFORM_FLOOR_SEC + factor * k.p95Sec), basis: 'measured' };
 }
 
-/** The schedule for a bound: 30/60/120 s stretched in proportion to a bound past 15 min, never shrunk. */
-function scheduleFor(boundSec) {
-  const k = Math.max(1, boundSec / BOOTSTRAP.branchWaitSec);
-  return BOOTSTRAP.scheduleSec.map((s) => Math.round(s * k));
+/**
+ * The schedule for a bound: always 30/60/120 s (#831). The step is a REST-quota floor (#559) and also
+ * a CAP — a deadline that grows with a slow repo must not stretch it, or a run that finishes is
+ * noticed a step late. Only the deadline grows with the repo's CI; the step stays.
+ * `boundSec` is kept in the signature (the schedule is a function of the bound) but no longer read.
+ */
+function scheduleFor(_boundSec) {
+  return BOOTSTRAP.scheduleSec;
 }
 
 /**
@@ -283,6 +295,6 @@ function kindFor({ branch = null, trunk = null, onTrunk = null } = {}) {
 }
 
 module.exports = {
-  FACTOR_KEY, DEFAULT_FACTOR, MIN_SAMPLES, WINDOW_DAYS, MAX_SHA_READS, SHA_BATCH, PLATFORM_FLOOR_SEC, BOOTSTRAP,
+  FACTOR_KEY, DEFAULT_FACTOR, MIN_SAMPLES, WINDOW_DAYS, MAX_SHA_READS, SHA_BATCH, PLATFORM_FLOOR_SEC, BOOTSTRAP, MAX_STEP_SEC,
   parseFactor, isGuardSkip, isTrunkCandidate, jobReadShas, jobsFromSuites, shaDurations, profile, thresholds, scheduleFor, kindFor,
 };

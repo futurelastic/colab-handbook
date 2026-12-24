@@ -2896,7 +2896,7 @@ Reworded units, one bullet each. Row key changed: C6.rel.111 (the moved sentence
 |---|---|---|---|---|---|---|
 | S1.ciwaitfactor.01 | default |  | Every CI wait bound is measured from the repo's own CI history; the factor is the only declared part. | only declared part of it (#559) | project.schema.md | #559 |
 | S1.ciwaitfactor.02 | default |  | With too few samples a bound stays on its bootstrap value, the pre-#559 value exactly. | A kind with too few samples stays on its | project.schema.md | #559 |
-| S1.ciwaitfactor.03 | default |  | The 6 h wedge cap and the 30/60/120 s schedule are safety limits measurement may only tighten. | are safety limits measurement may only tighten | project.schema.md | #559 |
+| S1.ciwaitfactor.03 | default |  | The 6 h wedge cap and the 30/60/120 s schedule are safety limits measurement may only tighten; the 120 s poll step is also a ceiling, so a longer deadline never stretches it (#831). | are safety limits measurement may only tighten | project.schema.md | #559, #831 |
 | S1.ciwaitfactor.04 | default |  | `colab ship` reads the cached profile only; a verdict never waits on a history fetch. | a verdict never waits on a history fetch | project.schema.md | #559 |
 | S1.ciwaitfactor.05 | hard | tools/lib/ci-profile.js::must be a number ≥ 1 | A malformed `ci-wait-factor` fails the audit; the tools use the default 2 and say so. | a bad value never produces a different behaviour | project.schema.md | #559 |
 

@@ -16,6 +16,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const cw = require('./ci-wait');
+const cp = require('./ci-profile');
 
 function clock() {
   let t = 1_000_000;
@@ -40,6 +41,55 @@ test('#682 forgePoll: a forge summary becomes a poll — no ETag, its state; a f
 
 test('delayFor: 0 first, then 30 → 60 → 120, and 120 repeats', () => {
   assert.deepStrictEqual([0, 1, 2, 3, 4, 9].map((i) => cw.delayFor(i)), [0, 30, 60, 120, 120, 120]);
+});
+
+// #831: the step is capped whatever the deadline, so a finished run on a slow repo is seen at once.
+test('#831: a 152-minute wait polls at the 120 s cap, and a run that finishes is seen within one step', () => {
+  const sched = cp.scheduleFor(152 * 60);
+  assert.deepStrictEqual(sched, [30, 60, 120], 'the schedule no longer stretches with the bound');
+  assert.ok(sched.every((s) => s <= cp.MAX_STEP_SEC));
+  for (const finishSec of [1, 30, 60, 119, 120, 121, 210, 600, 3600, 9000, 9119]) {
+    const c = clock();
+    const start = c.at();
+    const res = cw.waitLoop({
+      now: c.now, sleep: c.sleep, deadlineSec: 152 * 60, schedule: sched,
+      poll: () => ok(c.at() - start >= finishSec * 1000 ? 'green' : 'pending'),
+    });
+    assert.strictEqual(res.outcome, 'GREEN', `finish at ${finishSec}s`);
+    const lateMs = (c.at() - start) - finishSec * 1000;
+    assert.ok(lateMs <= cp.MAX_STEP_SEC * 1000, `finish at ${finishSec}s was seen ${lateMs}ms late`);
+  }
+});
+
+test('#831: a stale validator adds at most two polls — a finished run is seen within three', () => {
+  const c = clock();
+  const start = c.at();
+  const finishSec = 400;
+  const events = [];
+  const res = cw.waitLoop({
+    now: c.now, sleep: c.sleep, deadlineSec: 152 * 60, schedule: cp.scheduleFor(152 * 60),
+    // Every conditional poll answers 304 (a validator that never changes); only the forced read sees truth.
+    poll: (etag) => (etag ? { kind: 'not-modified', status: 304 } : ok(c.at() - start >= finishSec * 1000 ? 'green' : 'pending', '"stale"')),
+    onPoll: (p) => events.push({ at: p.elapsedMs, state: p.state }),
+  });
+  assert.strictEqual(res.outcome, 'GREEN');
+  const green = events.findIndex((e) => e.state === 'green');
+  const atFinish = events.findIndex((e) => e.at >= finishSec * 1000);
+  assert.ok(green >= atFinish && green - atFinish <= 2, `seen within three polls of the finish: ${JSON.stringify(events)}`);
+});
+
+test('#831: a full 152-minute wait costs 79 polls, 27 of them paid — the issue\'s numbers', () => {
+  const c = clock();
+  let paid = 0;
+  const res = cw.waitLoop({
+    now: c.now, sleep: c.sleep, deadlineSec: 152 * 60, schedule: cp.scheduleFor(152 * 60),
+    // A 304 is free; only the first read and every forced re-read (no If-None-Match) is paid.
+    poll: (etag) => { if (!etag) paid++; return etag ? { kind: 'not-modified', status: 304 } : ok('pending', '"e"'); },
+  });
+  assert.strictEqual(res.outcome, 'TIMEOUT');
+  assert.strictEqual(res.polls, 79);
+  assert.strictEqual(res.forced, 26);
+  assert.strictEqual(paid, 27, 'the first read plus every forced re-read is paid');
 });
 
 test('a 15-minute run costs well under 40 calls — the issue\'s done-when', () => {

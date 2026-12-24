@@ -32,7 +32,7 @@ declaration (`ci` stays not-a-field). Only the patience is.
 | wedged-run age (`colab ship`) | factor × the longer wait, never above 6 h | 6 h |
 | empty-read grace (`colab ship`) | factor × the trunk push → run p95, never below 2 min | 10 min |
 | zero-jobs floor | a documented default | 2 min |
-| poll backoff | 30/60/120 s, stretched in proportion to a wait past 15 min | 30/60/120 s |
+| poll backoff | 30/60/120 s, capped at 120 s whatever the deadline (#831) | 30/60/120 s |
 
 - **The 2-minute term** is the platform's job-materialization window (ci-verdict's zero-jobs
   floor). It is the one constant that is not about the repo, and it keeps a 20-second CI from
@@ -44,7 +44,8 @@ declaration (`ci` stays not-a-field). Only the patience is.
   defer (exit 3), never a verdict.
 - **Safety limits only tighten.** The 6 h wedge age is the hosted-runner job limit, so
   measurement may lower it and never raise it. The 30/60/120 s schedule is a REST-quota
-  floor, so measurement may stretch it and never speed it up.
+  floor, so measurement may never speed it up; it is also capped at 120 s (#831), so
+  measurement may not stretch it either.
 - **The zero-jobs floor is not derived.** The run list carries no queue signal:
   `run_started_at` equalled `created_at` on every row measured. Sampling the jobs API would
   cost about 10 calls per refresh, for a value that only ever delays one signal by two
@@ -103,3 +104,19 @@ that covered only 25 shas. The cache version moved to 2, so profiles taken from 
 read again. Branch runs are not read: their guard fires only on a ref's first push at an
 already-tested sha, which `colab`'s claim refs (#550) no longer produce.
 
+## Amendment — the poll step is capped, only the deadline grows (#831)
+
+**What broke.** The schedule stretched with the wait bound: 30/60/120 s scaled in proportion to
+`boundSec / 15 min`. The bound is a deadline for the worst case — 2 min + factor × p95 — not the
+expected duration, so a slow repo got a long step. On one measured repo (branch p95 74 m 56 s) the
+branch wait was 152 min and the schedule `304/608/1216 s`: reads fell at about +0, +5, +15 and
++35 min and then every 20 min. Three branches finished green and were still being waited on 10 to
+13 minutes later; with a 1216 s step, a 304 that keeps the last state for two reads (#505) can add
+about 40 minutes more. A finished branch can miss an open landing window.
+
+**The cap.** The step is a REST-quota floor (#559) and also a ceiling: `scheduleFor` returns
+30/60/120 s at every bound, and only the deadline grows with the repo's CI. `MAX_STEP_SEC` (120 s)
+is derived from the schedule, never restated. The cost is small: conditional reads answered 304 are
+free, and at most every third read is unconditional. A full 152-minute wait is 79 polls, 27 of them
+paid when the others answer 304 (`ci-wait.test.js`), against 10 and 4 before. On a Forgejo remote no
+read is conditional, so all 79 are full reads against that forge, not GitHub's quota.

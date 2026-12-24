@@ -327,6 +327,11 @@ function appendTrailers(msg, lines) {
  *   pending             a run is still in flight → not joinable yet
  *   red                 a run finished not-green → never joins; it goes back to its implementer
  * `summary` is git.summarizeRunsForCommit's shape (null = the read failed → pending, never green).
+ *
+ * #832: the CALLER must pass a summary already narrowed by the verifying policy
+ * (`{ verifying: verifyingPolicy(repoAbs, branch) }`) — a run policy sets aside
+ * (ship-ignore-workflows, or a workflow outside ship-gate-workflows) is not a red and must not
+ * decide this class. `tools/colab`'s member selection reads it that way, the same as a single ship.
  */
 function branchCiClass(summary, canArrive) {
   if (!summary) return 'pending';

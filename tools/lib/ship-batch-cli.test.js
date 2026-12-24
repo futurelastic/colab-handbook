@@ -86,14 +86,18 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     '  if [ -z "$SHA" ]; then echo "[]"; exit 0; fi',
     '  ST=completed; CO=success; AT=1; UP=',
     `  if [ -f "${statusDir}/$KEY" ]; then read ST CO AT UP < "${statusDir}/$KEY"; fi`,
-    '  if [ "$ST" = "none" ]; then echo "[]"; exit 0; fi',
-    // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
-    '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
-    // #794: extra run rows beside the CI row — a batch head with more than one workflow (fx.setExtra)
-    `  EXTRA=""; if [ -f "${extraDir}/$KEY" ]; then EXTRA=",$(cat "${extraDir}/$KEY")"; fi`,
-    // #833: the CI row's timestamps; `fx.setStamps` replaces them (a re-run of an old run)
-    `  STAMPS='"createdAt":"2099-01-01T00:00:00Z"'; if [ -f "${stampDir}/$KEY" ]; then STAMPS=$(cat "${stampDir}/$KEY"); fi`,
-    '  echo "[{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",$STAMPS$UPJ}$EXTRA]"',
+      // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
+      '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
+      // #833: the CI row's timestamps; `fx.setStamps` replaces them (a re-run of an old run)
+      `  STAMPS='"createdAt":"2099-01-01T00:00:00Z"'; if [ -f "${stampDir}/$KEY" ]; then STAMPS=$(cat "${stampDir}/$KEY"); fi`,
+      // #832: the CI row is omitted when its status is `none`, so a head can carry ONLY the extras
+      // (the runs policy sets aside); extras are emitted regardless. `none` + no extras still reads [].
+      '  ROWS=""',
+      '  if [ "$ST" != "none" ]; then ROWS="{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",$STAMPS$UPJ}"; fi',
+      // #794: extra run rows beside the CI row — a batch head with more than one workflow (fx.setExtra)
+      `  if [ -f "${extraDir}/$KEY" ]; then E="$(cat "${extraDir}/$KEY")"; if [ -n "$ROWS" ]; then ROWS="$ROWS,$E"; else ROWS="$E"; fi; fi`,
+      '  if [ -z "$ROWS" ]; then echo "[]"; exit 0; fi',
+      '  echo "[$ROWS]"',
     '  exit 0',
     'fi',
     'if [ "$1" = "issue" ] && [ "$2" = "view" ]; then',
@@ -1130,6 +1134,87 @@ test('#801: with no gate list declared, a non-push trigger does not read the bat
   const r = batch(fx, ['fix/a-11']);
   assert.strictEqual(r.code, 0, r.out + r.err);
   assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+});
+
+// #832: the member's OWN head is graded on the rows the verifying policy COUNTS — a run policy sets
+// aside (its workflow named in ship-ignore-workflows, or left out of ship-gate-workflows) must not
+// decline the member as "red at its own head" while a single ship of the same branch/head is READY.
+// Driven through the member-selection door itself (`--dry --json` → `batch.members[]`), not prose.
+// A workflow that fires on a push to ANY branch: without it a `fix/*` head whose every run is set
+// aside has `canArrive` false (`none-cannot-arrive`, joinable) — the point here is `none-pending`
+// (the head's only workflow showed nothing a policy counts, and a run could still arrive).
+const CI_ALL_PUSH = 'name: CI\non:\n  push:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n';
+
+/** #832: one member whose head carries `counted` (the default CI row via setStatus; null suppresses
+ *  it) beside `aside` (an extra run row the policy sets aside). Returns its `batch.members[0]` row. */
+function memberHead(fx, branch, { counted = 'completed success 1', aside } = {}) {
+  fx.setStatus(branch, counted === null ? 'none' : counted);
+  if (aside) fx.setExtra(branch, extraRow(fx.originSha(branch), aside));
+  const r = batch(fx, [branch], ['--dry', '--json']);
+  return { code: r.code, member: JSON.parse(r.out).batch.members[0], out: r.out, err: r.err };
+}
+
+// `aside` run rows for the three states the issue names, all filed by the SAME workflow (its name is
+// the argument — 'Deploy' is named in ship-ignore-workflows, 'Lint' is outside ship-gate-workflows).
+const asideRuns = (workflowName) => ({
+  failed: { status: 'completed', conclusion: 'failure', databaseId: 9101, workflowName },
+  cancelled: { status: 'completed', conclusion: 'cancelled', databaseId: 9101, workflowName },
+  queued: { status: 'in_progress', conclusion: null, databaseId: 9101, workflowName },
+});
+
+test('#832: an IGNORED workflow\'s failed/cancelled/queued run never decides the member — beside green it joins, beside red it declines, alone it is not joinable', () => {
+  const yml = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n');
+  for (const [what, aside] of Object.entries(asideRuns('Deploy'))) {
+    // beside a GREEN counted run: the ignored run is set aside, the member joins
+    let fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    let { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed success 1', aside });
+    assert.strictEqual(code, 0, `${what}/green: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}/green: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+    assert.match(m.why, /own head CI: green/);
+
+    // beside a RED counted run: the counted run decides — the member is declined at its own head
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed failure 1', aside }));
+    assert.strictEqual(code, 4, `${what}/red: ${out}${err}`);
+    assert.strictEqual(m.eligible, false, `${what}/red: ${JSON.stringify(m)}`);
+    assert.match(m.why, /red at its own head/);
+
+    // ALONE (no counted run at all): the set-aside run is not a green and not a red — not joinable yet
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: null, aside }));
+    assert.strictEqual(code, 4, `${what}/alone: ${out}${err}`);
+    assert.strictEqual(m.eligible, false, `${what}/alone: ${JSON.stringify(m)}`);
+    assert.match(m.why, /none-pending/);
+    assert.match(m.why, /not joinable yet/);
+  }
+});
+
+test('#832: a workflow OUTSIDE ship-gate-workflows is the same — failed/cancelled/queued never decides the member', () => {
+  const yml = YML('ship-batch: 3\nship-gate-workflows: [CI]\n');
+  for (const [what, aside] of Object.entries(asideRuns('Lint'))) {
+    let fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    let { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed success 1', aside });
+    assert.strictEqual(code, 0, `${what}/green: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}/green: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed failure 1', aside }));
+    assert.strictEqual(code, 4, `${what}/red: ${out}${err}`);
+    assert.match(m.why, /red at its own head/);
+
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: null, aside }));
+    assert.strictEqual(code, 4, `${what}/alone: ${out}${err}`);
+    assert.match(m.why, /none-pending/);
+  }
 });
 
 test('#659: a green foreign batch past the lane grace is cleared and the requested batch built; inside it, still in flight', () => {
