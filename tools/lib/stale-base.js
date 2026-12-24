@@ -30,6 +30,8 @@
  * @param {boolean} a.ciReadable    - false = no CI read exists on this host: gh not usable and the
  *                                  remote's engine is not one the CLI reads CI from (#678). The old
  *                                  name `ghUsable` is still accepted.
+ * @param {boolean|null} [a.forgeCiDefined] - on a forge only (#826): does the head's tree OR the base
+ *                                  tip's tree define CI? null = unreadable. Absent on GitHub.
  * @returns {{ok:boolean, verdict:string, selfClearing:boolean, detail:string}}
  */
 function staleBaseVerdict(a) {
@@ -55,6 +57,13 @@ function staleBaseVerdict(a) {
       detail: `could not read the branch's runs at ${short(a.headSha)} — a failed read is never fresh; re-run` };
   }
   if (a.run.status === 'none') {
+    // #826: on a forge, no status where CI IS defined is a check that has not reported — not "nothing
+    // to be stale". Both trees count: a branch that deletes the workflows does not remove the check.
+    if (a.forgeCiDefined !== undefined && a.forgeCiDefined !== false && a.contains !== 'no-change') {
+      return { ok: false, verdict: 'no-run', selfClearing: true,
+        detail: `no commit status at ${short(a.headSha)}, and ${a.forgeCiDefined === null ? 'whether CI is defined there could not be read' : `CI is defined on ${a.base} or on the branch`} — ` +
+          'an unreported check never passes (#826). Wait for it; if no workflow fires on this branch, waiting will not help: push a change that runs it, or a person lands it' };
+    }
     return { ok: true, verdict: 'no-run', selfClearing: false,
       detail: `no branch run at ${short(a.headSha)} — nothing to be stale (Branch CI \`none\`; B2a reads the trunk run at the squash)` };
   }

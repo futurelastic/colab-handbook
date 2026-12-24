@@ -1966,6 +1966,17 @@ function ghCommitCheckRuns(repo, sha) {
   try { const v = JSON.parse(r.stdout); return Array.isArray(v) ? v : null; } catch (_) { return null; }
 }
 
+/**
+ * #826: the `total_count` a list endpoint of this repo reports (`actions/runs?head_sha=…`,
+ * `commits/<sha>/check-runs`, `commits/<sha>/status`) as a number, or null on any failure — a caller
+ * asking "is there nothing at all here" must never read a failed call as 0.
+ */
+function ghTotalCount(repo, endpoint) {
+  const r = gh(['api', `repos/{owner}/{repo}/${endpoint}`, '--jq', '.total_count'], { cwd: repo });
+  const out = r && r.ok ? String(r.stdout).trim() : '';
+  return /^\d+$/.test(out) ? Number(out) : null;
+}
+
 /** One check run's annotations as `[{title, message, level}]`, or null on failure (#493). */
 function ghCheckRunAnnotations(repo, checkRunId) {
   if (checkRunId === null || checkRunId === undefined) return null;
@@ -2007,7 +2018,7 @@ function ghAssignedIssues(repo) {
 }
 
 module.exports = {
-  ghCommitCheckRuns, ghCheckRunAnnotations,
+  ghCommitCheckRuns, ghTotalCount, ghCheckRunAnnotations,
   run, spawnErrorLine, DIFF_MAX_BUFFER, git, repoRoot, mainRepoRoot, originUrl, remoteInfo, remoteName, remoteFor, remoteUrl, remoteProblem, _resetRemoteCache,
   detectTrunk, branchExists, branchRefs, existingBranchRef,
   claimRemote, remoteHeads, parseRemoteHeads, CLAIM_REF_PREFIX, claimRef, pushClaimRef, deleteClaimRef,

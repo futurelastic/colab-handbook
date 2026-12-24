@@ -683,3 +683,24 @@ test('#821 a workflow on both push and schedule: the nightly status replaces the
   assert.deepStrictEqual(read.setAside.map((r) => r.workflowName), ['CI heavy / e2e (push)']);
   assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, true, 'the nightly does not veto the head');
 });
+
+// #826: the shape Forgejo 15 sends for a commit with no status (`GetCombinedCommitStatusByRef` answers
+// an empty CombinedStatus), read from its source — a live server was not queried.
+const NO_STATUS = { state: '', sha: '', total_count: 0, statuses: null, repository: null, commit_url: '', url: '' };
+
+test('#826 ciVerdict: `statuses: null` with total_count 0 is `none`, not an unread commit', () => {
+  const at = (body, m) => forgejo.withFetcher(() => ({ status: 200, body: JSON.stringify(body) }), () => forgejo.create('/r', ENG)[m](SHA));
+  assert.strictEqual(at(NO_STATUS, 'ciVerdict').status, 'none');
+  assert.strictEqual(at({ ...NO_STATUS, total_count: 3 }, 'ciVerdict'), null, 'a missing list with statuses counted stays unread');
+});
+
+test('#826 statusCountAt: 0 only for a readable, empty answer; anything unread is null', () => {
+  const at = (reply) => forgejo.withFetcher(() => reply, () => forgejo.create('/r', ENG).statusCountAt(SHA));
+  const json = (body) => ({ status: 200, body: JSON.stringify(body) });
+  assert.strictEqual(at(json(NO_STATUS)), 0);
+  assert.strictEqual(at(json({ total_count: 0, statuses: [] })), 0);
+  assert.strictEqual(at(json({ total_count: 1, statuses: [st(1, 'c', 'success')] })), 1);
+  for (const reply of [{ status: 404, body: '{}' }, { status: 0, body: '' }, { status: 200, body: 'x' }, json({}), json({ total_count: 2, statuses: null }), json({ total_count: 2, statuses: [] })]) {
+    assert.strictEqual(at(reply), null, reply.body);
+  }
+});
