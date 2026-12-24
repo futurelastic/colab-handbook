@@ -230,3 +230,43 @@ test('#838 forge: when the filtered read fails, the unfiltered one still refuses
   assert.strictEqual(row.ok, false, JSON.stringify(row));
   assert.match(row.detail, /Release \(Forgejo\)/);
 });
+
+// #840: `colab ci-wait --sha` reads the head through the same policy as the ship rows.
+async function ciWaitHead(t, { yml, head }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml);
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  const r = await colab(fx, ['ci-wait', '--sha', fx.headSha, '--branch', BRANCH, '--repo', fx.work, '--timeout', '1s', '--json']);
+  let body;
+  try { body = JSON.parse(r.stdout); } catch (_) { assert.fail(`not JSON (exit ${r.code}): ${r.stdout}\n${r.stderr}`); }
+  assert.deepStrictEqual(f.state.writes, []);
+  return { code: r.code, ...body };
+}
+const aside = (body) => (body.setAside || []).map((x) => x.workflowName);
+
+for (const [key, yml] of Object.entries(SET_ASIDE)) {
+  test(`#840 forge: ci-wait is green with a red context set aside by ${key} beside a green counted one`, async (t) => {
+    const w = await ciWaitHead(t, { yml, head: [GREEN, RED_REL] });
+    assert.strictEqual(w.code, 0, JSON.stringify(w));
+    assert.strictEqual(w.outcome, 'GREEN');
+    assert.deepStrictEqual(aside(w), [REL]);
+  });
+
+  test(`#840 forge: ci-wait is red on a red counted context and names only it (${key})`, async (t) => {
+    const w = await ciWaitHead(t, { yml, head: [st(4, 'CI / Build (push)', 'failure', 10), RED_REL] });
+    assert.strictEqual(w.code, 1, JSON.stringify(w));
+    assert.strictEqual(w.outcome, 'RED');
+    assert.deepStrictEqual(w.notGreen.map((x) => x.name), ['CI / Build (push)']);
+  });
+
+  // Every context set aside: nothing verified the code, so the wait stays pending and ends TIMEOUT.
+  for (const status of ['failure', 'success']) {
+    test(`#840 forge: ci-wait never reads green when every context is set aside by ${key} (${status})`, async (t) => {
+      const w = await ciWaitHead(t, { yml, head: [st(5, REL, status, 11)] });
+      assert.strictEqual(w.code, 3, JSON.stringify(w));
+      assert.strictEqual(w.outcome, 'TIMEOUT');
+      assert.deepStrictEqual(aside(w), [REL]);
+    });
+  }
+}
