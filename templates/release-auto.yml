@@ -13,9 +13,9 @@
 #   (`trunk: dev` + `deploy: tag` +                                            CI dispatched on
 #   `promotion: main-loop` only; a no-op                                       main (#440)
 #   everywhere else)
-#   your CI workflow finished green on main   colab release cut --auto       → vX.Y.Z-rc.N
-#   (on `trunk: dev`: the promotion's push),  (#443: the newest candidate always names main's
-#   and the daily schedule                     head; a head already carrying one is a no-op.
+#   a push workflow finished green on main    colab release cut --auto       → vX.Y.Z-rc.N
+#   (CI, instruction-files, …; on `trunk:     (#443: the newest candidate always names main's
+#   dev`: the promotion's push), and daily     head; a head already carrying one is a no-op.
 #                                              #622: a CI-fired run cuts the sha that run
 #                                              tested — `--sha` — even once main moved on)
 #   your heavy lane (`CI (heavy)`, #785)      colab release cut --auto, again — a final route's
@@ -89,6 +89,13 @@
 # Your CI workflow must run on pushes to main for the trigger to fire — the handbook's CI
 # templates run on every branch. It does not fit `exposure: live` (no tags: the promotion
 # itself is the deploy).
+#
+# THE LAST WORKFLOW TO FINISH CUTS (#835). The cut needs EVERY workflow at the commit finished
+# green, so `on.workflow_run.workflows` names every workflow that runs on a push to main, not only
+# your test suite. A run fired while another one is still going is refused and stays green; the run
+# fired by the last completion cuts. A later completion at a commit already tagged is a no-op.
+# Listing only CI loses the candidate whenever a slower workflow finishes after it, until the daily
+# run.
 #
 # PUBLISHING HAPPENS IN THIS RUN — deliberately. A tag pushed with GITHUB_TOKEN does NOT
 # trigger other workflows (GitHub suppresses it to prevent loops). So "cut the tag here and
@@ -203,7 +210,8 @@
 # the first job, `decide`, rules on the cases it can prove with a one-commit checkout and a tag list,
 # and `release` (and with it `npm`, `npm-record`, `deploy` and your downloads jobs, which all need it)
 # runs only when `decide` says there is work:
-#   workflow_run, CI not green                 no work — nothing is cut at a red sha
+#   workflow_run, the upstream run not green   no work — nothing is cut at a red sha
+#   workflow_run, a pull request run           no work — not a landing (#835)
 #   workflow_run, the heavy lane on a schedule no work — only a dispatched heavy run re-runs the
 #                                                release (#785); the nightly run is no landing
 #   workflow_run, the sha already carries a    no work — the cut there is a no-op (#443), and a run
@@ -270,12 +278,17 @@ name: Release (auto)
 
 on:
   workflow_run:
-    # EDIT: the `name:` of the workflow that runs your test suite on main. `CI (heavy)` (#785) is the
+    # EDIT: the `name:` of EVERY workflow that runs on a push to main (#835, header "THE LAST WORKFLOW
+    # TO FINISH CUTS"): your test suite (`CI`), the handbook's `instruction-files` and `docs-lint` if
+    # you copied them, and any push workflow of your own, a `paths:`-filtered one too. A name that
+    # matches no workflow is inert, so one you did not copy costs nothing. Leave out only what the cut
+    # does not count: project.yml `ship-ignore-workflows`, or anything outside `ship-gate-workflows`
+    # where you declare that list. `CI (heavy)` (#785) is the
     # `name:` of templates/ci-<stack>-heavy.yml: the cut dispatches that run on a final route and
     # refuses until it is green, and a run dispatched with GITHUB_TOKEN fires nothing by itself — so
     # its completion is what runs the release again. Keep it in step with your heavy file's `name:`;
     # no heavy lane here → a name that matches no workflow is inert.
-    workflows: ["CI", "CI (heavy)"]
+    workflows: ["CI", "CI (heavy)", "instruction-files", "docs-lint"]
     types: [completed]
     branches: [main]
   schedule:
@@ -298,9 +311,13 @@ on:
 # candidate number. Never cancelled mid-run: a half-finished run may have pushed a tag
 # without publishing it.
 concurrency:
-  # A dry run (#474) gets a group of its own: GitHub cancels an older PENDING run in the same group,
-  # so a shared one could let a branch's dry run displace a real release run waiting on main.
-  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || '' }}
+  # GitHub cancels an older PENDING run in a group when a newer one queues. With one trigger per push
+  # workflow (#835) that is the ordinary case, and it loses nothing when the newer run is for the same
+  # commit: it fired later, so it sees at least as many finished workflows as the run it replaced. A
+  # run that can never cut must therefore not take that place: a dry run (#474), and a run fired by a
+  # red or a pull request upstream run, each get a group of their own. Not covered: a slower workflow of
+  # an OLDER commit finishing last can replace a newer commit's pending run; the daily run cuts that head.
+  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion != 'success' || startsWith(github.event.workflow_run.event, 'pull_request')) && format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions: {}
@@ -321,7 +338,7 @@ env:
   # #547: 'true' on the hourly retry run, read by both jobs (#735). EDIT: the cron string here is
   # byte-identical to the hourly `cron:` under `on.schedule`.
   RETRY_RUN: ${{ github.event_name == 'schedule' && github.event.schedule == '47 * * * *' }}
-  # #785: the heavy lane's own `name:` (templates/ci-<stack>-heavy.yml) — the second name in
+  # #785: the heavy lane's own `name:` (templates/ci-<stack>-heavy.yml) — one of the names in
   # `on.workflow_run.workflows`. EDIT: keep it identical to that list and to your ci-heavy.yml's `name:`.
   HEAVY_WORKFLOW: "CI (heavy)"
   # A TRANSIENT UPSTREAM ERROR NEVER TURNS MAIN RED (#464). This run fires on every landing, and a
@@ -500,7 +517,11 @@ jobs:
               fi ;;
             workflow_run)
               [ "${CONCLUSION:-}" = "success" ] \
-                || decide false "CI concluded \`${CONCLUSION:-unknown}\` at ${RUN_SHA:-an unnamed sha} — nothing to cut; the release job does not start."
+                || decide false "\`${UPSTREAM:-CI}\` concluded \`${CONCLUSION:-unknown}\` at ${RUN_SHA:-an unnamed sha} — nothing to cut; the release job does not start."
+              # #835: `branches:` matches the run's head branch, so a fork's pull request from its own
+              # `main` fires this too, with the fork's sha. A push to main starts its own run.
+              [[ "${UPSTREAM_EVENT:-}" != pull_request* ]] \
+                || decide false "\`${UPSTREAM:-CI}\` ran on \`${UPSTREAM_EVENT}\` — a pull request run is not a landing; the release job does not start."
               # #785: the heavy lane is an upstream only for the run the cut itself dispatched (or a person
               # did) — its completion is what re-runs the release. Its nightly schedule run is not a
               # landing: nothing new to cut, and the daily run covers the rest.
@@ -578,22 +599,26 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A red CI run on main is not a candidate. The decide job already skips the release job on one
-      # (#735); this step keeps that true on its own, so the cut never reads a red sha whatever runs it.
+      # A red run of a listed workflow is not a landing, and neither is a pull request run (`branches:`
+      # matches the run's head branch, so a fork's pull request from its own `main` reaches here, at
+      # the fork's sha). The decide job already skips the release job on both (#735); this step keeps
+      # that true on its own, so the cut never reads such a sha whatever runs it.
       - name: Gate on the triggering CI run
         id: gate
         env:
           EVENT: ${{ github.event_name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM: ${{ github.event.workflow_run.name }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "workflow_run" ] && [ "$CONCLUSION" != "success" ]; then
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-            echo "CI concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "cut=true" >> "$GITHUB_OUTPUT"
+          off() { echo "cut=false" >> "$GITHUB_OUTPUT"; echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ "$EVENT" = "workflow_run" ]; then
+            [ "$CONCLUSION" = "success" ] || off "\`${UPSTREAM:-CI}\` concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut."
+            [[ "${UPSTREAM_EVENT:-}" != pull_request* ]] || off "\`${UPSTREAM:-CI}\` ran on \`$UPSTREAM_EVENT\` — a pull request run is not a landing; nothing to cut."
           fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
 
       - name: Fetch the colab CLI
         run: |
@@ -632,7 +657,7 @@ jobs:
         id: promote
         if: (github.event_name == 'schedule' && env.RETRY_RUN != 'true') || github.event_name == 'workflow_dispatch'
         env:
-          # EDIT: your test-suite workflow — the same one `workflow_run.workflows` names above.
+          # EDIT: your test-suite workflow — the first name in `workflow_run.workflows` above.
           CI_WORKFLOW: "CI"
         run: |
           set -uo pipefail

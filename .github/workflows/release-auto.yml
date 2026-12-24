@@ -40,8 +40,9 @@ name: Release (auto)
 
 on:
   workflow_run:
-    # ci.yml's `name:` (pinned by tools/lib/release-auto-template.test.js).
-    workflows: ["CI"]
+    # Every workflow here that runs on a push to main, by its `name:` (#835; pinned by
+    # tools/lib/release-auto-template.test.js): the last one to finish is the run that cuts.
+    workflows: ["CI", "CI light lane (self-test)", "artifact-store"]
     types: [completed]
     branches: [main]
   schedule:
@@ -61,9 +62,13 @@ on:
 # candidate number. Never cancelled mid-run: a half-finished run may have pushed a tag
 # without publishing it.
 concurrency:
-  # A dry run (#474) gets a group of its own: GitHub cancels an older PENDING run in the same group,
-  # so a shared one could let a branch's dry run displace a real release run waiting on main.
-  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || '' }}
+  # GitHub cancels an older PENDING run in a group when a newer one queues. With one trigger per push
+  # workflow (#835) that is the ordinary case, and it loses nothing when the newer run is for the same
+  # commit: it fired later, so it sees at least as many finished workflows as the run it replaced. A
+  # run that can never cut must therefore not take that place: a dry run (#474), and a run fired by a
+  # red or a pull request upstream run, each get a group of their own. Not covered: a slower workflow of
+  # an OLDER commit finishing last can replace a newer commit's pending run; the daily run cuts that head.
+  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion != 'success' || startsWith(github.event.workflow_run.event, 'pull_request')) && format('-idle-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions: {}
@@ -145,22 +150,25 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A red CI run on main is not a candidate. Gated here rather than by a job-level `if:` so
-      # this run concludes success, never `skipped` (header, point 2).
+      # A red run of a listed workflow, or a pull request run, is not a landing (#835; the template's
+      # comment on this step). Gated here rather than by a job-level `if:` so this run concludes
+      # success, never `skipped` (header, point 2).
       - name: Gate on the triggering CI run
         id: gate
         env:
           EVENT: ${{ github.event_name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM: ${{ github.event.workflow_run.name }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "workflow_run" ] && [ "$CONCLUSION" != "success" ]; then
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-            echo "CI concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "cut=true" >> "$GITHUB_OUTPUT"
+          off() { echo "cut=false" >> "$GITHUB_OUTPUT"; echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ "$EVENT" = "workflow_run" ]; then
+            [ "$CONCLUSION" = "success" ] || off "\`${UPSTREAM:-CI}\` concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut."
+            [[ "${UPSTREAM_EVENT:-}" != pull_request* ]] || off "\`${UPSTREAM:-CI}\` ran on \`$UPSTREAM_EVENT\` — a pull request run is not a landing; nothing to cut."
           fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
 
       # This checkout's own CLI, at the commit being released (header, point 1).
       - name: Use this checkout's colab CLI
