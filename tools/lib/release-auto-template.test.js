@@ -17,6 +17,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const stamp = require('./stamp.js');
+const { pushTrigger, branchFilterMatches } = require('./verify-runs.js');
 const { withoutOwnWorkflow } = require('./release-cut.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -1248,7 +1249,7 @@ test('#474 dry run: the dispatch input, the forced-dry rule and a concurrency gr
   for (const [label, text] of [['template', TEXT], ['own copy', OWN]]) {
     assert.match(text, /workflow_dispatch:\n[\s\S]*?inputs:\n\s+dry_run:\n[\s\S]*?type: boolean\n\s+default: false/, label);
     assert.match(text, /DRY_RUN: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) \}\}/, label);
-    assert.match(text, /group: release-auto\$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) && format\('-dry-\{0\}', github\.ref_name\) \|\| '' \}\}/, label);
+    assert.match(text, /group: release-auto\$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) && format\('-dry-\{0\}', github\.ref_name\) \|\| /, label);
     assert.match(text, /persist-credentials: \$\{\{ env\.DRY_RUN != 'true' \}\}/, label);
     assert.ok(text.includes(`- name: ${DRY_RUN_STEP}\n        if: env.DRY_RUN == 'true'\n`), `${label}: the sentinel step, byte-identical to ci-cure's DRY_RUN_STEP`);
   }
@@ -1676,7 +1677,7 @@ test('#785 trigger: workflow_run lists the heavy workflow beside CI, and HEAVY_W
   const m = /workflow_run:\s*\n(?:\s*#.*\n)*\s*workflows:\s*\[([^\]]*)\]/.exec(TEXT);
   assert.ok(m, 'no workflow_run.workflows list');
   const names = m[1].split(',').map((x) => x.trim().replace(/^["']|["']$/g, ''));
-  assert.deepStrictEqual(names, ['CI', 'CI (heavy)']);
+  assert.deepStrictEqual(names.slice(0, 2), ['CI', 'CI (heavy)']); // the rest is the #835 completeness test's
   const heavyName = /^name: (.+)$/m.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'ci-node-heavy.yml'), 'utf8'))[1].trim();
   assert.strictEqual(heavyName, 'CI (heavy)', 'the name the trigger waits on is the heavy template\'s own');
   assert.match(TEXT, /^ {2}HEAVY_WORKFLOW: "CI \(heavy\)"$/m);
@@ -1777,4 +1778,139 @@ test('#827 npm target: an empty output is a warning (publish=false), never a red
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /::warning::colab release npm gave no verdict/);
   assert.strictEqual(r.output.publish, 'false');
+});
+
+// ---- #835: the last push workflow to finish is the run that cuts -----------------------------------
+
+const triggerList = (text) => /workflow_run:\s*\n(?:\s*#.*\n)*\s*workflows:\s*\[([^\]]*)\]/.exec(text)[1]
+  .split(',').map((x) => x.trim().replace(/^["']|["']$/g, ''));
+
+/** The `name:`s of the workflows in `dir` that a push to main runs — each one counts for the cut. */
+function pushWorkflowNames(dir) {
+  const names = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    const trigger = pushTrigger(fs.readFileSync(path.join(dir, f), 'utf8'));
+    if (!trigger || !trigger.push || trigger.tagsOnly) continue;
+    assert.ok(trigger.readable, `${f}: its push filters cannot be read, so it cannot be ruled in or out`);
+    if (branchFilterMatches('main', trigger) !== true) continue;
+    assert.ok(trigger.name, `${f}: a push workflow needs a name: for the release to wait on`);
+    names.add(trigger.name);
+  }
+  return [...names].sort();
+}
+
+for (const [label, dir, text] of [
+  ['template', path.join(REPO_ROOT, 'templates'), TEXT],
+  ['own copy', path.join(REPO_ROOT, '.github', 'workflows'), OWN],
+]) {
+  test(`#835 ${label}: every workflow a push to main runs is in the trigger list`, () => {
+    const names = pushWorkflowNames(dir);
+    assert.ok(names.includes('CI'), `the reader found no CI among ${JSON.stringify(names)}`);
+    const listed = triggerList(text);
+    assert.deepStrictEqual(names.filter((n) => !listed.includes(n)), [], `missing from ${JSON.stringify(listed)}`);
+  });
+}
+
+test('#835 CI completes first, instruction-files second: the first run is refused, the second cuts, a third is no work', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const listed = triggerList(TEXT);
+  assert.ok(listed.includes('CI') && listed.includes('instruction-files'), 'both completions start a release run');
+
+  const root = tmpdir('release-auto-835-');
+  const work = path.join(root, 'work');
+  const origin = path.join(root, 'origin.git');
+  const bin = path.join(root, 'bin');
+  for (const d of [work, bin, path.join(root, 'home')]) fs.mkdirSync(d);
+  const g = (...a) => execFileSync('git', a, { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  g('init', '-q', '-b', 'main', '.');
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'release auto 835');
+  g('config', 'core.hooksPath', path.join(root, '.nohooks'));
+  g('remote', 'add', 'origin', origin);
+  fs.mkdirSync(path.join(work, '.github'));
+  fs.writeFileSync(path.join(work, '.github', 'project.yml'), 'trunk: main\nexposure: released\nproduction: null\ndeploy: none\nstack: node\n');
+  g('add', '-A');
+  g('commit', '-q', '-m', 'chore: fixture');
+  g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  g('commit', '-q', '--allow-empty', '-m', 'fix: a bug');
+  g('push', '-q', 'origin', 'main', '--tags');
+  const sha = g('rev-parse', 'HEAD');
+
+  // `gh` answers the CLI's run and issue lists, and accepts the pre-release it publishes.
+  const runsFile = path.join(root, 'runs.json');
+  fs.writeFileSync(path.join(bin, 'gh'), [
+    '#!/bin/sh',
+    'case "$1 $2" in',
+    `  "run list") cat "${runsFile}" ;;`,
+    '  "issue list") echo "[]" ;;',
+    '  "release view") exit 1 ;;',
+    '  "release create"|"auth status"|"--version ") ;;',
+    '  *) echo "stub gh: refusing $*" >&2; exit 1 ;;',
+    'esac',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const runs = (instructionFiles) => fs.writeFileSync(runsFile, JSON.stringify([
+    { workflowName: 'CI', status: 'completed', conclusion: 'success', databaseId: 1 },
+    { workflowName: 'instruction-files', ...instructionFiles, databaseId: 2 },
+  ].map((r) => ({ headSha: sha, event: 'push', createdAt: new Date().toISOString(), ...r }))));
+
+  // One release run for one upstream completion: the decide step, then the release job's gate and cut.
+  const releaseRun = (upstream) => {
+    const env = { EVENT: 'workflow_run', CONCLUSION: 'success', RUN_SHA: sha, HEAD_SHA: sha, UPSTREAM: upstream, UPSTREAM_EVENT: 'push' };
+    const decide = runStep(WORK_STEP, { cwd: work, env });
+    assert.strictEqual(decide.status, 0, decide.stderr);
+    if (decide.output.work !== 'true') return { work: false };
+    assert.strictEqual(runStep(GATE, { cwd: work, env }).output.cut, 'true');
+    const cut = runStep(CUT, {
+      cwd: work,
+      env: { ...env, COLAB: path.join(REPO_ROOT, 'tools', 'colab'), COLAB_HOME: path.join(root, 'home'), COLAB_SESSION: 'sess-835',
+        GITHUB_ACTIONS: 'true', GITHUB_WORKFLOW: 'Release (auto)' },
+      stubs: { gh: `exec ${JSON.stringify(path.join(bin, 'gh'))} "$@"` },
+    });
+    assert.strictEqual(cut.status, 0, cut.stdout + cut.stderr);
+    return { work: true, ...cut };
+  };
+
+  runs({ status: 'in_progress', conclusion: null });
+  const first = releaseRun('CI');
+  assert.strictEqual(first.output.tag, undefined, first.stdout);
+  assert.match(first.stdout, /::warning::colab release cut refused: ci-green — .*full-suite — .*instruction-files \(in_progress\)/);
+
+  runs({ status: 'completed', conclusion: 'success' });
+  const second = releaseRun('instruction-files');
+  assert.strictEqual(second.output.tag, 'v1.2.1-rc.1', second.stdout + second.stderr);
+
+  assert.deepStrictEqual(releaseRun('docs-lint'), { work: false }, 'the sha carries its candidate now');
+});
+
+test('#835 a pull request run is no work and switches the cut off — a fork\'s pull request from its own main reaches here', () => {
+  for (const upstreamEvent of ['pull_request', 'pull_request_target']) {
+    const work = runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'docs-lint', upstreamEvent });
+    assert.strictEqual(work.work, 'false', upstreamEvent);
+    assert.match(work.summary, /a pull request run is not a landing/);
+    for (const text of [TEXT, OWN]) {
+      assert.deepStrictEqual(runGate({ EVENT: 'workflow_run', CONCLUSION: 'success', UPSTREAM_EVENT: upstreamEvent }, text), { status: 0, out: 'cut=false\n' });
+    }
+  }
+  for (const upstreamEvent of ['push', 'workflow_dispatch']) {
+    assert.deepStrictEqual(runGate({ EVENT: 'workflow_run', CONCLUSION: 'success', UPSTREAM_EVENT: upstreamEvent }), { status: 0, out: 'cut=true\n' });
+  }
+});
+
+test('#835 concurrency: a run that can never cut does not take the pending place of one that can', () => {
+  for (const [label, text] of [['template', TEXT], ['own copy', OWN]]) {
+    // The expression is JavaScript too once `format` and `startsWith` exist: GitHub's && / || return operands.
+    const expr = /^ {2}group: release-auto\$\{\{ (.+) \}\}$/m.exec(text)[1];
+    const evaluate = new Function('github', 'inputs', 'format', 'startsWith', `return ${expr};`);
+    const group = (eventName, run = {}, { ref = 'main', dry = false } = {}) => evaluate(
+      { event_name: eventName, ref_name: ref, run_id: 7, event: { workflow_run: run } }, { dry_run: dry },
+      (s, v) => s.replace('{0}', v), (s, prefix) => String(s).startsWith(prefix));
+    // Every run that may cut shares one group, so two never race for a candidate number.
+    for (const event of ['push', 'workflow_dispatch']) assert.strictEqual(group('workflow_run', { conclusion: 'success', event }), '', `${label} ${event}`);
+    assert.strictEqual(group('schedule'), '', label);
+    assert.strictEqual(group('workflow_dispatch'), '', label);
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) assert.strictEqual(group('workflow_run', { conclusion, event: 'push' }), '-idle-7', `${label} ${conclusion}`);
+    assert.strictEqual(group('workflow_run', { conclusion: 'success', event: 'pull_request' }), '-idle-7', label);
+    assert.strictEqual(group('workflow_dispatch', {}, { dry: true }), '-dry-main', label);
+    assert.strictEqual(group('workflow_dispatch', {}, { ref: 'fix/x' }), '-dry-fix/x', label);
+  }
 });
