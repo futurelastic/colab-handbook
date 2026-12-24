@@ -53,16 +53,21 @@ function fixture(projectYml) {
   return { root, origin, work, home, g };
 }
 
+// #836: the default `gh` for every `colab` run here — installed, with no login. Without it the
+// machine's own login reaches the command and adds rows the fixture never asked for.
+const NO_LOGIN_GH = (() => {
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-ship-json-nogh-'));
+  TMP.push(bin);
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "gh version 2.0.0"; exit 0; fi
+echo "test stub: not logged in" >&2
+exit 4
+`, { mode: 0o755 });
+  return bin;
+})();
+
 function colab(fx, args) {
-  const r = spawnSync('node', [COLAB, ...args], {
-    encoding: 'utf8',
-    // #242: a non-blank, fixed COLAB_SESSION — fixtures here `claim` with no `--worktree`, which
-    // mints the trunk-checkout place-claim and now REQUIRES a session id up front (blank never
-    // counts as "the same holder" on a later re-acquire). Same fix as ship-plan-journal.test.js's
-    // precedent comment for the identical #237 root cause.
-    env: { ...process.env, COLAB_HOME: fx.home, COLAB_SESSION: 'sess-dry-json-test', COLAB_SESSION_NAME: '' },
-  });
-  return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+  return colabWithBin(fx, NO_LOGIN_GH, args);
 }
 
 const PROJECT_YML_NO_AUTONOMY = 'tier: B\ntrunk: main\nproduction: null\ndeploy: none\nstack: node\n';
@@ -318,11 +323,18 @@ function colabWithGh(fx, bin, args) {
   return colabWithBin(fx, bin, args);
 }
 
-/** Runs `colab` with `bin` first on PATH — for the `gh` stub above and the `git` stub below. */
+/**
+ * Runs `colab` with `bin` first on PATH — for the `gh` stub above and the `git` stub below. The
+ * no-login `gh` comes right after, so a `bin` with no `gh` of its own never reaches the machine's.
+ */
 function colabWithBin(fx, bin, args) {
   const r = spawnSync('node', [COLAB, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`,
+    // #242: a non-blank, fixed COLAB_SESSION — fixtures here `claim` with no `--worktree`, which
+    // mints the trunk-checkout place-claim and now REQUIRES a session id up front (blank never
+    // counts as "the same holder" on a later re-acquire). Same fix as ship-plan-journal.test.js's
+    // precedent comment for the identical #237 root cause.
+    env: { ...process.env, PATH: [bin, NO_LOGIN_GH, process.env.PATH].join(path.delimiter),
       COLAB_HOME: fx.home, COLAB_SESSION: 'sess-dry-json-test', COLAB_SESSION_NAME: '' },
   });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
