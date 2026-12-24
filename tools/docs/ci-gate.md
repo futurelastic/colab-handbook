@@ -422,7 +422,11 @@ expectations as the GitHub adapter.
 | tracker writes after the push (🚢 evidence, group-label and container teardown, PR close) | skipped. One `B4:` line names the issues the adopter's tracker should close. Skipping never fails the ship. |
 
 **`colab ci-wait --sha` on such a repo** polls the same commit status until it is green, red, or the
-deadline passes, with the exit codes it has on GitHub (#682). A status has no run id, so the
+deadline passes, with the exit codes it has on GitHub (#682). It judges only the contexts the
+verifying-runs rule counts, as the two CI rows above do (#840): a context set aside by
+`ship-ignore-workflows`, or by a declared `ship-gate-workflows`, or a failed tag-push run, neither
+reddens nor greens the wait, and is named (`setAside`). A head where no context is counted stays
+pending and ends `TIMEOUT`, never green. A status has no run id, so the
 `<run-id>` form is a usage error there. A failed read ends the wait as `UNKNOWN`. `--batch` still
 needs `gh`, because it reads its combined run through gh, so on a forge it refuses and names why.
 

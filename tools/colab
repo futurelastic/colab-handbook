@@ -18786,7 +18786,10 @@ skip directive ([skip ci] …). Any doubt (an unreadable filter, an unread tree)
 
 On a remote the machine config's \`forges\` names as Forgejo (#678, #682), --sha reads the commit's
 combined status instead — no gh call, no conditional request; a status has no run id, so <run-id>
-is a usage error there. RED and --json name the contexts that are not green (\`notGreen\`).
+is a usage error there. It judges the contexts the verifying-runs rule counts: ship-ignore-workflows
+and ship-gate-workflows set the others aside (matched on the workflow name), and so is a failed tag-push
+run. RED and --json name the counted contexts that are not green (\`notGreen\`), and those set aside
+(\`setAside\`). With no context counted it waits and ends TIMEOUT, never GREEN.
 
 It prints the wait it did: outcome, elapsed time, polls, and how many were 304s.
   --json   { outcome, exit, target, polls, notModified, forced, waitedSec, deadlineSec, deadlineBasis,
@@ -18864,7 +18867,9 @@ function cmdCiWait(argv) {
   const expected = expectedSet ? expectedSet.expected : [];
   // #681: inside a Forgejo Actions run (the release workflow waiting on CI at its own sha) the calling
   // workflow's own contexts are dropped — a run never waits on itself (#425's rule; a no-op elsewhere).
-  const poll = fc ? () => ciWait.forgePoll(fc.ciVerdict(opts.sha, { branch: opts.branch || null, rowsFilter: (rows) => releaseCut.withoutOwnWorkflow(rows) }), fc.kind) : (etag) => {
+  // #840: and judges only the contexts the verifying-runs policy counts, as the GitHub poll below and the
+  // ship rows do (#781, #838). None counted reads `none`: pending until the deadline, never green.
+  const poll = fc ? () => ciWait.forgePoll(fc.ciVerdict(opts.sha, { branch: opts.branch || null, rowsFilter: (rows) => releaseCut.withoutOwnWorkflow(rows), policy: verifyPolicy }), fc.kind) : (etag) => {
     const r = git.ghApiConditional(repoAbs, apiPath, etag);
     if (r.kind !== 'ok') return r;
     let summary;
