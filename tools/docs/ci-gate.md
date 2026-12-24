@@ -387,6 +387,11 @@ the same rule as GitHub runs (tools/lib/git.js `summarizeRunsForCommit`):
 - A failed read is never green: no response, an HTTP error, unparseable JSON, or more statuses
   than ten pages.
 
+The other list reads follow the same rule (#842). The issue list, the label timeline and an issue's
+dependencies end on an empty page (past its end the timeline answers `null`), the workflow runs end on
+`total_count`, which is a real total there, and an issue's comments are not paged, so they are read in
+one request. A list that cannot be read to its end reads as "could not read", never as a short list.
+
 **A failed status a later green run supersedes (#776).** Forgejo 15.x has no API to re-run a run, and
 a `workflow_dispatch` run posts no commit status, so a flaky push run used to hold its sha red with no
 cure. When a context's newest status is a failure, colab also reads the workflow runs at that sha

@@ -95,6 +95,14 @@ function pagedFetcher(statuses, calls = [], cap = 50) {
   };
 }
 
+/** The rows of `url`'s page, as a server serving at most `cap` rows per page cuts `rows` (#842). */
+function pageOf(url, rows, cap = 50) {
+  const page = Number(/[?&]page=(\d+)/.exec(url)[1]);
+  const size = Math.min(Number(/[?&]limit=(\d+)/.exec(url)[1]), cap);
+  return rows.slice((page - 1) * size, page * size);
+}
+const reply = (body) => ({ status: 200, body: JSON.stringify(body) });
+
 /** `n` contexts, all green but the ones `red` names (0-based). */
 const contexts = (n, red = []) => Array.from({ length: n }, (_, i) => st(i + 1, `ctx-${i}`, red.includes(i) ? 'failure' : 'success'));
 
@@ -256,10 +264,10 @@ test('#681 issueListAll pages, drops pull requests, maps to the GitHub shape new
   const urls = [];
   const r = forgejo.withFetcher((url) => {
     urls.push(url);
-    return { status: 200, body: JSON.stringify(/page=1&/.test(url) ? page1 : page2) };
+    return reply(/page=1&/.test(url) ? page1 : /page=2&/.test(url) ? page2 : []);
   }, () => forgejo.create('/r', ENG).issueListAll({ limit: 5000, fields: ['number', 'state', 'labels', 'closedAt', 'url'] }));
   assert.strictEqual(r.ok, true);
-  assert.strictEqual(urls.length, 2);
+  assert.strictEqual(urls.length, 3); // #842: two pages, then the empty one that ends them
   assert.match(urls[0], /\/repos\/acme\/app\/issues\?state=all&type=issues&page=1&limit=50$/);
   assert.strictEqual(r.data.length, forgejo.PAGE_LIMIT, 'the pull request (number 1) is not an issue');
   assert.deepStrictEqual(r.data[0], { number: 60, state: 'CLOSED', labels: [{ name: 'release-hold' }], closedAt: 'd', url: 'u' });
@@ -267,6 +275,22 @@ test('#681 issueListAll pages, drops pull requests, maps to the GitHub shape new
   const bad = forgejo.withFetcher((url) => (/page=2&/.test(url) ? { status: 502, body: '' } : { status: 200, body: JSON.stringify(page1) }),
     () => forgejo.create('/r', ENG).issueListAll({ limit: 5000 }));
   assert.deepStrictEqual([bad.ok, bad.data], [false, null]);
+});
+
+test('#842 issueListAll: a server page size below the limit does not end the list at its short first page', () => {
+  const issues = Array.from({ length: 51 }, (_, i) => ({ number: i + 1, title: 't', body: '', state: 'open', labels: [] }));
+  const list = (o, f = (url) => reply(pageOf(url, issues, 30))) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).issueListAll(o));
+  assert.strictEqual(list().data.length, 51);
+  // a small `limit` still stops early, and the default limit reaches past 20 short pages
+  assert.strictEqual(list({ limit: 40 }).data.length, 40);
+  const many = Array.from({ length: 700 }, (_, i) => ({ number: i + 1, state: 'open', labels: [] }));
+  assert.strictEqual(list({}, (url) => reply(pageOf(url, many, 30))).data.length, 700);
+  const failed = list({}, (url) => (/[?&]page=2&/.test(url) ? { status: 500, body: '' } : reply(pageOf(url, issues, 30))));
+  assert.deepStrictEqual([failed.ok, failed.data], [false, null]);
+  // pages that never add an issue cannot loop for ever, and are not a complete (empty) list
+  let asked = 0;
+  const stuck = list({ limit: 5 }, () => { asked++; return reply([{ number: 1, pull_request: {} }]); });
+  assert.deepStrictEqual([stuck.ok, stuck.data, asked], [false, null, 6]);
 });
 
 test('#681 releaseCreate: the token\'s env var is named when the forge refuses the write; 409 is "already exists"', () => {
@@ -281,10 +305,16 @@ test('#681 releaseCreate: the token\'s env var is named when the forge refuses t
 
 test('#681 blockedBy reads an issue\'s dependencies; a failed read is null, never "no edges"', () => {
   const edges = forgejo.withFetcher((url) => {
-    assert.match(url, /\/issues\/7\/dependencies\?limit=50$/);
-    return { status: 200, body: JSON.stringify([{ number: 9, state: 'closed', closed_at: '2026-11-02T00:00:00Z' }]) };
+    assert.match(url, /\/issues\/7\/dependencies\?page=\d+&limit=50$/);
+    return reply(pageOf(url, [{ number: 9, state: 'closed', closed_at: '2026-11-02T00:00:00Z' }]));
   }, () => forgejo.create('/r', ENG).blockedBy(7));
   assert.deepStrictEqual(edges, [{ number: 9, state: 'closed', closedAt: '2026-11-02T00:00:00Z' }]);
+  // #842: an open regression past a short first page is still read
+  const many = Array.from({ length: 31 }, (_, i) => ({ number: i + 1, state: i === 30 ? 'open' : 'closed' }));
+  const all = forgejo.withFetcher((url) => reply(pageOf(url, many, 30)), () => forgejo.create('/r', ENG).blockedBy(7));
+  assert.deepStrictEqual([all.length, all[30].state], [31, 'open']);
+  assert.strictEqual(forgejo.withFetcher((url) => (/[?&]page=2&/.test(url) ? { status: 500, body: '' } : reply(pageOf(url, many, 30))),
+    () => forgejo.create('/r', ENG).blockedBy(7)), null);
   assert.strictEqual(forgejo.withFetcher(() => ({ status: 404, body: '' }), () => forgejo.create('/r', ENG).blockedBy(7)), null);
 });
 
@@ -310,34 +340,31 @@ test('#740 commentView reads one comment by id; every failed read is null', () =
   assert.strictEqual(called, false, 'a non-numeric id is never requested');
 });
 
-test('#740 issueView: the GitHub shape; comments only when asked, every page read, a failed or capped page is null', () => {
+test('#740 issueView: the GitHub shape; comments only when asked, every one read, a failed read is null', () => {
   const issue = { number: 90, title: 'feat', body: '', state: 'closed', closed_at: '2026-10-09T00:00:00Z', labels: [], assignees: [], created_at: '2026-10-01T00:00:00Z', html_url: 'https://forge.example/acme/app/issues/90' };
   const cm = (i) => ({ id: i, user: { login: 'exec' }, body: `c${i}`, created_at: '2026-10-08T12:00:00Z', html_url: `https://forge.example/acme/app/issues/90#issuecomment-${i}` });
   const calls = [];
-  const fetcher = (pages) => (url) => {
+  // #842: Forgejo does not page this endpoint — it has no `page`/`limit` and answers every comment each time.
+  const fetcher = (comments) => (url) => {
     calls.push(url);
-    if (/\/issues\/90$/.test(url)) return { status: 200, body: JSON.stringify(issue) };
-    const m = /\/issues\/90\/comments\?page=(\d+)&limit=50$/.exec(url);
-    if (!m) return { status: 404, body: '' };
-    const p = pages[Number(m[1]) - 1];
-    return p === undefined ? { status: 200, body: '[]' } : p;
+    if (/\/issues\/90$/.test(url)) return reply(issue);
+    return /\/issues\/90\/comments(\?|$)/.test(url) ? comments : { status: 404, body: '' };
   };
+  const view = (comments, fields) => forgejo.withFetcher(fetcher(comments), () => forgejo.create('/r', ENG).issueView(90, fields));
   // no comments asked → one request
-  const bare = forgejo.withFetcher(fetcher([]), () => forgejo.create('/r', ENG).issueView(90, ['state', 'closedAt']));
-  assert.deepStrictEqual(bare, { state: 'CLOSED', closedAt: '2026-10-09T00:00:00Z' });
+  assert.deepStrictEqual(view(reply([]), ['state', 'closedAt']), { state: 'CLOSED', closedAt: '2026-10-09T00:00:00Z' });
   assert.strictEqual(calls.length, 1);
-  // two pages of comments → all of them, in order, GitHub's comment shape
-  const full = Array.from({ length: 50 }, (_, i) => cm(i + 1));
-  const v = forgejo.withFetcher(fetcher([{ status: 200, body: JSON.stringify(full) }, { status: 200, body: JSON.stringify([cm(51)]) }]),
-    () => forgejo.create('/r', ENG).issueView(90, ['state', 'comments']));
-  assert.strictEqual(v.comments.length, 51);
-  assert.deepStrictEqual(v.comments[50], { author: { login: 'exec' }, body: 'c51', createdAt: '2026-10-08T12:00:00Z', url: 'https://forge.example/acme/app/issues/90#issuecomment-51' });
-  // a failed comment page is null — never a short list a claim read would trust
-  assert.strictEqual(forgejo.withFetcher(fetcher([{ status: 200, body: JSON.stringify(full) }, { status: 502, body: '' }]),
-    () => forgejo.create('/r', ENG).issueView(90, ['comments'])), null);
-  // more comment pages than the cap is null too
-  assert.strictEqual(forgejo.withFetcher(fetcher(Array.from({ length: 11 }, () => ({ status: 200, body: JSON.stringify(full) }))),
-    () => forgejo.create('/r', ENG).issueView(90, ['comments'])), null);
+  // more comments than a page holds → all of them, in order, from one read, in GitHub's comment shape
+  calls.length = 0;
+  const v = view(reply(Array.from({ length: 69 }, (_, i) => cm(i + 1))), ['state', 'comments']);
+  assert.strictEqual(v.comments.length, 69);
+  assert.deepStrictEqual(v.comments[68], { author: { login: 'exec' }, body: 'c69', createdAt: '2026-10-08T12:00:00Z', url: 'https://forge.example/acme/app/issues/90#issuecomment-69' });
+  assert.deepStrictEqual(calls.filter((u) => /comments/.test(u)), ['https://forge.example/api/v1/repos/acme/app/issues/90/comments']);
+  assert.deepStrictEqual(view(reply([]), ['comments']), { comments: [] });
+  // a failed comment read is null — never a short list a claim read would trust
+  for (const bad of [{ status: 502, body: '' }, { status: 200, body: 'not json' }, { status: 200, body: 'null' }, { status: 200, body: '{}' }]) {
+    assert.strictEqual(view(bad, ['comments']), null, JSON.stringify(bad));
+  }
   // an issue the forge does not have is null
   assert.strictEqual(forgejo.withFetcher(() => ({ status: 404, body: '' }), () => forgejo.create('/r', ENG).issueView(91, ['state'])), null);
 });
@@ -416,13 +443,33 @@ test('#765 labelActors: who ADDED the label, from the timeline; removals and oth
   const tl = [ev('label', 'ci-grant', 'ada', '1'), ev('label', 'ci-grant', 'bob', ''), ev('label', 'bug', 'eve', '1'), ev('comment', null, 'eve', 'hi')];
   assert.deepStrictEqual(forgejo.labelAddersFrom(tl, 'ci-grant'), ['ada']);
   assert.strictEqual(forgejo.labelAddersFrom(null, 'ci-grant'), null);
-  let asked = null;
-  const got = forgejo.withFetcher((u) => { asked = u; return { status: 200, body: JSON.stringify(tl) }; },
-    () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
-  assert.deepStrictEqual(got, ['ada']);
-  assert.match(asked, /\/repos\/acme\/app\/issues\/7\/timeline\?page=1&limit=50$/);
-  assert.strictEqual(forgejo.withFetcher(() => ({ status: 502, body: '' }), () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant')), null);
+  // #842: as Forgejo serves it — paged, and `null` (not `[]`) past the end.
+  const paged = (rows, cap = 50) => (url) => { const slice = pageOf(url, rows, cap); return reply(slice.length ? slice : null); };
+  const actors = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
+  const urls = [];
+  assert.deepStrictEqual(actors((u) => { urls.push(u); return paged(tl)(u); }), ['ada']);
+  assert.match(urls[0], /\/repos\/acme\/app\/issues\/7\/timeline\?page=1&limit=50$/);
+  assert.strictEqual(urls.length, 2);
+  assert.strictEqual(actors(() => ({ status: 502, body: '' })), null);
+  assert.strictEqual(actors(() => reply(null)), null, 'a `null` first page is unread, not "nobody added it"');
 });
+
+test('#842 labelActors: a later re-add past a short page is read; rows dropped after the cut do not end the list', () => {
+  const add = (login) => ({ type: 'label', label: { name: 'ci-grant' }, user: { login }, body: '1' });
+  const note = { type: 'comment', user: { login: 'eve' }, body: 'hi' };
+  const paged = (rows, cap) => (url) => { const slice = pageOf(url, rows, cap).filter((r) => r.type !== 'hidden'); return reply(slice.length ? slice : null); };
+  const actors = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
+  // the last adder is who the grant readers judge: here it sits on row 51, at 30 rows a page
+  const rows = [add('ada'), ...Array(49).fill(note), add('agent')];
+  assert.deepStrictEqual(actors(paged(rows, 30)), ['ada', 'agent']);
+  // Forgejo drops some rows after it cuts the page, so a default-size page can come back short too
+  assert.deepStrictEqual(actors(paged([add('ada'), { type: 'hidden' }, ...Array(48).fill(note), add('agent')], 50)), ['ada', 'agent']);
+  assert.strictEqual(actors((u) => (/[?&]page=2&/.test(u) ? { status: 500, body: '' } : paged(rows, 30)(u))), null);
+  assert.deepStrictEqual(actors(paged([add('ada'), ...Array(299).fill(note)], 30)), ['ada'], 'ten full pages are read');
+  assert.strictEqual(actors(paged([add('ada'), ...Array(300).fill(note)], 30)), null, 'more than that is unread, never partial');
+});
+
+
 
 // ---------------------------------------------------------------------------------------------------
 // #776 — a later green run of the SAME workflow at the sha clears a failed status; it never creates red.
@@ -443,6 +490,20 @@ function runsFetcher(statuses, runs, counter = { runs: 0 }) {
 }
 const verdictAt = (sts, runs, counter) => forgejo.withFetcher(runsFetcher(sts, runs, counter), () => forgejo.create('/r', ENG).ciVerdict(SHA));
 const FAILED = [stUrl(1, 'CI / Build (push)', 'failure', 5), stUrl(2, 'Lint / lint (push)', 'success', 6)];
+
+test('#842 the runs at a sha are read to total_count, not to the first short page', () => {
+  const runs = Array.from({ length: 51 }, (_, i) => wrun(100 - i, 'ci-heavy.yml', 'workflow_dispatch', 'success'));
+  const served = (cap, rows = runs, total = rows.length) => (url) => reply({ total_count: total, workflow_runs: pageOf(url, rows, cap) });
+  const heavy = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).heavyRunsAt(SHA, 'ci-heavy.yml'));
+  const calls = [];
+  assert.strictEqual(heavy((u) => { calls.push(u); return served(30)(u); }).length, 51);
+  assert.strictEqual(calls.length, 2, 'total_count ends the list: no empty page is asked for');
+  // the list runs out below total_count: rows are missing, so it is unread
+  assert.strictEqual(heavy(served(30, runs, 60)), null);
+  // a reply with no total_count ends on the empty page only
+  assert.strictEqual(heavy((u) => reply({ workflow_runs: pageOf(u, runs, 30) })).length, 51);
+  assert.strictEqual(heavy((u) => (/[?&]page=2&/.test(u) ? { status: 500, body: '' } : served(30)(u))), null);
+});
 
 test('#776 a green workflow_dispatch run of the same workflow clears the failed push status', () => {
   const v = verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(6, 'lint.yml', 'push', 'success'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]);

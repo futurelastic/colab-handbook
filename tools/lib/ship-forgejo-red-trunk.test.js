@@ -47,10 +47,13 @@ function forge(t) {
       const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
       const slice = list.slice((page - 1) * 50, page * 50);
       json(200, slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null });
-    } else if ((m = new RegExp(`^${base}/issues/(\\d+)/comments\\?`).exec(req.url))) {
-      json(200, Number(m[1]) === ISSUE ? state.comments : []);
+    } else if ((m = new RegExp(`^${base}/issues/(\\d+)/comments$`).exec(req.url))) {
+      json(200, Number(m[1]) === ISSUE ? state.comments : []); // not paged on Forgejo (#842)
     } else if ((m = new RegExp(`^${base}/issues/(\\d+)/timeline\\?`).exec(req.url))) {
-      json(200, Number(m[1]) === ISSUE ? state.timeline : []);
+      // #842: paged, and `null` past the end, as Forgejo answers it.
+      const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+      const rows = Number(m[1]) === ISSUE ? state.timeline.slice((page - 1) * 50, page * 50) : [];
+      json(200, rows.length ? rows : null);
     } else if ((m = new RegExp(`^${base}/issues/(\\d+)$`).exec(req.url))) {
       if (Number(m[1]) === ISSUE && state.issue) json(200, state.issue); else json(404, {});
     } else if ((m = new RegExp(`^${base}/collaborators/([^/]+)/permission$`).exec(req.url))) {
