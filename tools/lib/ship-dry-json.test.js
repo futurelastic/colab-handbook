@@ -423,6 +423,46 @@ test('#293: base green — no baseCi payload, no advisory row at all', () => {
   assert.strictEqual(body.checks.find((c) => c.name === 'base CI verdict (advisory, #293)'), undefined);
 });
 
+// #832: the advisory grades the base on the rows the verifying policy COUNTS — an IGNORED workflow's
+// red at the base must not make an own-green branch read "suspect-green". Before the fix
+// `ghRunForCommit(baseName, baseSha)` was unfiltered, so the ignored red counted and the advisory
+// fired; a single ship of the same branch/head was READY.
+const PROJECT_YML_IGNORE_DEPLOY = `${PROJECT_YML_AUTO_TRUNK}ship-ignore-workflows: [Deploy]\n`;
+
+test('#832: an IGNORED workflow\'s red at the base does not raise the baseCi advisory', () => {
+  const fx = fixture(PROJECT_YML_IGNORE_DEPLOY);
+  const baseSha = fx.g(fx.work, 'rev-parse', 'main').trim();
+  fx.g(fx.work, 'checkout', '-q', '-b', 'feat/ignored-base-8');
+  fs.writeFileSync(path.join(fx.work, 'g.js'), 'x\n'); // a code file — never the docs-only door
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: ignored base');
+  fx.g(fx.work, 'push', '-q', 'origin', 'feat/ignored-base-8');
+  const ownSha = fx.g(fx.work, 'rev-parse', 'feat/ignored-base-8').trim();
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  // trunk moves on AFTER the branch was cut — the base sha is no longer main's head (else zero
+  // divergence returns null and the advisory is never asked).
+  fs.writeFileSync(path.join(fx.work, 'trunk-moved.txt'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'chore: trunk moved on');
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+  const trunkHeadSha = fx.g(fx.work, 'rev-parse', 'main').trim();
+
+  const bin = fakeGhBin(fx.root, {
+    // trunk's CURRENT head is green; the OLD sha the branch was cut from carries a green CI run AND
+    // an ignored Deploy run that finished red — only the CI run counts, so the base is green.
+    main: [
+      { headSha: trunkHeadSha, status: 'completed', conclusion: 'success', workflowName: 'CI' },
+      { headSha: baseSha, status: 'completed', conclusion: 'success', workflowName: 'CI' },
+      { headSha: baseSha, status: 'completed', conclusion: 'failure', workflowName: 'Deploy' },
+    ],
+    'feat/ignored-base-8': [{ headSha: ownSha, status: 'completed', conclusion: 'success', workflowName: 'CI' }],
+  });
+  const r = colabWithGh(fx, bin, ['ship', '--branch', 'feat/ignored-base-8', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  assert.strictEqual(body.baseCi, null, `the ignored Deploy red must not count: ${JSON.stringify(body.baseCi)}`);
+  assert.strictEqual(body.checks.find((c) => c.name === 'base CI verdict (advisory, #293)'), undefined);
+});
+
 // --- #797: the merge-preview check no longer keeps only git's first stderr line ---------------
 //
 // #287 moved the other three `worktree add` failure paths to gitFailureLine and missed
