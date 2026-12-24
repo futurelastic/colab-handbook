@@ -26,6 +26,8 @@
  * or a `Co-Authored-By:` on the last commit would now be silently dropped.
  */
 
+const { stripSkipDirectives } = require('./verify-runs');
+
 /**
  * Conventional Commit type → weight. Ordering follows the semantic-release convention that decides
  * what a change means to a consumer: feat is a minor bump, fix a patch, the rest cosmetic. The
@@ -315,17 +317,21 @@ function reconcileClosesRefsConflict(message, closeNums, conflicts) {
  *   <extraTrailerLines>      only those not already present above, appended last
  */
 function composeSquashMessage(commits, closes = [], refs = [], conflicts, extraTrailerLines = []) {
-  const list = Array.isArray(commits) ? commits.filter(Boolean) : [];
-  if (list.length === 0) return '';
+  // #841: no text a commit brought in may carry a skip directive into the message — strip it here,
+  // before anything is picked or assembled. A commit whose subject was ONLY a directive cannot title
+  // the squash; its body's trailers are still harvested.
+  const list = (Array.isArray(commits) ? commits.filter(Boolean) : [])
+    .map((c) => ({ ...c, subject: stripSkipDirectives(c.subject), body: stripSkipDirectives(c.body) }));
+  const titled = list.filter((c) => c.subject.trim());
+  if (titled.length === 0) return '';
 
-  const pick = pickSubjectIndex(list);
-  const chosen = list[pick];
-  const subject = String(chosen.subject || '').replace(/\s+$/, '');
-  const chosenBody = String(chosen.body || '').replace(/^\n+/, '').replace(/\s+$/, '');
+  const chosen = titled[pickSubjectIndex(titled)];
+  const subject = chosen.subject.replace(/\s+$/, '');
+  const chosenBody = chosen.body.replace(/^\n+/, '').replace(/\s+$/, '');
 
   const bullets = list
-    .filter((_, i) => i !== pick)
-    .map((c) => String(c.subject || '').trim())
+    .filter((c) => c !== chosen)
+    .map((c) => c.subject.trim())
     .filter((s) => s && !isSyncNoise(s))
     .map((s) => `- ${s}`);
 
@@ -353,6 +359,7 @@ function composeSquashMessage(commits, closes = [], refs = [], conflicts, extraT
   // glue-onto-a-trailer-block-never-mid-value rule, applied after the inherited ones so a
   // composed trailer never lands ABOVE one a commit body actually wrote.
   const composedTrailers = (Array.isArray(extraTrailerLines) ? extraTrailerLines : [])
+    .map(stripSkipDirectives)
     .filter(Boolean)
     .filter((t) => !present.has(String(t).trim().toLowerCase()) && !inheritedTrailers.some((i) => i.toLowerCase() === String(t).trim().toLowerCase()));
   if (composedTrailers.length) {

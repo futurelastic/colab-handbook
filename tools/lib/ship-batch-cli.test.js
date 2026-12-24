@@ -17,6 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
+const { skipsWorkflows } = require('./verify-runs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const COLAB = path.join(REPO_ROOT, 'tools', 'colab');
@@ -777,6 +778,52 @@ test('#373: the batch-ref run stands in for trunk only when the same workflows f
   const ci = body.checks.find((c) => c.name === 'trunk CI green');
   assert.strictEqual(ci.ok, false);
   assert.match(ci.detail, /still running/);
+});
+
+test('#841: a batch member whose commits carry skip directives lands with none — the combined run can start', () => {
+  const fx = fixture();
+  for (const b of MEMBERS) member(fx, b);
+  fx.g(fx.work, 'checkout', '-q', MEMBERS[0]);
+  fs.appendFileSync(path.join(fx.work, 'wip.txt'), 'wip\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'wip: not finished (#11) [skip ci]');
+  // a new file (not a follow-up, #621) and weight `feat`: the chosen commit, whose body is carried
+  fs.writeFileSync(path.join(fx.work, 'done.txt'), 'done\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: the finished thing (#11)', '-m', 'Saved earlier. [ci skip]', '-m', 'skip-checks: true');
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  fx.g(fx.work, 'push', '-q', 'origin', MEMBERS[0]);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  const shas = fx.g(fx.origin, 'rev-list', '--reverse', `${T}..${ref}`).split('\n');
+  assert.strictEqual(shas.length, 3);
+  for (const sha of shas) {
+    const msg = fx.g(fx.origin, 'log', '-1', '--format=%B', sha);
+    assert.strictEqual(skipsWorkflows(msg), false, msg);
+  }
+  const first = fx.g(fx.origin, 'log', '-1', '--format=%B', shas[0]);
+  assert.match(first, /^feat: the finished thing \(#11\)$/m, first);
+  assert.match(first, /^- wip: not finished \(#11\)$/m, first);
+  assert.match(first, /^- fix: fix\/a-11$/m, first);
+  assert.match(first, /^Saved earlier\.$/m, first);
+});
+
+test('#841: ship refuses a --message carrying a skip directive — real, --dry and --dry --json', () => {
+  const fx = fixture();
+  member(fx, MEMBERS[0]);
+  const T = fx.originSha('main');
+  for (const message of ['fix: a [skip ci]', 'fix: a\n\nskip-checks: true']) {
+    for (const extra of [[], ['--dry'], ['--dry', '--json']]) {
+      const r = colab(fx, ['ship', '--branch', MEMBERS[0], '--repo', fx.work, '--message', message, ...extra]);
+      assert.notStrictEqual(r.code, 0, `${message} ${extra.join(' ')}: ${r.out}`);
+      assert.match(r.err, /--message carries a skip directive/, r.out + r.err);
+    }
+  }
+  assert.strictEqual(fx.originSha('main'), T, 'nothing landed');
 });
 
 test('#373: --batch refuses flags that belong to one branch', () => {

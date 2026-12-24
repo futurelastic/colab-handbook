@@ -1929,6 +1929,10 @@ for the full command reference.
 With `--message`, the subject is yours and a `— Closes #N, …` trailer is appended. Without it, the
 message is composed (`tools/lib/squash.js`, unit-tested):
 
+- **No skip directive** — `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]` and
+  `skip-checks: true` are removed from every commit subject, body and trailer the message takes in (the
+  rest of the line stays), so a work-in-progress commit cannot stop CI on the batch ref or on trunk. A
+  `--message` carrying one is refused (#841).
 - **Subject** — the branch's **highest-weight** commit, among the ones it actually wrote itself:
   breaking > `feat` > `fix` > `perf` > `refactor` > `docs` > `test` > `chore`, ties going to the
   **oldest** (the commit that established what the branch is for). Not the newest commit. That was

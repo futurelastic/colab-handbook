@@ -355,10 +355,42 @@ function branchFilterMatches(branch, { branches = null, branchesIgnore = null } 
 /** GitHub's skip directives (docs: "Skipping workflow runs") — a push run is not created for them. */
 const SKIP_DIRECTIVES = Object.freeze(['[skip ci]', '[ci skip]', '[no ci]', '[skip actions]', '[actions skip]']);
 
+const SKIP_CHECKS_RE = /^skip-checks:\s*true\s*$/mi;
+
 function skipsWorkflows(message) {
   const m = String(message || '');
   const low = m.toLowerCase();
-  return SKIP_DIRECTIVES.some((d) => low.includes(d)) || /^skip-checks:\s*true\s*$/mi.test(m);
+  return SKIP_DIRECTIVES.some((d) => low.includes(d)) || SKIP_CHECKS_RE.test(m);
+}
+
+const SKIP_TOKEN_RE = new RegExp(`[ \\t]*(?:${SKIP_DIRECTIVES.map((d) => d.replace(/[[\]]/g, '\\$&')).join('|')})`, 'gi');
+
+/**
+ * #841: `message` with every skip directive taken out — the rest of each line stays; a line that was
+ * only a directive goes. For text a commit brought into a squash message: GitHub honours a directive
+ * anywhere in the head commit's message, so one `[skip ci]` from a work-in-progress commit would
+ * stop the run for the batch ref and for trunk. A message without one is returned unchanged.
+ */
+function stripSkipDirectives(message) {
+  let out = String(message || '');
+  // Repeated: removing one directive can join the text around it into another
+  // (`[skip [skip ci]ci]`, or `skip-checks: true [no ci]`). Every pass that changes `out` shortens it.
+  for (;;) {
+    const lines = [];
+    for (const line of out.split('\n')) {
+      let kept = line.replace(SKIP_TOKEN_RE, '');
+      if (kept !== line) {
+        // a directive that opened the line leaves its following space behind
+        if (!kept.startsWith(line.slice(0, 1))) kept = kept.trimStart();
+        kept = kept.trimEnd();
+      }
+      if (SKIP_CHECKS_RE.test(kept)) kept = '';
+      if (kept || !line) lines.push(kept);
+    }
+    const next = lines.join('\n');
+    if (next === out) return out;
+    out = next.replace(/\n{3,}/g, '\n\n').replace(/^\n+|\n+$/g, '');
+  }
 }
 
 /**
@@ -458,5 +490,5 @@ function skippedOnlyNote(rows) {
 
 module.exports = {
   VERIFYING_EVENTS, GATE_KEY, IGNORE_KEY, SKIP_DIRECTIVES, parsePolicy, ownWorkflowName, setAsideReason, splitVerifying, setAsideNote, skippedOnlyNote,
-  workflowTriggers, pushTrigger, branchFilterMatches, skipsWorkflows, expectedWorkflows, missingHint, missingNote, dispatchCountedNote,
+  workflowTriggers, pushTrigger, branchFilterMatches, skipsWorkflows, stripSkipDirectives, expectedWorkflows, missingHint, missingNote, dispatchCountedNote,
 };
