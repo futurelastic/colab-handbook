@@ -534,7 +534,7 @@ the ceiling the repo declared.
 `colab ci-wait`'s default deadline, `colab ship`'s wedged-run age and empty-read grace — is
 **measured** from the repo's own CI history, and this multiple is the only declared part of it (#559).
 `colab ci-profile` prints both. A kind with too few samples stays on its bootstrap value, the
-pre-#559 value exactly; the 6 h wedge cap and 30/60/120 s polling are safety limits measurement may only tighten.
+pre-#559 value exactly; the 6 h wedge cap and 30/60/120 s polling are safety limits measurement may only tighten, and the 120 s poll step is also a ceiling — a longer deadline never stretches it (#831).
 `colab ship` reads the cached profile only — a verdict never waits on a history fetch. Formulas:
 [ADR 559](docs/adr/559-ci-wait-bounds-measured-rationale.md). **[Hard — gate: the audit fails it]**
 Anything but a number ≥ 1 fails the audit **and the CI templates' descriptor check** (the #416 pattern, #564); the tools use `2` and say so — a bad value never produces a different behaviour.
