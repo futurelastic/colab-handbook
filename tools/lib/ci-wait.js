@@ -100,6 +100,8 @@ function restRow(x) {
   return {
     headSha: x.head_sha, status: x.status, conclusion: x.conclusion || null,
     createdAt: x.created_at || null, databaseId: x.id,
+    // #833: moves on a re-run, where `created_at` stays the first attempt's.
+    startedAt: x.run_started_at || null,
     // #804: `name` is the RUN's title — the workflow's `name:` only when the workflow sets no
     // `run-name:` (which may name the ref, so trunk and branch titles differ). The workflow itself is
     // `workflowId`, below; the title stays for messages, never for identity.

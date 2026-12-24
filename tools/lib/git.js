@@ -1287,7 +1287,8 @@ function ghRunsForCommit(repo, branch, sha, limit = 10) {
     // headBranch is additive (#705): the ref the concurrency-queue read (ghActiveRunsOfWorkflow) keys on.
     // attempt is additive (#730): a cancelled run whose one re-run is spent (attempt > 1) is red to the
     // reviewer grant (ci-cure.js spentCancelledRuns); the REST row carries it as run_attempt.
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,workflowDatabaseId,event,headBranch,attempt'], { cwd: repo });
+    // startedAt is additive (#833): the current attempt's start, which the wedge age is measured from.
+    '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,workflowDatabaseId,event,headBranch,attempt'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1511,7 +1512,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (!sha) return null;
   // updatedAt is additive (#566): release finalize places a run around the candidate's cut instant.
   const r = gh(['run', 'list', '--commit', sha, '-L', String(limit),
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
+    '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1522,7 +1523,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (runs.length >= limit) {
     for (const ev of saturationEvents()) {
       const s = gh(['run', 'list', '--commit', sha, '--event', ev, '-L', String(limit),
-        '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
+        '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
       if (!s.ok) return null;
       let more;
       try { more = JSON.parse(s.stdout); } catch (_) { return null; }
@@ -1850,6 +1851,7 @@ function summarizeRepoOwnedRuns(forSha, sha) {
   // read can ask whether it is only queued behind an older run of the same workflow on the same ref
   // (its concurrency group) — additive, and absent on rows that never had them.
   const queueKeys = pending ? {
+    ...(pick.startedAt ? { startedAt: pick.startedAt } : {}), // #833: the wedge age's anchor
     ...(pick.workflowId != null ? { workflowId: pick.workflowId } : {}),
     ...(pick.headBranch ? { headBranch: pick.headBranch } : {}),
   } : {};

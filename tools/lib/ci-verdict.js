@@ -90,6 +90,19 @@ function hoursSince(iso, nowMs) {
 }
 
 /**
+ * #833: when the run's CURRENT attempt began — what "how long has this run been stuck" is measured
+ * from. A re-run keeps `created_at` from the first attempt and moves only `run_started_at`
+ * (`startedAt`), so a run re-run seconds ago but first created 13h earlier read WEDGED. The LATER of
+ * the two readable stamps: a row with no `startedAt` (commit statuses, an older read, and gh's zero
+ * time `0001-01-01T00:00:00Z` for an absent one) is aged from `createdAt`, as before. Returns the ISO
+ * string, or null when neither is readable. ORDERING between runs stays on `createdAt`.
+ */
+function attemptStart(run) {
+  const known = [run.createdAt, run.startedAt].filter((x) => x && Date.parse(x) > 0);
+  return known.sort((a, b) => Date.parse(b) - Date.parse(a))[0] || null;
+}
+
+/**
  * #650: did every job of a non-completed run finish, long enough ago that the forge, not CI, is what
  * is holding it? `jobs` is tools/lib/git.js `ghRunJobs`'s shape (`[{name, status, conclusion,
  * startedAt, completedAt}]`), or null when unread. Returns `{ unconcluded, minutes, failed, counts }`:
@@ -110,6 +123,10 @@ function unconcludedJobs(jobs, opts = {}) {
     if (!ts.length) return no;
     newest = Math.max(newest, ...ts);
   }
+  // #833: a re-run of only the failed jobs lists the previous attempt's finished jobs beside its own,
+  // so for a moment every listed job can be an old, completed one. The run cannot have waited for its
+  // conclusion longer than the current attempt has existed.
+  if (Number.isFinite(opts.sinceMs)) newest = Math.max(newest, opts.sinceMs);
   const now = opts.nowMs != null ? opts.nowMs : Date.now();
   const minutes = (now - newest) / 60000;
   const floorMin = Number.isFinite(opts.floorSec) ? opts.floorSec / 60 : UNCONCLUDED_FLOOR_MINUTES;
@@ -124,9 +141,10 @@ function unconcludedJobs(jobs, opts = {}) {
 }
 
 /**
- * `run` is the `{status, conclusion, sha, createdAt, jobCount, jobs}` shape — `createdAt`/`jobCount` may be
- * null when not measured (job count is fetched lazily by the caller, only for a run already known to
- * be non-completed; see tools/lib/git.js `ghRunJobCount`'s doc comment for why).
+ * `run` is the `{status, conclusion, sha, createdAt, startedAt, jobCount, jobs}` shape — `createdAt`/`jobCount`
+ * may be null when not measured (job count is fetched lazily by the caller, only for a run already known to
+ * be non-completed; see tools/lib/git.js `ghRunJobCount`'s doc comment for why). Every age below is
+ * the current attempt's (#833, `attemptStart`).
  *
  * Only meaningful for a run whose status is neither `'completed'` nor `'none'` — a completed run is
  * never wedged by definition (it finished, however it finished), and `'none'` means no run exists at
@@ -146,7 +164,8 @@ function unconcludedJobs(jobs, opts = {}) {
  */
 function wedgedVerdict(run, opts = {}) {
   if (!run || run.status === 'completed' || run.status === 'none') return { wedged: false, reason: null, shape: null };
-  const age = hoursSince(run.createdAt, opts.nowMs);
+  const since = attemptStart(run);
+  const age = hoursSince(since, opts.nowMs);
   // #559: both bounds may come from the repo's measured CI (tools/lib/ci-profile.js); absent → today's.
   const floorMin = Number.isFinite(opts.zeroJobsFloorSec) ? opts.zeroJobsFloorSec / 60 : ZERO_JOBS_AGE_FLOOR_MINUTES;
   const wedgeHours = Number.isFinite(opts.wedgeAgeSec) ? opts.wedgeAgeSec / 3600 : WEDGE_AGE_HOURS;
@@ -174,7 +193,7 @@ function wedgedVerdict(run, opts = {}) {
   }
   // #650: checked BEFORE the age backstop — a run in this shape is old by the time anyone looks, and
   // the backstop's reason ("status=in_progress for 7h") would hide the one fact that decides the exit.
-  const u = unconcludedJobs(run.jobs, { nowMs: opts.nowMs, floorSec: opts.unconcludedFloorSec });
+  const u = unconcludedJobs(run.jobs, { nowMs: opts.nowMs, floorSec: opts.unconcludedFloorSec, sinceMs: since ? Date.parse(since) : NaN });
   if (u.unconcluded) {
     const tally = Object.keys(u.counts).sort().map((c) => `${u.counts[c]} ${c}`).join(', ');
     return {
