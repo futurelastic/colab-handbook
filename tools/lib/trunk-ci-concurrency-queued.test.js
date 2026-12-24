@@ -25,7 +25,7 @@ process.on('exit', () => { for (const d of TMP) { try { fs.rmSync(d, { recursive
 const PROJECT_YML = 'tier: B\ntrunk: main\nproduction: null\ndeploy: none\nstack: node\nautonomy: auto-trunk\n';
 const ago = (min) => new Date(Date.now() - min * 60000).toISOString();
 
-function fixture({ pendingAgeMin = 15 } = {}) {
+function fixture({ pendingAgeMin = 15, pendingRerunAgoMin = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-trunk-ci-705-'));
   TMP.push(root);
   const origin = path.join(root, 'origin.git');
@@ -56,13 +56,14 @@ function fixture({ pendingAgeMin = 15 } = {}) {
 
   const rowsFile = path.join(root, 'rows.json');
   const activeFile = path.join(root, 'active.json');
+  const activeArgs = path.join(root, 'active.args');
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(path.join(bin, 'gh'), [
     '#!/bin/sh',
     'if [ "$1" = "--version" ]; then echo "gh version 0.0.0 (fixture)"; exit 0; fi',
     'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo "Logged in to github.com (fixture)" >&2; exit 0; fi',
-    `if [ "$1" = "run" ] && [ "$2" = "list" ]; then case " $* " in *" --status in_progress "*) cat "${activeFile}"; exit $?;; esac; cat "${rowsFile}"; exit 0; fi`,
+    `if [ "$1" = "run" ] && [ "$2" = "list" ]; then case " $* " in *" --status in_progress "*) echo "$*" > "${activeArgs}"; cat "${activeFile}"; exit $?;; esac; cat "${rowsFile}"; exit 0; fi`,
     'if [ "$1" = "run" ] && [ "$2" = "view" ] && [ "$3" = "200" ]; then echo \'{"jobs":[]}\'; exit 0; fi',
     'echo "fixture gh: refusing $*" >&2',
     'exit 1',
@@ -71,9 +72,12 @@ function fixture({ pendingAgeMin = 15 } = {}) {
   const runEnv = { ...process.env, PATH: `${bin}:${process.env.PATH}`, COLAB_HOME: home, COLAB_SESSION: 'sess-705', COLAB_SESSION_NAME: '', COLAB_TRUNK_CI_TTL: '0' };
   // The trunk run at the head: pending, zero jobs, past the 2m zero-jobs floor, inside the 6h backstop.
   fs.writeFileSync(rowsFile, JSON.stringify([{ headSha: sha, status: 'pending', conclusion: '', createdAt: ago(pendingAgeMin),
-    databaseId: 200, workflowName: 'CI', workflowDatabaseId: 9, event: 'push', headBranch: 'main' }]));
+    databaseId: 200, workflowName: 'CI', workflowDatabaseId: 9, event: 'push', headBranch: 'main',
+    ...(pendingRerunAgoMin == null ? {} : { startedAt: ago(pendingRerunAgoMin) }) }]));
   return {
     work, sha, runEnv,
+    // The argv of the last `--status in_progress` read — gh returns only the fields it is asked for.
+    activeArgs: () => fs.readFileSync(activeArgs, 'utf8'),
     // The previous trunk run of the same workflow, on an older sha, still in progress.
     setActive: (rows) => fs.writeFileSync(activeFile, JSON.stringify(rows)),
   };
@@ -127,4 +131,14 @@ test('#705 the wait is bounded: queued past the 6h age backstop → WEDGED (age)
   assert.strictEqual(t.body.verdict, 'WEDGED', JSON.stringify(t.body));
   assert.strictEqual(t.body.wedge, 'age');
   assert.match(t.body.detail, /queued behind run 199/);
+});
+
+test('#837 a re-run of a 13h-old run, queued behind a run created after its first attempt → PENDING behind it', () => {
+  const fx = fixture({ pendingAgeMin: 780, pendingRerunAgoMin: 5 });
+  fx.setActive([{ ...HOLDER, databaseId: 201, createdAt: ago(8), startedAt: ago(8) }]);
+  const t = trunkCi(fx);
+  assert.strictEqual(t.body.verdict, 'PENDING', JSON.stringify(t.body));
+  assert.match(t.body.detail, /queued behind run 201/);
+  // The holder may itself be a re-run, so the fallback read must ask gh for startedAt.
+  assert.match(fx.activeArgs(), /--json \S*startedAt/);
 });
