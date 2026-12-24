@@ -13541,10 +13541,12 @@ function baseCiAdvisory(repoAbs, gh, base, branch) {
   if (!mb.ok || !mb.stdout) return null;
   const baseSha = mb.stdout.trim();
 
-  const ownRun = git.ghRunForSha(repoAbs, branch);
+  // #832: read the same rows the verdict COUNTS — a policy-set-aside run (ship-ignore-workflows, or a
+  // workflow outside ship-gate-workflows) is not a red, so the advisory never grades the base on one.
+  const ownRun = git.ghRunForSha(repoAbs, branch, undefined, undefined, { verifying: verifyingPolicy(repoAbs, branch) });
   if (ownRun && ownRun.sha === baseSha) return null; // zero divergence — shipCiCheck already asks this exact question
 
-  const baseRun = git.ghRunForCommit(repoAbs, baseName, baseSha);
+  const baseRun = git.ghRunForCommit(repoAbs, baseName, baseSha, undefined, { verifying: verifyingPolicy(repoAbs, baseName) });
   if (!baseRun) return null;
   const verdict = baseCiVerdict.classify(baseRun, ownRun);
   if (!verdict.severity) return null;
@@ -17859,7 +17861,11 @@ function cmdShipBatch(opts) {
         ...(handoffs[b] ? { handoff: handoffs[b] } : {}) });
       report = rep.body;
       files = branchChangedFiles(repoAbs, trunkRef, refs.remoteSha);
-      ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch: b }) : git.ghRunForSha(repoAbs, b), workflowsFiringAt(repoAbs, refs.remoteSha, b).length > 0);
+      // #832: the member's own head is graded on the rows splitVerifying COUNTS — a run policy sets
+      // aside (ship-ignore-workflows, or a workflow outside ship-gate-workflows) never decides it.
+      // A single ship of the same branch/head already reads this way (shipStaleBaseCheck's
+      // `verifying: verifyingPolicy`), so the member class and the single verdict now agree.
+      ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch: b, policy: verifyingPolicy(repoAbs, b) }) : git.ghRunForSha(repoAbs, b, undefined, undefined, { verifying: verifyingPolicy(repoAbs, b) }), workflowsFiringAt(repoAbs, refs.remoteSha, b).length > 0);
       const el = rep.error ? { ok: false, why: rep.error }
         // #591: a refused hand-off is worded as the single door words it — the same reason, the same detail.
         : (report && report.handoff && !report.handoff.ok) ? { ok: false, why: `Refusing --handoff: ${report.handoff.detail}` }

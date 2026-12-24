@@ -1612,7 +1612,7 @@ function excludedRunSummary(rows) {
  * per-workflow reduction; the rest (a `workflow_run` release, a scheduled finalize, a deploy) ride
  * along as `setAside`, each with its reason. #567: a `workflow_dispatch` run the policy's
  * `dispatchVerifies` resolver rescues (lost push event) is counted and named in `dispatchCounted`. Opt-in: without `opts.verifying` nothing changes, so
- * readers that never asked (release finalize, the base-ci advisory, ci-grant) read exactly as before.
+ * readers that never asked (release finalize, ci-grant) read exactly as before.
  *
  * #688: a workflow whose every run at the sha was skipped is then set aside beside a run that can
  * verify the code (setAsideWhollySkipped, below); the rows ride along as `skippedOnly`, and `allSkipped`
