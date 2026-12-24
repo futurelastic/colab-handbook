@@ -95,7 +95,7 @@ function hoursSince(iso, nowMs) {
  * (`startedAt`), so a run re-run seconds ago but first created 13h earlier read WEDGED. The LATER of
  * the two readable stamps: a row with no `startedAt` (commit statuses, an older read, and gh's zero
  * time `0001-01-01T00:00:00Z` for an absent one) is aged from `createdAt`, as before. Returns the ISO
- * string, or null when neither is readable. ORDERING between runs stays on `createdAt`.
+ * string, or null when neither is readable. `concurrencyBlocker` orders runs by it too (#837).
  */
 function attemptStart(run) {
   const known = [run.createdAt, run.startedAt].filter((x) => x && Date.parse(x) > 0);
@@ -211,16 +211,19 @@ function wedgedVerdict(run, opts = {}) {
 
 /**
  * #705: the older in-progress run of the same workflow on the same ref that `run` waits behind, or
- * null. `run` is the picked run (`{status, databaseId, createdAt}`); `active` is the in-progress runs
+ * null. `run` is the picked run (`{status, databaseId, createdAt, startedAt}`); `active` is the in-progress runs
  * of its workflow on its ref (tools/lib/git.js `ghActiveRunsOfWorkflow`), or null when unread.
  * Only a `pending` run is ever queued behind its group (see the #705 amendment above). "Older" is the
- * earlier createdAt, else the lower run id; a row that cannot be ordered against `run` is not a
- * blocker — a missing signal never manufactures one. Returns `{ databaseId, createdAt, headSha }` of
- * the newest such run.
+ * earlier start of the CURRENT attempt (`attemptStart`, #837: a re-run joins the group when it is
+ * re-run, and keeps the createdAt of its first attempt), else the lower run id; a row that cannot be
+ * ordered against `run` is not a blocker — a missing signal never manufactures one. Returns
+ * `{ databaseId, createdAt, headSha }` of the most recently started such run.
+ * On a first attempt startedAt stays equal to createdAt even after the run waited in its group
+ * (measured 2026-12-24), so only re-runs change the order.
  */
 function concurrencyBlocker(run, active) {
   if (!run || run.status !== 'pending' || !Array.isArray(active)) return null;
-  const tOf = (x) => (x && x.createdAt ? Date.parse(x.createdAt) : NaN);
+  const tOf = (x) => Date.parse((x && attemptStart(x)) || '');
   const idOf = (x) => (x && x.databaseId != null ? Number(x.databaseId) : NaN);
   const rt = tOf(run);
   const rid = idOf(run);

@@ -236,6 +236,44 @@ test('#705 the wait is bounded: queued behind a run past the age backstop → WE
   assert.strictEqual(m.shape, 'age', 'the repo-measured backstop (#559) bounds it too');
 });
 
+// --- #837: the queue is ordered by each run's CURRENT attempt, as the age is (#833) -----------
+
+// The measured shape: run 100 first ran 13h ago and was re-run 5 minutes ago; it waits behind run
+// 200, which started before the re-run but was created after run 100 was.
+const N0 = Date.parse('2026-12-24T12:00:00Z');
+const before = (min) => new Date(N0 - min * 60000).toISOString();
+const nNow = { nowMs: N0 };
+const RERUN = { status: 'pending', conclusion: null, databaseId: 100, createdAt: before(780), startedAt: before(5), jobCount: 0, jobs: [] };
+const AHEAD = { databaseId: 200, status: 'in_progress', createdAt: before(8), startedAt: before(8), headSha: 'c'.repeat(40) };
+
+test('#837 a re-run queued behind a run created after its first attempt: that run is the blocker, not wedged', () => {
+  const b = v.concurrencyBlocker(RERUN, [AHEAD]);
+  assert.strictEqual(b && b.databaseId, 200);
+  const r = v.wedgedVerdict({ ...RERUN, queuedBehind: b }, nNow);
+  assert.deepStrictEqual([r.wedged, r.shape, r.queuedBehind.databaseId], [false, null, 200]);
+});
+
+test('#837 a run that started after the pending attempt is not a blocker — new, or itself a later re-run', () => {
+  const later = { ...AHEAD, createdAt: before(3), startedAt: before(3) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [later]), null);
+  const laterRerun = { ...AHEAD, databaseId: 50, createdAt: before(900), startedAt: before(1) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [laterRerun]), null);
+});
+
+test('#837 several runs ahead: the one whose attempt started last is named', () => {
+  const rerunAhead = { ...AHEAD, databaseId: 50, createdAt: before(900), startedAt: before(6) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [AHEAD, rerunAhead]).databaseId, 50);
+});
+
+test('#837 no usable startedAt — ordered by createdAt, as before (absent, null, unparseable, gh\'s zero time)', () => {
+  for (const startedAt of [undefined, null, '', 'not-a-date', '0001-01-01T00:00:00Z']) {
+    const run = { ...RERUN, startedAt };
+    assert.strictEqual(v.concurrencyBlocker(run, [{ ...AHEAD, startedAt }]), null, `newer by createdAt, startedAt=${startedAt}`);
+    const older = { ...AHEAD, createdAt: before(800), startedAt };
+    assert.strictEqual(v.concurrencyBlocker(run, [older]).databaseId, 200, `older by createdAt, startedAt=${startedAt}`);
+  }
+});
+
 // --- #413: emptyReadVerdict — the grace window for "no run yet" -------------------------------
 
 test('#413 emptyReadVerdict: a sha committed minutes ago is fresh (a run may not exist yet)', () => {

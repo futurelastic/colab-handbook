@@ -1880,8 +1880,8 @@ function ghRunJobCount(repo, runDatabaseId) {
 }
 
 /**
- * The IN-PROGRESS runs of one workflow on one ref (#705) — `[{databaseId, status, createdAt, headSha,
- * headBranch, workflowId}]` (ci-wait restRow shape), or null when it could not be read. null must NOT
+ * The IN-PROGRESS runs of one workflow on one ref (#705) — `[{databaseId, status, createdAt, startedAt,
+ * headSha, headBranch, workflowId}]` (ci-wait restRow shape), or null when it could not be read. null must NOT
  * be read as "none in progress": the caller then keeps the verdict it had without this read.
  *
  * Why it exists: a run waiting for its concurrency group (`concurrency: { group: …${github.ref} }`
@@ -1903,7 +1903,8 @@ function ghActiveRunsOfWorkflow(repo, workflowId, branch) {
     return r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.status === 'in_progress' && (!x.headBranch || x.headBranch === branch));
   }
   const l = gh(['run', 'list', '--workflow', String(workflowId), '--branch', branch, '--status', 'in_progress', '-L', '20',
-    '--json', 'databaseId,status,createdAt,headSha,headBranch,workflowDatabaseId'], { cwd: repo });
+    // startedAt (#837): the current attempt's start, which the runs are ordered by.
+    '--json', 'databaseId,status,createdAt,startedAt,headSha,headBranch,workflowDatabaseId'], { cwd: repo });
   if (!l.ok) return null;
   let rows;
   try { rows = JSON.parse(l.stdout); } catch (_) { return null; }
