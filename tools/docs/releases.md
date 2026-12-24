@@ -100,7 +100,7 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 
 **[Hard — gate: colab release refuses]** **A trigger runs it — not a person, and not a session.** Each repo that tags carries a
 **release workflow** ([*Scheduled drivers*](../../CONVENTIONS.md#scheduled-drivers--provenance-and-autonomy-meet-a-caller-that-is-not-a-person)):
-a green CI run on `main` (or of any other push workflow in its trigger list, so the last to finish cuts, #835) — and the daily scheduled run (#443) — tries a candidate (`colab release cut --auto`) — on `trunk: main` every
+a green CI run on `main` — and the daily scheduled run (#443) — tries a candidate (`colab release cut --auto`; a green run of any other push workflow in its trigger list does too, so the last to finish cuts, #835) — on `trunk: main` every
 trunk push, on `trunk: dev` the human promotion's push (#429), where the bump reads the promoted
 commits and a `main` head that is not a promotion (a hotfix pushed straight to `main`) cuts
 nothing: the next promotion carries it, or a human cuts it by hand — a daily run
