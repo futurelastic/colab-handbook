@@ -501,19 +501,18 @@ function create(repoAbs, eng) {
    */
   const readAt = (full, { events = null } = {}) => {
     const pages = [];
-    let seen = 0;
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    // #839: only a page with no statuses ends the list. `total_count` is the length of THIS page
+    // (Forgejo's ToCombinedStatus), and a short page proves nothing: a server whose maximum page size
+    // is below PAGE_LIMIT returns a short first page too.
+    for (let page = 1; ; page++) {
       const r = httpGet(`${base}/commits/${full}/status?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
       if (r.status !== 200) return null;
       let j;
       try { j = JSON.parse(r.body); } catch (_) { return null; }
       if (!j || typeof j !== 'object') return null;
-      pages.push(j);
-      const n = Array.isArray(j.statuses) ? j.statuses.length : 0;
-      seen += n;
-      const total = Number(j.total_count);
-      if (n < PAGE_LIMIT || (Number.isFinite(total) && seen >= total)) break;
-      if (page === MAX_PAGES) return null; // more statuses than we read: never a partial verdict
+      pages.push(j); // the last one too: rowsFromPages refuses a missing list that is not the empty shape
+      if (!Array.isArray(j.statuses) || !j.statuses.length) break;
+      if (page > MAX_PAGES) return null; // more statuses than we read: never a partial verdict
     }
     const rows = rowsFromPages(full, pages);
     if (!rows) return null;

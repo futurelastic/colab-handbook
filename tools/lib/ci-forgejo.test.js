@@ -74,16 +74,29 @@ test('statusRow: pending is unfinished; only success is green; every other state
 });
 function pickRow(r) { return [r.status, r.conclusion, r.workflowName, r.databaseId]; }
 
+/**
+ * One combined-status page as Forgejo serves it (#839): `total_count` is the length of THIS page, not of
+ * the commit, and a page past the end is the empty struct with `statuses: null`. `cap` is the server's
+ * maximum page size (`[api] MAX_RESPONSE_ITEMS`, 50 by default), which wins over a larger `limit`.
+ */
+function statusPage(url, statuses, cap = 50) {
+  const m = /[?&]page=(\d+)&limit=(\d+)/.exec(url);
+  const page = Number(m[1]); const size = Math.min(Number(m[2]), cap);
+  const slice = statuses.slice((page - 1) * size, page * size);
+  if (!slice.length) return { state: '', sha: '', total_count: 0, statuses: null };
+  return { state: 'x', sha: SHA, total_count: slice.length, statuses: slice };
+}
+
 /** A fetcher over a fixed status list, paged as Forgejo pages it. */
-function pagedFetcher(statuses, calls = []) {
+function pagedFetcher(statuses, calls = [], cap = 50) {
   return (url) => {
     calls.push(url);
-    const m = /page=(\d+)&limit=(\d+)/.exec(url);
-    const page = Number(m[1]); const limit = Number(m[2]);
-    const slice = statuses.slice((page - 1) * limit, page * limit);
-    return { status: 200, body: JSON.stringify({ state: 'x', sha: SHA, total_count: statuses.length, statuses: slice }) };
+    return { status: 200, body: JSON.stringify(statusPage(url, statuses, cap)) };
   };
 }
+
+/** `n` contexts, all green but the ones `red` names (0-based). */
+const contexts = (n, red = []) => Array.from({ length: n }, (_, i) => st(i + 1, `ctx-${i}`, red.includes(i) ? 'failure' : 'success'));
 
 test('ciVerdict: green needs every context green; a warning or error is red', () => {
   const at = (sts) => forgejo.withFetcher(pagedFetcher(sts), () => forgejo.create('/r', ENG).ciVerdict(SHA));
@@ -122,19 +135,48 @@ test('#688 ciVerdict: a skipped context beside a verifying success reads green a
 });
 
 test('ciVerdict: reads every page, and a red context on page 2 is not missed', () => {
-  const sts = Array.from({ length: 60 }, (_, i) => st(i + 1, `ctx-${i}`, i === 55 ? 'failure' : 'success'));
+  const sts = contexts(60, [55]);
   const calls = [];
   const v = forgejo.withFetcher(pagedFetcher(sts, calls), () => forgejo.create('/r', ENG).ciVerdict(SHA));
-  // #776: a red context also reads the runs once; the status pages are the two the page cap needs
-  assert.strictEqual(calls.filter((u) => /\/status\?/.test(u)).length, 2);
+  // #776: a red context also reads the runs once. #839: two pages of statuses, then the empty page that ends them.
+  assert.strictEqual(calls.filter((u) => /\/status\?/.test(u)).length, 3);
   assert.match(calls[0], /^https:\/\/forge\.example\/api\/v1\/repos\/acme\/app\/commits\/e{40}\/status\?page=1&limit=50$/);
   assert.strictEqual(v.conclusion, 'failure');
   assert.strictEqual(v.runCount, 60);
 });
 
+test('#839 a failing 51st context is read although total_count is only the page length', () => {
+  const v = forgejo.withFetcher(pagedFetcher(contexts(51, [50])), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['failure', 51]);
+  assert.deepStrictEqual(v.notGreen.map((x) => x.name), ['ctx-50']);
+});
+
+test('#839 a server page size below the limit does not end the read at its short first page', () => {
+  const v = forgejo.withFetcher(pagedFetcher(contexts(51, [50]), [], 30), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['failure', 51]);
+});
+
+test('#839 exactly 50 contexts, then a `statuses: null` page, reads all 50', () => {
+  const calls = [];
+  const v = forgejo.withFetcher(pagedFetcher(contexts(50), calls), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['success', 50]);
+  assert.strictEqual(calls.length, 2);
+});
+
+test('#839 a later page that cannot be read is null, never the pages before it', () => {
+  const sts = contexts(51);
+  for (const second of [{ status: 500, body: '' }, { status: 200, body: 'not json' }, { status: 200, body: '{"total_count":1,"statuses":null}' }, { status: 200, body: '{}' }]) {
+    const f = (url) => (/[?&]page=2&/.test(url) ? second : pagedFetcher(sts)(url));
+    assert.strictEqual(forgejo.withFetcher(f, () => forgejo.create('/r', ENG).ciVerdict(SHA)), null, JSON.stringify(second));
+  }
+});
+
 test('ciVerdict: more statuses than the page cap is null, never a partial verdict', () => {
-  const sts = Array.from({ length: forgejo.PAGE_LIMIT * 11 }, (_, i) => st(i + 1, `c${i}`, 'success'));
-  assert.strictEqual(forgejo.withFetcher(pagedFetcher(sts), () => forgejo.create('/r', ENG).ciVerdict(SHA)), null);
+  const at = (n) => forgejo.withFetcher(pagedFetcher(contexts(n)), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 11), null);
+  // #839: ten full pages are read — the eleventh, empty, is what proves there is no more
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 10).runCount, forgejo.PAGE_LIMIT * 10);
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 10 + 1), null);
 });
 
 test('ciVerdict: every failed read is null — HTTP error, no response, bad JSON, no statuses array, bad sha', () => {
@@ -153,6 +195,7 @@ test('the real read: token in the request header, never on the argument list (ch
     const http = require('http');
     const s = http.createServer((req, res) => {
       const ok = req.headers.authorization === 'token ' + process.env.WANT;
+      if (ok && !/[?&]page=1&/.test(req.url)) { res.writeHead(200); res.end(JSON.stringify({ total_count: 0, statuses: null })); return; }
       res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
       res.end(ok ? JSON.stringify({ state: 'success', sha: '${SHA}', total_count: 1, statuses: [{ id: 1, context: 'CI / t (push)', status: 'success', created_at: 'x', updated_at: 'x' }] }) : '{}');
     });
@@ -247,7 +290,8 @@ test('#681 blockedBy reads an issue\'s dependencies; a failed read is null, neve
 
 test('#681 ciVerdict takes a rowsFilter — the rows it drops are not part of the verdict', () => {
   const body = JSON.stringify({ total_count: 2, statuses: [st(1, 'CI / test (push)', 'success'), st(2, 'release-auto / cut (workflow_dispatch)', 'pending')] });
-  const v = forgejo.withFetcher(() => ({ status: 200, body }), () => forgejo.create('/r', ENG).ciVerdict(SHA, { rowsFilter: (rows) => rows.filter((r) => !/^release-auto \//.test(r.workflowName)) }));
+  const past = JSON.stringify({ total_count: 0, statuses: null });
+  const v = forgejo.withFetcher((url) => ({ status: 200, body: /[?&]page=1&/.test(url) ? body : past }), () => forgejo.create('/r', ENG).ciVerdict(SHA, { rowsFilter: (rows) => rows.filter((r) => !/^release-auto \//.test(r.workflowName)) }));
   assert.deepStrictEqual([v.status, v.conclusion, v.runCount], ['completed', 'success', 1]);
 });
 

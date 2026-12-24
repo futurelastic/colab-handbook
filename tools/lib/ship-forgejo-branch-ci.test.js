@@ -43,7 +43,10 @@ function forge(t) {
     if (!m) { res.writeHead(404); res.end('{}'); return; }
     const list = statuses[m[1]] || [];
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ state: 'x', sha: m[1], total_count: list.length, statuses: list }));
+    // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+    const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+    const slice = list.slice((page - 1) * 50, page * 50);
+    res.end(JSON.stringify(slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null }));
   });
   t.after(() => new Promise((r) => server.close(r)));
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ port: server.address().port, statuses, seen })));

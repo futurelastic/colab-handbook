@@ -381,6 +381,9 @@ the same rule as GitHub runs (tools/lib/git.js `summarizeRunsForCommit`):
 - A `skipped` context beside one that can verify the code does not decide the sha (#688, as above).
 - A commit with no status reads `none`. Forgejo 15 answers it with `"statuses": null` and
   `"total_count": 0` (#826).
+- Every page is read, until one comes back with no status. `total_count` is the length of that page,
+  not of the commit, and a server may serve pages smaller than the 50 asked for, so neither it nor a
+  short page ends the list (#839).
 - A failed read is never green: no response, an HTTP error, unparseable JSON, or more statuses
   than ten pages.
 
