@@ -13619,13 +13619,15 @@ function docsOnlyEvidence(dc, ci) {
  * #606: the branch-run row for a docs-only branch, in place of #395's stale-base row. CI is not
  * required, so no run, a run in flight, or a run measured on an older base is fine — but a run that
  * EXISTS at the pushed head and finished red still refuses: ship never overrides a red verdict.
+ * #834: only a run the verifying-runs policy COUNTS (`stale.verifiedRun`, #503) can be that red one.
+ * A filtered read that failed falls back to the unfiltered `stale.run`, so it never lifts a refusal.
  */
 function docsOnlyBranchRow(dc, stale) {
-  const run = stale && stale.run;
-  const red = !!run && run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'cancelled' && run.conclusion !== 'skipped';
-  if (red) {
+  const red = staleBase.finishedRedRuns(stale && (stale.verifiedRun || stale.run));
+  if (red.length) {
+    const how = red.map((x) => `${x.conclusion || 'red'}${x.workflowName ? ` (${x.workflowName})` : ''}`).join(', ');
     return { ok: false, class: HUMAN_GATED,
-      detail: `docs-only (${dc.files} files), but the branch's own run at ${shortSha(stale.headSha)} finished ${run.conclusion || 'red'} — CI is not required here, and a red verdict is still never overridden (#606)` };
+      detail: `docs-only (${dc.files} files), but the branch's own run at ${shortSha(stale.headSha)} finished ${how} — CI is not required here, and a red verdict is still never overridden (#606)` };
   }
   return { ok: true, class: null, detail: `docs-only: CI not required (${dc.files} files) — the branch's own run is not awaited (#606; ${stale ? stale.verdict : 'unread'})` };
 }
@@ -13662,25 +13664,28 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
   // branch head cannot pass here as `unread` while the CI row passes on the forge's statuses.
   const fc = forgeCi(repoAbs);
   let verifiedRun = null;
-  if (headSha && fc) run = fc.ciVerdict(headSha, { branch });
-  else if (headSha && gh) {
-    // #691: one read, two summaries. `run` stays exactly what the stale-base and docs-only rows have
-    // always read; `verifiedRun` applies the verifying-runs policy (#503) the trunk row uses, so the
-    // head row below never refuses on a run that policy sets aside (a release lane, an ignored workflow).
+  if (headSha && fc) {
+    run = fc.ciVerdict(headSha, { branch });
+    verifiedRun = fc.ciVerdict(headSha, { branch, policy: verifyingPolicy(repoAbs, branch) }); // #834: the docs-only row's read
+  } else if (headSha && gh) {
+    // #691: one read, two summaries. `run` stays exactly what the stale-base row has always read;
+    // `verifiedRun` applies the verifying-runs policy (#503) the trunk row uses, so neither the head
+    // row below nor the docs-only row (#834) refuses on a run that policy sets aside (a release lane,
+    // an ignored workflow).
     const rows = git.ghRunsForCommit(repoAbs, branch, headSha);
     run = git.summarizeRunsForCommit(rows, headSha);
     // #723: the workflows that should have fired at the head — one with no run there holds the head row.
     const exp = rows ? expectedWorkflowsAt(repoAbs, headSha, branch) : null;
     verifiedRun = git.summarizeRunsForCommit(rows, headSha, { verifying: verifyingPolicy(repoAbs, branch), finishedRed: true, expected: exp ? exp.expected : [] });
   }
-  // #606: `run`/`headSha` are additive — the docs-only row reads whether that run finished red.
+  // #606/#834: `verifiedRun`/`headSha` are additive — the docs-only row reads whether a counted run finished red.
   // #682: on a forge, `headCi` is the branch head's own CI verdict (green / red / pending), its own
   // row. #691: on GitHub it is emitted only for a head whose run FINISHED red — waiting on a running
   // one stays code-ship B1a's `colab ci-wait` — and is null otherwise, as it is wherever the head has
   // no run to judge (the stale-base row speaks for those).
   const headCi = fc ? staleBase.branchHeadCiVerdict({ headSha, run, branch, engine: fc.kind })
     : (gh ? staleBase.githubBranchHeadRedVerdict({ headSha, run: verifiedRun, branch }) : null);
-  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh) }), run, headSha, headCi };
+  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh) }), run, verifiedRun, headSha, headCi };
 }
 
 /** #682: the branch-head CI row's name (forge; on GitHub a finished-red head only, #691) — one spelling for the JSON and the prose table. */
