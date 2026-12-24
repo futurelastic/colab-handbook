@@ -377,3 +377,43 @@ test('#626: a branch adding only images under the declared path needs no CI; cod
   const no = dry(fx, 'feat/script-73');
   assert.strictEqual(no.row(DOCS_ROW), undefined, JSON.stringify(no.j.checks));
 });
+
+// ---- #834: the docs-only row judges the head on the rows the verifying-runs policy counts ---------
+
+const run834 = (workflowName, conclusion) => ({ status: 'completed', conclusion, workflowName });
+const IGNORING = `${YML}ship-ignore-workflows: [Deploy]\n`;
+const GATING = `${YML}ship-gate-workflows: [CI]\n`;
+const HEAD_CASES = [
+  ['beside a green counted run', (c) => [run834('Deploy', c), run834('CI', 'success')], true],
+  ['beside a red counted run', (c) => [run834('Deploy', c), run834('CI', 'failure')], false],
+  ['alone', (c) => [run834('Deploy', c)], true],
+  ['beside a skipped and a red counted run', (c) => [run834('Deploy', c), run834('Lint', 'skipped'), run834('CI', 'failure')], false],
+];
+
+for (const [label, yml] of [['ship-ignore-workflows', IGNORING], ['outside ship-gate-workflows', GATING]]) {
+  for (const [what, rows, ready] of HEAD_CASES) {
+    // the gate list counts CI only, so a skipped `Lint` row is set aside there — the case still holds.
+    test(`#834 ${label}: a set-aside run that failed or was cancelled ${what} → ${ready ? 'ready' : 'refused'}`, () => {
+      const fx = fixture(yml);
+      branch(fx, 'docs/aside-80', 80, { 'README.md': 'x\n' });
+      for (const conclusion of ['failure', 'cancelled']) {
+        fx.setState({ branches: { 'docs/aside-80': rows(conclusion) } });
+        const d = dry(fx, 'docs/aside-80');
+        assert.strictEqual(d.row(DOCS_ROW).ok, ready, `${conclusion}: ${JSON.stringify(d.j.checks)}`);
+        if (!ready) assert.match(d.row(DOCS_ROW).detail, /finished failure \(CI\) .*never overridden/);
+        // the prose path (no --json) is the other caller of the same row.
+        const prose = colab(fx, ['ship', '--branch', 'docs/aside-80', '--repo', fx.work, '--dry']);
+        assert.match(prose.out, new RegExp(`${ready ? '✓' : '✗'}[^\\n]*branch CI \\(docs-only, #606\\)`), `${conclusion}: ${prose.out}${prose.err}`);
+      }
+    });
+  }
+}
+
+test('#834: a real docs-only ship lands beside an ignored run that failed', () => {
+  const fx = fixture(IGNORING);
+  branch(fx, 'docs/land-81', 81, { 'README.md': 'x\n' });
+  fx.setState({ branches: { 'docs/land-81': [run834('Deploy', 'failure'), run834('CI', 'success')] } });
+  const r = colab(fx, ['ship', '--branch', 'docs/land-81', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(fx.g(fx.work, 'log', '--format=%B', 'main'), /#81/);
+});
