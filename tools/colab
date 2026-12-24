@@ -12516,6 +12516,8 @@ Options:
   --worktree <name>   the session worktree to ship (its branch + claims are used)
   --branch <br>       ship by branch name (its worktree, if any, is found in state)
   --message "<msg>"   subject for the squash commit (Closes/Refs trailer is always spliced in)
+                      Refused if it carries a skip directive ([skip ci] …, skip-checks: true); a composed
+                      message drops any a commit brought in (#841).
                       Every squash — composed or --message — also carries "Machine: <label>" (#350),
                       the same host label a branchPrefix: machine branch uses; never a hardware id.
                       #367: NOT on a public repository (gh says PUBLIC, or project.yml room: public)
@@ -15944,6 +15946,11 @@ function cmdShip(argv) {
     flags: { '--keep-worktree': 'keepWorktree', '--delete-branch': 'deleteBranch', '--keep-branch': 'keepBranch', '--dry': 'dry', '--json': 'json', '--direct': 'direct', '--adopt': 'adopt', '--split': 'split', '--owner-answer': 'ownerAnswer', '-h': 'help', '--help': 'help' },
   });
   if (opts.help) return print(HELP_SHIP);
+  // #841: --message is the caller's own text, so it is refused rather than edited.
+  if (opts.message && verifyRuns.skipsWorkflows(opts.message)) {
+    throw new UserError(`--message carries a skip directive (${verifyRuns.SKIP_DIRECTIVES.join(', ')} or skip-checks: true): ` +
+      'the squash commit would start no CI run on trunk — re-run `colab ship` with it removed from --message (#841)');
+  }
   if (opts.ownerAnswer && opts.batch) throw new UserError('--owner-answer opens the door for ONE ship — a --batch member passes no door (#790); ship the members serially, or drop --owner-answer');
   // --json is scoped to --dry only (#77): a machine-readable READ of the preconditions. Reporting
   // the PERFORMED result of a real ship as JSON is a different, not-yet-built feature (see HELP_SHIP)
