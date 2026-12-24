@@ -13774,7 +13774,7 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
   let verifiedRun = null;
   if (headSha && fc) {
     run = fc.ciVerdict(headSha, { branch });
-    verifiedRun = fc.ciVerdict(headSha, { branch, policy: verifyingPolicy(repoAbs, branch) }); // #834: the docs-only row's read
+    verifiedRun = fc.ciVerdict(headSha, { branch, policy: verifyingPolicy(repoAbs, branch) }); // #834/#838: both branch-head rows' read
   } else if (headSha && gh) {
     // #691: one read, two summaries. `run` stays exactly what the stale-base row has always read;
     // `verifiedRun` applies the verifying-runs policy (#503) the trunk row uses, so neither the head
@@ -13791,7 +13791,9 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
   // row. #691: on GitHub it is emitted only for a head whose run FINISHED red — waiting on a running
   // one stays code-ship B1a's `colab ci-wait` — and is null otherwise, as it is wherever the head has
   // no run to judge (the stale-base row speaks for those).
-  const headCi = fc ? staleBase.branchHeadCiVerdict({ headSha, run, branch, engine: fc.kind })
+  // #838: the forge row judges the contexts the verifying-runs policy counts, as the GitHub one does.
+  // A filtered read that failed falls back to the unfiltered `run`, so it never lifts a refusal.
+  const headCi = fc ? staleBase.branchHeadCiVerdict({ headSha, run: verifiedRun || run, branch, engine: fc.kind })
     : (gh ? staleBase.githubBranchHeadRedVerdict({ headSha, run: verifiedRun, branch }) : null);
   // #826: on a forge, a head with no status is only "nothing to be stale" where neither tree defines CI.
   let forgeCiDefined;
