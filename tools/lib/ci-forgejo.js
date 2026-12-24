@@ -30,7 +30,14 @@
  *   pending                       -> status in_progress (not finished: not green yet)
  *   success                       -> completed / success
  *   failure | error | warning | ? -> completed / <state> (only success counts — the allowlist rule)
- * No statuses at all -> `status: 'none'`. Any failed read (HTTP error, timeout, bad JSON, a 404
+ * No statuses at all -> `status: 'none'`.
+ *
+ * Paging (#839, #842): a server's maximum page size (`[api] MAX_RESPONSE_ITEMS`) may be below the
+ * PAGE_LIMIT asked for, and some endpoints drop rows after they cut the page, so a short page proves
+ * nothing. A paged list ends on an empty page — the workflow runs on `total_count`, which is a real total
+ * there — and a list that cannot be read to its end is null. An issue's comments are not paged at all.
+ *
+ * Any failed read (HTTP error, timeout, bad JSON, a 404
  * for a commit the forge does not have) -> null, which every caller reads as "could not read",
  * never as "none". `databaseId` is always null: a forge status has no run whose jobs `gh run view`
  * could list, so nothing downstream ever reaches for gh with it.
@@ -482,17 +489,38 @@ function create(repoAbs, eng) {
    */
   const runsAt = (full) => {
     const all = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; ; page++) {
       const r = httpGet(`${base}/actions/runs?head_sha=${full}&page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
       if (r.status !== 200) return null;
       let j;
       try { j = JSON.parse(r.body); } catch (_) { return null; }
       if (!j || typeof j !== 'object' || !Array.isArray(j.workflow_runs)) return null;
       all.push(...j.workflow_runs);
-      const total = Number(j.total_count);
-      if (j.workflow_runs.length < PAGE_LIMIT || (Number.isFinite(total) && all.length >= total)) return all;
+      // #842: `total_count` is the total at this sha here. Without one, only an empty page ends the list.
+      const counted = typeof j.total_count === 'number';
+      if (counted && all.length >= j.total_count) return all;
+      if (!j.workflow_runs.length) return counted ? null : all; // ran out below the total: rows are missing
+      if (page > MAX_PAGES) return null;
     }
-    return null;
+  };
+
+  /**
+   * #842: every row of a paged list, or null — a failed or unparseable page, or more than MAX_PAGES pages.
+   * Only an empty page ends it: `[]`, or past page 1 the `null` Forgejo's issue timeline answers there.
+   */
+  const everyRow = (url) => {
+    const all = [];
+    for (let page = 1; ; page++) {
+      const r = httpGet(`${url}?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let list;
+      try { list = JSON.parse(r.body); } catch (_) { return null; }
+      if (list === null && page > 1) return all;
+      if (!Array.isArray(list)) return null;
+      if (!list.length) return all;
+      if (page > MAX_PAGES) return null;
+      all.push(...list);
+    }
   };
 
   /**
@@ -667,15 +695,17 @@ function create(repoAbs, eng) {
      */
     issueListAll: ({ limit = 1000, fields = null } = {}) => {
       const out = [];
-      const max = Math.max(1, Math.ceil(limit / PAGE_LIMIT));
-      for (let page = 1; page <= max && out.length < limit; page++) {
+      for (let page = 1; out.length < limit; page++) {
+        // #842: the server's page size is unknown, so the page count follows from `limit`, not PAGE_LIMIT:
+        // one issue a page still gets there. Only pages that add none can pass this.
+        if (page > limit + 1) return result(false, { stderr: `GET issues: still not at the end after ${limit + 1} pages`, data: null });
         const r = httpGet(`${base}/issues?state=all&type=issues&page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
         if (r.status !== 200) return result(false, { stderr: `GET issues page ${page}: HTTP ${r.status || 'no reply'}`, data: null });
         let j;
         try { j = JSON.parse(r.body); } catch (_) { return result(false, { stderr: `GET issues page ${page}: not JSON`, data: null }); }
         if (!Array.isArray(j)) return result(false, { stderr: `GET issues page ${page}: not a list`, data: null });
+        if (!j.length) break; // #842: only an empty page ends the list
         for (const i of j) if (i && !i.pull_request) out.push(issueShape(i));
-        if (j.length < PAGE_LIMIT) break;
       }
       out.sort((x, y) => y.number - x.number);
       return result(true, { data: out.slice(0, limit).map((i) => pick(i, fields)) });
@@ -683,8 +713,8 @@ function create(repoAbs, eng) {
 
     /**
      * One issue (tracker contract, #740): the GitHub adapter's shape, narrowed to `fields`; null when it
-     * could not be read (absent, any failed read). `comments` costs a second, paged
-     * read, so it is made only when asked for — and a partial comment list is null, never a short list.
+     * could not be read (absent, any failed read). `comments` costs a second read, so it is made only when
+     * asked for. That endpoint is not paged (#842): no `page`/`limit`, every comment in one answer.
      */
     issueView: (num, fields = null) => {
       const r = httpGet(`${base}/issues/${Number(num)}`, eng.tokenEnv);
@@ -694,18 +724,12 @@ function create(repoAbs, eng) {
       if (!i || typeof i !== 'object' || Array.isArray(i)) return null;
       const out = issueShape(i);
       if (Array.isArray(fields) && fields.includes('comments')) {
-        const comments = [];
-        for (let page = 1; ; page++) {
-          if (page > MAX_PAGES) return null; // more comments than we read: never a partial claim read
-          const c = httpGet(`${base}/issues/${Number(num)}/comments?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
-          if (c.status !== 200) return null;
-          let list;
-          try { list = JSON.parse(c.body); } catch (_) { return null; }
-          if (!Array.isArray(list)) return null;
-          for (const x of list) comments.push(commentShape(x));
-          if (list.length < PAGE_LIMIT) break;
-        }
-        out.comments = comments;
+        const c = httpGet(`${base}/issues/${Number(num)}/comments`, eng.tokenEnv);
+        if (c.status !== 200) return null;
+        let list;
+        try { list = JSON.parse(c.body); } catch (_) { return null; }
+        if (!Array.isArray(list)) return null;
+        out.comments = list.map(commentShape);
       }
       return pick(out, fields);
     },
@@ -738,28 +762,13 @@ function create(repoAbs, eng) {
      * #765, not contract: who added `label` to issue `num` (labelAddersFrom over the issue timeline),
      * or null when any page could not be read — never a partial list read as complete.
      */
-    labelActors: (num, label) => {
-      const all = [];
-      for (let page = 1; ; page++) {
-        if (page > MAX_PAGES) return null;
-        const r = httpGet(`${base}/issues/${Number(num)}/timeline?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
-        if (r.status !== 200) return null;
-        let list;
-        try { list = JSON.parse(r.body); } catch (_) { return null; }
-        if (!Array.isArray(list)) return null;
-        all.push(...list);
-        if (list.length < PAGE_LIMIT) break;
-      }
-      return labelAddersFrom(all, label);
-    },
+    labelActors: (num, label) => labelAddersFrom(everyRow(`${base}/issues/${Number(num)}/timeline`), label),
 
     /** #681, not contract: the issues blocking issue `num` — `[{ number, state, closedAt }]`, null when unread. */
     blockedBy: (num) => {
-      const r = httpGet(`${base}/issues/${Number(num)}/dependencies?limit=${PAGE_LIMIT}`, eng.tokenEnv);
-      if (r.status !== 200) return null;
+      const list = everyRow(`${base}/issues/${Number(num)}/dependencies`);
+      if (!list) return null;
       try {
-        const list = JSON.parse(r.body);
-        if (!Array.isArray(list)) return null;
         return list.map((i) => ({ number: i.number, state: String(i.state || '').toLowerCase(), closedAt: i.closed_at || null }));
       } catch (_) { return null; }
     },
