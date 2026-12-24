@@ -67,3 +67,6 @@ What the door changes, and what it does not:
 - `colab ship --batch` is unchanged. It still needs `auto-trunk`, because a batch is one
   unattended push.
 - It grants nothing past the trunk merge. Promotion, tags and deploys stay where §6 puts them.
+- The owner's verified answer (`--owner-answer`, #790) opens this gate too. On a repo with no checks
+  the same answer may also pass the CI row (#826) — see
+  [ci-gate.md](ci-gate.md#no-checks--the-owners-verified-answer-826). `COLAB_HUMAN=1` never does.

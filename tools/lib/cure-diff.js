@@ -486,4 +486,4 @@ function pythonSignal(git, repo, trunk, branch, entries) {
 }
 
 module.exports = { cureDiffSignals, cureContainment, scriptsBlockDiffers, scriptsAddition, pythonPinChange, parseRequirement,
-  isPythonManifest, pythonIncludes, ABSENT };
+  isPythonManifest, pythonIncludes, ABSENT, WORKFLOW_DIRS };
