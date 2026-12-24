@@ -90,11 +90,13 @@ function staleBaseVerdict(a) {
  *
  * Returns null where this row says nothing: no head on the remote, an unread run (the stale-base
  * row already refuses that as `unread`), or no status at all (the `none` row of Branch CI governs).
+ * #838: `run` is the head's summary read under the verifying-runs policy, so a context that policy
+ * sets aside never refuses, and a head where every context is set aside reads `none` (no row).
  * `run.notGreen` (tools/lib/ci-forgejo.js) names the contexts that keep the sha from green.
  *
  * @param {object} a
  * @param {string|null} a.headSha - the branch head on the remote
- * @param {object|null} a.run     - the forge's ciVerdict summary at headSha
+ * @param {object|null} a.run     - the forge's ciVerdict summary at headSha, verifying policy applied
  * @param {string} a.branch
  * @param {string} [a.engine]     - for the detail line, e.g. 'forgejo'
  * @returns {null|{ok:boolean, verdict:'green'|'red'|'pending', selfClearing:boolean, detail:string}}

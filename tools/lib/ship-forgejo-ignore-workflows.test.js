@@ -22,9 +22,10 @@ const BRANCH = `fix/thing-${ISSUE}`;
 const TMP = [];
 process.on('exit', () => { for (const d of TMP) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {} } });
 
-/** The fake forge: `state.statuses[sha]`, `state.runs[sha]` (null = the runs read answers 500). GET only. */
+/** The fake forge: `state.statuses[sha]`, `state.runs[sha]` (null = the runs read answers 500), and
+ * `state.statusReads[sha]` = how many status reads of that sha answer before it starts to 500. GET only. */
 function forge(t) {
-  const state = { statuses: {}, runs: {}, seen: [], writes: [] };
+  const state = { statuses: {}, runs: {}, statusReads: {}, seen: [], writes: [] };
   const server = http.createServer((req, res) => {
     state.seen.push(`${req.method} ${req.url}`);
     const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -32,6 +33,7 @@ function forge(t) {
     const base = '/api/v1/repos/acme/app';
     let m;
     if ((m = new RegExp(`^${base}/commits/([0-9a-f]{40})/status\\?`).exec(req.url))) {
+      if (m[1] in state.statusReads && state.statusReads[m[1]]-- <= 0) { json(500, {}); return; }
       const list = state.statuses[m[1]] || [];
       json(200, { state: 'x', sha: m[1], total_count: list.length, statuses: list });
     } else if ((m = new RegExp(`^${base}/actions/runs\\?head_sha=([0-9a-f]{40})&`).exec(req.url))) {
@@ -174,4 +176,53 @@ test('#834 forge: a red counted context still refuses a docs-only branch', async
   const row = await docsOnlyRow(t, { yml: IGNORE_REL, head: [st(4, 'CI / Build (push)', 'failure', 10), st(5, REL, 'failure', 11)] });
   assert.strictEqual(row.ok, false, JSON.stringify(row));
   assert.match(row.detail, /never overridden/);
+});
+
+// #838: the branch-head row (#682) of a CODE branch reads the head through the same policy.
+async function codeHeadRow(t, { yml, head, statusReads }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml);
+  f.state.statuses[fx.trunkSha] = [st(1, 'CI / Build (push)', 'success', 5)];
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  if (statusReads !== undefined) f.state.statusReads[fx.headSha] = statusReads;
+  const r = await colab(fx, ['ship', '--branch', BRANCH, '--repo', fx.work, '--dry', '--json']);
+  return JSON.parse(r.stdout).checks.find((c) => c.name === 'branch CI green at its head (#682)');
+}
+const SET_ASIDE = { 'ship-ignore-workflows': IGNORE_REL, 'ship-gate-workflows': 'ship-gate-workflows: ["CI"]\n' };
+const GREEN = st(4, 'CI / Build (push)', 'success', 10);
+const RED_REL = st(5, REL, 'failure', 11);
+
+for (const [key, yml] of Object.entries(SET_ASIDE)) {
+  test(`#838 forge: a red context set aside by ${key} does not refuse a code branch beside a green CI`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [GREEN, RED_REL] });
+    assert.strictEqual(row.ok, true, JSON.stringify(row));
+    assert.strictEqual(row.verdict, 'green');
+  });
+
+  // Every context set aside: what the row then says is not decided (today: no row) — only that it does not refuse.
+  test(`#838 forge: a red context set aside by ${key}, alone at the head, does not refuse a code branch`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [RED_REL] });
+    assert.ok(!row || row.ok, JSON.stringify(row));
+  });
+
+  test(`#838 forge: a red counted context still refuses a code branch (${key})`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [st(4, 'CI / Build (push)', 'failure', 10), RED_REL] });
+    assert.strictEqual(row.ok, false, JSON.stringify(row));
+    assert.strictEqual(row.verdict, 'red');
+    assert.match(row.detail, /CI \/ Build/);
+    assert.doesNotMatch(row.detail, /Release \(Forgejo\)/);
+  });
+}
+
+test('#838 forge: a running counted context still holds a code branch beside a red ignored one', async (t) => {
+  const row = await codeHeadRow(t, { yml: IGNORE_REL, head: [st(4, 'CI / Build (push)', 'pending', 10), RED_REL] });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.strictEqual(row.verdict, 'pending');
+});
+
+test('#838 forge: when the filtered read fails, the unfiltered one still refuses — never a lifted refusal', async (t) => {
+  const row = await codeHeadRow(t, { yml: IGNORE_REL, head: [GREEN, RED_REL], statusReads: 1 });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.match(row.detail, /Release \(Forgejo\)/);
 });
