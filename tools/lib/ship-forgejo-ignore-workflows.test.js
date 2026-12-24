@@ -46,7 +46,7 @@ function forge(t) {
 const st = (id, context, status, runN) => ({ id, context, status, target_url: `https://${HOST}/acme/app/actions/runs/${runN}/jobs/0`, created_at: '2026-12-08T05:00:00Z', updated_at: '2026-12-08T05:00:00Z' });
 const run = (sha, index, workflow, event, status) => ({ id: 5000 + index, index_in_repo: index, workflow_id: workflow, event, status, commit_sha: sha, html_url: `https://${HOST}/acme/app/actions/runs/${index}` });
 
-function fixture(port, extraYml = '') {
+function fixture(port, extraYml = '', changed = path.join('src', 'a.js')) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-forgejo-781-'));
   TMP.push(root);
   const origin = path.join(root, 'origin.git');
@@ -76,7 +76,7 @@ function fixture(port, extraYml = '') {
   g(work, 'push', '-q', 'origin', 'v1.2.3');
   const trunkSha = g(work, 'rev-parse', 'HEAD');
   g(work, 'checkout', '-q', '-b', BRANCH);
-  fs.writeFileSync(path.join(work, 'src', 'a.js'), 'module.exports = 2;\n');
+  fs.writeFileSync(path.join(work, changed), 'module.exports = 2;\n');
   g(work, 'add', '-A');
   g(work, 'commit', '-q', '-m', `fix: the thing (#${ISSUE})`);
   g(work, 'push', '-q', 'origin', BRANCH);
@@ -149,4 +149,29 @@ test('#781 the same failure on a BRANCH-push run (no ignore) still stops ship --
   setup(f, fx, 'main');
   assert.strictEqual((await trunkCi(fx)).verdict, 'RED');
   assert.strictEqual((await shipDry(fx)).ok, false);
+});
+
+// #834: the docs-only branch row reads the branch head through the same policy the trunk row does.
+async function docsOnlyRow(t, { yml = '', head }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml, 'README.md');
+  f.state.statuses[fx.trunkSha] = [st(1, 'CI / Build (push)', 'success', 5)];
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  const r = await colab(fx, ['ship', '--branch', BRANCH, '--repo', fx.work, '--dry', '--json']);
+  return JSON.parse(r.stdout).checks.find((c) => c.name === 'branch CI (docs-only, #606)');
+}
+const IGNORE_REL = 'ship-ignore-workflows: ["Release (Forgejo)"]\n';
+
+test('#834 forge: a docs-only branch with a red IGNORED context is ready, beside a green CI and alone', async (t) => {
+  for (const head of [[st(4, 'CI / Build (push)', 'success', 10), st(5, REL, 'failure', 11)], [st(5, REL, 'failure', 11)]]) {
+    const row = await docsOnlyRow(t, { yml: IGNORE_REL, head });
+    assert.strictEqual(row.ok, true, JSON.stringify(row));
+  }
+});
+
+test('#834 forge: a red counted context still refuses a docs-only branch', async (t) => {
+  const row = await docsOnlyRow(t, { yml: IGNORE_REL, head: [st(4, 'CI / Build (push)', 'failure', 10), st(5, REL, 'failure', 11)] });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.match(row.detail, /never overridden/);
 });

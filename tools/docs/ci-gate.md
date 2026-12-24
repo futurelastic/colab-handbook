@@ -529,7 +529,9 @@ decides this; the CI templates do not.** Why: [ADR 606](../../docs/adr/606-docs-
   text and the design-artifact types — count here, for a content site whose CI `paths-ignore`s them.
 - **Branch CI is not required.** No run, a run in flight and a `stale-base` run (#395) all pass, as
   `docs-only: CI not required (<n> files)`. **A run that exists at the pushed head and finished red
-  still refuses** — ship never overrides a red verdict.
+  still refuses** — ship never overrides a red verdict. Only a run the verifying-runs rule counts
+  (#503) can be that run: a set-aside one (`ship-ignore-workflows`, outside `ship-gate-workflows`,
+  another trigger) never refuses, on GitHub or a forge (#834).
 - **Trunk CI on a docs-only tip is read at the newest code commit.** A trunk tip with no finished
   run, or with only `skipped` workflows (#688), that is itself docs-only takes the verdict of its
   newest first-parent ancestor that is not (50 commits back at most), for every ship and for

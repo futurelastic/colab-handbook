@@ -133,6 +133,19 @@ function branchHeadCiVerdict(a) {
 }
 
 /**
+ * The judged runs at a head that FINISHED red: completed, and not success, cancelled or skipped.
+ * `run.finishedRed` (tools/lib/git.js) lists them all, so a `skipped` run beside a real failure cannot
+ * mask it; a summary without the list (a forge read) answers for itself and is returned as is.
+ * Empty for no summary, no run, or nothing red.
+ */
+function finishedRedRuns(run) {
+  if (!run) return [];
+  if (Array.isArray(run.finishedRed) && run.finishedRed.length) return run.finishedRed;
+  const red = run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'cancelled' && run.conclusion !== 'skipped';
+  return red ? [run] : [];
+}
+
+/**
  * #691: the GitHub half of #682's row. On GitHub the branch head's class used to be left wholly to
  * code-ship B1a (`colab ci-wait`), so `colab ship --dry --json` read READY on a head whose run had
  * FINISHED red — measured on a required secret-scan job that failed before scanning anything. The
@@ -143,8 +156,8 @@ function branchHeadCiVerdict(a) {
  *   green / in flight / no run / unread  -> null: B1a's ci-wait still owns the wait, the stale-base
  *                                           row still speaks for `none` and an unread run
  *
- * "Finished red" is #606's docs-only rule (`docsOnlyBranchRow`): completed, and not success,
- * cancelled or skipped — so a code branch is never held to a weaker rule than a docs-only one.
+ * "Finished red" is `finishedRedRuns`, the same reading the docs-only row uses (#606, #834), so a
+ * code branch is never held to a weaker rule than a docs-only one.
  * `run` is the head's summary read under the verifying-runs policy (#503), the same rule the trunk
  * row uses, so a run that policy sets aside (a release lane, a `ship-ignore-workflows` entry) never
  * refuses here. `run.finishedRed` (tools/lib/git.js) lists every judged red run; without it the
@@ -164,11 +177,10 @@ function branchHeadCiVerdict(a) {
 function githubBranchHeadRedVerdict(a) {
   const run = a && a.run;
   if (!a || !a.headSha || !run || run.status === 'none') return null;
-  const listed = Array.isArray(run.finishedRed) ? run.finishedRed : [];
-  const summaryRed = run.status === 'completed' && run.conclusion !== 'success' && run.conclusion !== 'cancelled' && run.conclusion !== 'skipped';
+  const red = finishedRedRuns(run);
   const at = `${a.branch}@${String(a.headSha).slice(0, 7)} (GitHub Actions)`;
   const missing = Array.isArray(run.missing) ? run.missing : [];
-  if (!listed.length && !summaryRed) {
+  if (!red.length) {
     if (!missing.length) return null;
     const { missingHint } = require('./verify-runs');
     return { ok: false, verdict: 'pending', selfClearing: true,
@@ -176,12 +188,12 @@ function githubBranchHeadRedVerdict(a) {
         `the runs that exist there do not stand in for it (#723). Wait with \`colab ci-wait --sha ${a.headSha} --branch ${a.branch}\`; ` +
         `if it ends NO_RUN (exit 7), ${missingHint(missing, a.branch)}` };
   }
-  const failing = listed.length
-    ? listed.map((x) => `${x.workflowName || 'run'} (${x.conclusion || 'none'})`).join(', ')
+  const failing = red[0] !== run
+    ? red.map((x) => `${x.workflowName || 'run'} (${x.conclusion || 'none'})`).join(', ')
     : `conclusion=${run.conclusion || 'none'}`;
   return { ok: false, verdict: 'red', selfClearing: false,
     detail: `${at} finished red — failing: ${failing}. A branch lands only on its own green (C7.contract.03): ` +
       'red:infra → re-run once; red:finding → send it back (code-ship B1a)' };
 }
 
-module.exports = { staleBaseVerdict, branchHeadCiVerdict, githubBranchHeadRedVerdict };
+module.exports = { staleBaseVerdict, branchHeadCiVerdict, githubBranchHeadRedVerdict, finishedRedRuns };
