@@ -104,6 +104,8 @@ The rules: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-bra
   `ok: true` advisory row. The tool never applies the hold itself. Which kind, whose wake
   and which date are the shipper's call, never the tool's — the gate does not file the
   remainder issue either. Why: [ADR 539](../../docs/adr/539-branches-and-commits-rationale.md).
+- **A declared hold on a closing issue refuses the ship (#847).** The gate, the paths it runs on and
+  the two warnings: [`readiness.md`, *Holds*](readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
 - **[Hard — gate: colab ship refuses uncorroborated issue]** **Every closed issue must be corroborated by git, not the claim registry alone (#87).**
   Corroboration reads two git-side sources: the branch name's
   **trailing** number group, and `#N` or `(issue N)` (#611) references in **commit bodies** (never a

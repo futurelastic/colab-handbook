@@ -65,6 +65,11 @@ arrive), merge-clean against trunk — land through one command instead of one s
    - **A split (`3`, `splitting (#557)`)** is a batch like any other: wait on its run and call
      again. A red half splits again; a green one lands. After it lands, step 0 gathers again —
      the held members are ready candidates like any other.
+   - **`3` with `does not land — … declared hold`** (#847) — a member's issue got a label the repo
+     lists under `holds:` after the batch was staged. The batch is discarded and nothing landed: run
+     the same command again, and the rebuild leaves the held member out. Never take the label off to
+     get it through; that is its owner's act. (If the line says an issue could not be read, the batch
+     is kept: run again once the tracker answers.)
    - **`3` with `⏸ BATCH-CHAINED`** (#605) — a batch built `--onto` another is green, but
      its parent has not landed yet. Wait on the parent (land it with its own command), then
      call again: once trunk's tip is the parent's head it lands with no second run. A red or

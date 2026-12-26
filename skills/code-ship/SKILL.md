@@ -186,8 +186,9 @@ raises an interactive prompt.
 
 **Rule:** re-run B0's already-shipped grep immediately before merging. Squash onto `<base>`
 (never the main checkout parked on a line), one `Closes #N` per harvested issue, `Refs #N` for
-a `tracking` issue or `--refs`. Never hand-write `Closes` around a close-gate refusal. A
-core-path branch pauses at `⏸ PR-PENDING` (exit 3): link the PR on each issue and stop. A
+a `tracking` issue or `--refs`. Never hand-write `Closes` around a close-gate refusal. A label
+declared under `holds:` on an issue the merge would close refuses the ship (#847): report it, and
+leave the label to the hold's owner. A core-path branch pauses at `⏸ PR-PENDING` (exit 3): link the PR on each issue and stop. A
 repo declaring `owner:` lands on trunk; delivery is `colab deliver`, a separate human act.
 `post-ship` hook failures are warnings — never re-run `ship` for one.
 **Stop:** a match on the re-check means someone else landed it ⇒ do not merge; go to B2a–B4.

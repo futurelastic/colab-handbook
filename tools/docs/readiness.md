@@ -365,15 +365,26 @@ What this subsection adds is the rule every hold follows, whatever it is called.
 **Declare them in `.github/project.yml`, so no reader has to guess:**
 
 ```yaml
-holds: [hold:manual, needs-rescope]     # labels this repo's scheduler treats as start holds
+holds: [hold:manual, needs-rescope]     # labels that stop a start and a merge (#847)
 ```
 
 - **Every label listed under `holds:` blocks a start.** `code-triage` reports an issue
   carrying one as blocked, never as ready.
-- **A declared hold also stops a merge: accepted, not built (#847).** `colab ship` will refuse to
-  close an issue that wears one, until somebody takes the label off; an issue it only references
-  gets a warning. Until #847 lands, only a start is stopped. Scope and reasons:
-  [ADR 847](../../docs/adr/847-declared-hold-stops-a-merge.md).
+- **A declared hold also stops a merge (#847).** `colab ship` refuses to close an issue that wears
+  one, on every path: a real run, `--dry`, `--dry --json`, `--direct`, and each `--batch` member.
+  The row `no declared hold on closing issues (#847)` names the issue, the label and its newest
+  `Hold:` line. "Would close" covers the claimed closing set and any issue a commit on the branch
+  names with a GitHub closing keyword; an epic that ship would close after its last child is left
+  open instead. An issue already closed is not one the merge closes. The labels are read at ship time and once more right before the merge, and an
+  unreadable answer refuses. A batch already staged is read again before it lands; a held one is
+  discarded and rebuilt without the held member. **Only the label coming off clears it** — no flag
+  and no human door passes the row. Warnings only, in the row
+  `holds that do not stop this merge (advisory, #847)`: a declared hold on an issue the ship only
+  references (`--refs`, `tracking`), and a `Hold:` line for a label the issue still wears that the
+  repo does not declare. A merge that already landed is not re-judged when its tail is resumed. On a
+  forge remote (not GitHub) this check reads issues only while `holds:` lists a label, so the second
+  warning does not appear on a forge repo that declares none.
+  Scope and reasons: [ADR 847](../../docs/adr/847-declared-hold-stops-a-merge.md).
 - **The list lives in the descriptor.** The descriptor is already the one
   machine-readable answer to "what is this repo". It is copy-and-own. Changing it is a
   trunk commit, which moves `code-triage`'s first fingerprint input, so the next ping sees

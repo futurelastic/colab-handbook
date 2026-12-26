@@ -94,6 +94,9 @@ coordinator had read the thread before the reopen. The reference reading is `shi
 `shipDecisionRow` in `tools/lib/decision-record.js`, fed by the same `decisionPairFor` that
 `colab decision --record` and `--list` use.
 
+A hold the repo declares under `holds:` stops the ship too, with no door at all (#847):
+[`readiness.md`, *Holds*](readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
+
 ## Decision options — what a ruling chooses between (#126)
 
 The rule: [CONVENTIONS.md, *Decision options — what a ruling chooses between (#126)*](../../CONVENTIONS.md#decision-options--what-a-ruling-chooses-between-126).
