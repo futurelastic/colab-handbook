@@ -19003,6 +19003,13 @@ function cmdBranches(argv) {
   // And history is read as it is: a replace ref or a graft of this clone could make a branch look merged.
   process.env.GIT_NO_REPLACE_OBJECTS = '1';
   process.env.GIT_GRAFT_FILE = path.join(require('os').devNull, 'no-grafts'); // no such path: git reads none, and says nothing
+  // Nor may the command tidy what it is about to read: auto maintenance after its own fetch runs
+  // `git worktree prune`, which deletes the record of a worktree git cannot read.
+  Object.assign(process.env, {
+    GIT_CONFIG_COUNT: '2',
+    GIT_CONFIG_KEY_0: 'maintenance.auto', GIT_CONFIG_VALUE_0: 'false',
+    GIT_CONFIG_KEY_1: 'gc.auto', GIT_CONFIG_VALUE_1: '0',
+  });
 
   const prune = require('./lib/branch-prune');
   const pruneIo = require('./lib/branch-prune-io');

@@ -46,6 +46,9 @@ local fact is "holds" or "stop", never "skip":
 - **Another repository is only what two histories prove**, by sharing no first commit. A different
   address proves nothing (rename, transfer, alias, mirror). A shallow clone or one with no commit
   proves nothing either, so it holds. So does one with the same `owner/name`, or with no remote.
+- **The command tidies nothing first.** Recent git runs `git worktree prune` as auto maintenance after
+  a fetch, so the command's own fetch deleted the record of a worktree git could not read, before it
+  was read. Auto maintenance is off for every git call the command makes.
 - **No git variable of the caller's reaches the command's git calls**: the list `git rev-parse
   --local-env-vars` prints is cleared, `GIT_NAMESPACE` with it, and replace refs and grafts are off.
 
@@ -84,6 +87,9 @@ decides nothing.
 - **A clone colab does not know is not read** (not in `config.json` `repos` or `repos.txt`, named by
   no record, and not the one the command runs in or on). Nor is a detached worktree holding commits
   on top of a branch's tip: its commits are local, so deleting the remote branch does not lose them.
+- **A worktree record git has already pruned is gone** (any other fetch or `git gc` on the machine can
+  do that once the worktree is unreadable or has been missing for `gc.worktreePruneExpire`). colab's
+  own record, where there is one, still holds.
 - **A clone whose history was rewritten and whose address changed too** shares no first commit and no
   name, so it is read as another repository. The reverse costs only extra keeps: a fork, or a
   repository made from the same template commit, is taken for this one.

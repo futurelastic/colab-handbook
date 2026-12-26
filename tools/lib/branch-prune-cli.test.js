@@ -1322,3 +1322,15 @@ test('#848: a --repo that is no readable git repository stops the run', () => {
   assert.strictEqual(r.code, 1, r.out + r.err);
   assert.match(r.err, /is not a git repo that can be read/);
 });
+
+test('#848 rule A: the command\'s own fetch prunes no worktree record before it is read', () => {
+  const fx = twoFinished();
+  linkedWorktree(fx);
+  const admin = path.join(fx.work, '.git', 'worktrees', 'wt');
+  fs.rmSync(path.join(admin, 'gitdir'));
+  // what recent git does by default after a fetch, forced so that any run of it is seen
+  for (const [k, v] of [['maintenance.autoDetach', 'false'], ['gc.autoDetach', 'false'], ['maintenance.gc.enabled', 'false'],
+    ['maintenance.worktree-prune.enabled', 'true'], ['maintenance.worktree-prune.auto', '-1']]) git(fx.work, 'config', k, v);
+  stops(fx, /so one could not be read/, 'auto maintenance');
+  assert.ok(fs.existsSync(admin), 'the record is still there');
+});
