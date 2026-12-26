@@ -166,7 +166,7 @@ the third case — a scoped selector that names such a unit by issue number.
 | **unrecorded** | on disk, `colab worktrees`'s `unrecorded` list — no claim, no ports | **report only** — see below, never `code-wrap`/`code-ship` |
 | **blocked** | genuinely unfinished with no implementer to address (no claimed issue, nothing to comment on) | **report — never force** |
 | **unlinked** | `cargo` (or `unknown`), **zero** claimed issues | **report — do not wrap** (#92) |
-| **spent-remote** | on origin only — no worktree here, not trunk or an `integration:` line — and every trailing issue number CLOSED (§1.3) | **report only — never delete** (#331, keeps #17) |
+| **spent-remote** | on origin only — no worktree here, not trunk or an `integration:` line — and every trailing issue number CLOSED (§1.3) | **report only** — `colab branches prune` deletes the finished ones (#848) |
 | **orphan-shippable** | on origin only, no worktree here; every trailing issue OPEN + `in-progress` (§1.3); `cargo`/`unknown` against its base; head committed before the issue's last hand-off comment — see below | `colab ship --branch <br> --dry --json` → `ok` ⇒ [`code-ship`](../code-ship/SKILL.md) through §4; not `ok` ⇒ **report the failing rows — never silence** (#352) |
 
 
@@ -175,7 +175,7 @@ read it before acting on a candidate in that bucket:
 
 - `send-back` — [3-send-back.md](3-send-back.md): the coordinator never codes (#409); the
   hand-off test, the ONE `↩️ Sent back` comment, and its idempotency.
-- `spent-remote` — [3-spent-remote.md](3-spent-remote.md): report only, never delete.
+- `spent-remote` — [3-spent-remote.md](3-spent-remote.md): report only; `colab branches prune` deletes (#848).
 - `orphan-shippable` — [3-orphan-shippable.md](3-orphan-shippable.md): the three tests in
   order (including test 3's hand-off filter, #517), and the `colab ship --dry --json` reading.
 - `place-claim`, `teardown-only`, `claim-only` — [3-place-claim-and-teardown.md](3-place-claim-and-teardown.md):
@@ -281,7 +281,7 @@ Full text, with the report samples and the distinct endings: [6-report.md](6-rep
   `doctor --prune`.
 - **§1.3's remote-ref list was read, and every `spent-remote` ref is named in the report**
   (or the report says there are none). A count with no names cannot be acted on. **No ref
-  was deleted by this run** (#17, #331).
+  was deleted by this run** (#17, #331; deleting is `colab branches prune`, #848).
 - **Every `orphan-candidate` row from §1.3 reached a line of its own**: shipped, sent to
   `claim-only`, `send-back` as not yet wrapped, or `orphan-shippable` with its failing check
   named. A candidate that failed a check is never absent from the report (#352).

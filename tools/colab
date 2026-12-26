@@ -12499,7 +12499,8 @@ B3 KEEPS the branch by default. Deleting refs from a shared remote is not someth
 does unasked, however certain it is that the content landed: reporting is safe and reversible,
 deleting is neither. The accepted cost is that shipped branches accumulate — and because a squash
 leaves no ancestry, \`git branch --merged\` can never list them, so \`colab doctor\` is where you
-find them. Treat that list as routine maintenance, not as an alarm.
+find them. Treat that list as routine maintenance, not as an alarm. \`colab branches prune\` deletes
+the finished ones 14 days after their issues shipped, after a backup (#848).
 
 \`--delete-branch\` opts in: local + remote, only AFTER trunk is pushed, with \`branch -D\` (a
 squashed branch is not "merged" as far as git is concerned). Best-effort — a failure warns rather
@@ -18937,6 +18938,126 @@ function cmdCiWait(argv) {
   return code;
 }
 
+/* ------------------------------------------------------------------ branches prune (#848) */
+
+const HELP_BRANCHES = `colab branches prune [--apply --backup <dir>] [--days N] [--keep-file <file>] [--repo <path>]
+
+Delete the remote branches whose work shipped --days ago (default 14, never below 7). WITHOUT
+--apply it only reads: every branch is named with what would happen to it and why.
+
+FINISHED means all of: every issue number at the end of the name is closed as completed, the last one
+at least --days ago; the default branch holds all its commits, or a commit there names each issue and
+no commit of the branch is as new as that ship (or its content is already there); no open pull request
+from it or into it; no claim lock, claim ref, in-progress label or local claim; no worktree here.
+
+ALWAYS KEPT: the default branch, trunk, main, production, the integration:, releaseBranch and owner
+lines, release/*, ship-batch/*, dependabot/*, claim/*, protected branches, a name with no issue number,
+an open or reopened issue, an issue closed without shipping. Anything that could not be read is kept.
+
+  --apply             delete. First writes a bundle of EVERY remote branch plus a name/commit list to
+                      --backup, reads the bundle back, and refuses to go on unless it holds them all.
+                      Then, in groups of 25, reads everything again and deletes with a lease on the
+                      commit it backed up, and reads the remote back.
+  --backup <dir>      where the bundle and list go; must be outside every git checkout
+  --days <N>          days since the last issue closed (default 14; below 7 is refused)
+  --keep-file <file>  branch names to keep, one per line — list what OTHER machines have checked out:
+                      only this machine's worktrees can be read. Missing, unreadable or empty stops.
+  --repo <path>       the repository (default: the one you are in)
+
+A forge that records no close reason (Forgejo) gets the listing and deletes nothing.
+Exit 0: a completed dry run, or every delete confirmed. Exit 1: a refusal, a failed forge read, or a
+branch that was pushed for deletion and is still there.
+`;
+
+function cmdBranches(argv) {
+  const [sub, ...rest] = argv;
+  if (sub === undefined || sub === '-h' || sub === '--help') return print(HELP_BRANCHES);
+  if (sub !== 'prune') throw new UserError(`unknown \`colab branches ${sub}\` — the one subcommand is \`colab branches prune\``);
+  const opts = parseArgs(rest, {
+    values: { '--repo': 'repo', '--days': 'days', '--keep-file': 'keepFile', '--backup': 'backup' },
+    flags: { '--apply': 'apply', '-h': 'help', '--help': 'help' },
+    once: true,
+  });
+  if (opts.help) return print(HELP_BRANCHES);
+  if (opts._.length) throw new UserError(`\`colab branches prune\` takes no names (got "${opts._[0]}") — it judges every remote branch; to keep some, pass --keep-file <file>`);
+
+  const prune = require('./lib/branch-prune');
+  const pruneIo = require('./lib/branch-prune-io');
+  let days;
+  try { days = prune.parseDays(opts.days); } catch (e) { throw new UserError(`${e.message}`); }
+  if (opts.apply && !opts.backup) throw new UserError('--apply needs somewhere to back the branches up — pass --backup <dir>, a directory outside every git checkout');
+
+  const repoAbs = resolveRepo(opts);
+  if (!git.repoRoot(repoAbs)) throw new UserError(`${repoAbs} is not a git repo — pass --repo <path>`);
+  pruneIo.assertWholeClone(repoAbs);
+  if (opts.apply) pruneIo.assertOutsideCheckout(opts.backup);
+  const remote = pruneIo.remoteOf(repoAbs);
+  const engine = forgeEngine(repoAbs).engine;
+  if (engine !== 'github' && engine !== 'forgejo') {
+    throw new UserError(`the forge engine of this remote is "${engine}" — fix the \`forges\` entry for its host (see \`colab config show\`)`);
+  }
+  const trackerGithub = require('./lib/tracker-github');
+  const slug = engine === 'github' ? trackerGithub.pinnedRepo(repoAbs) : null;
+  if (engine === 'github' && !slug) {
+    throw new UserError(`remote "${remote}" is not a GitHub repository, so issue state cannot be read and nothing is deleted — check \`git remote -v\`, or name its host under \`forges\` (see \`colab config show\`)`);
+  }
+  let forgeCalls = 0;
+  const call = (args) => {
+    forgeCalls++;
+    return trackerGithub.exec(args, { cwd: repoAbs, timeoutMs: 120_000, maxBuffer: 256 * 1024 * 1024 });
+  };
+  const ctx = { repo: repoAbs, remote, slug, engine, call, keepFile: opts.keepFile ? path.resolve(opts.keepFile) : null };
+
+  const { facts, names, forgeFailures } = pruneIo.gather(ctx);
+  const now = Date.now();
+  const rows = names.map((name) => ({ name, sha: facts.heads.get(name), ...prune.classify(name, facts, { now, days }) }));
+  const finished = rows.filter((r) => r.verdict === 'delete');
+  const forPerson = rows.filter((r) => r.verdict === 'review');
+  const kept = rows.filter((r) => r.verdict === 'keep');
+  const scope = opts.keepFile
+    ? `Only this machine's worktrees were read; other machines' branches came from the keep file ${ctx.keepFile}.`
+    : "Only this machine's worktrees were read — pass --keep-file <file> with the branch names other machines have checked out.";
+  const list = (title, items, extra) => {
+    print(`${title} (${items.length})${items.length ? ':' : ''}`);
+    for (const r of items) print(`  ${r.name}  ${r.sha.slice(0, 7)}  ${extra ? extra(r) : r.why}`);
+  };
+
+  print(`branches prune ${shortRepo(repoAbs)} — ${remote}, default branch ${facts.defaultBranch}, ${days} days, ${names.length} branches${opts.apply ? '' : ' — dry run, nothing is deleted'}`);
+  for (const why of forgeFailures) print(`! ${why} — every branch that needed it is kept`);
+  if (engine !== 'github') print(`! the ${engine} forge records no close reason, so no branch can be judged finished`);
+  if (!opts.apply) list('finished — would delete', finished);
+  list('for a person', forPerson);
+  list('kept', kept);
+
+  if (!opts.apply || forgeFailures.length || !finished.length) {
+    if (opts.apply) print(forgeFailures.length ? 'Nothing was deleted: a forge read failed.' : 'Nothing is finished: nothing was deleted, and no backup was written.');
+    print(scope);
+    print(`forge calls: ${forgeCalls}`);
+    if (!opts.apply && finished.length) print(`To delete the ${finished.length} finished: colab branches prune --apply --backup <dir>`);
+    return forgeFailures.length ? 1 : 0;
+  }
+
+  const backup = pruneIo.writeBackup(repoAbs, opts.backup, facts, new Set(finished.map((r) => r.name)));
+  pruneIo.verifyBackup(repoAbs, backup, facts);
+  print(`backup verified — all ${facts.heads.size} branches: ${backup.bundle}`);
+  print(`list of name and commit: ${backup.listFile}`);
+
+  const res = pruneIo.deleteInGroups(ctx, finished, { days });
+  list('deleted', res.deleted, (r) => r.why);
+  if (res.kept.length) list('kept at the second read', res.kept);
+  if (res.refused.length) list('NOT deleted — still on the remote, or unconfirmed', res.refused);
+  if (res.stopped) print(`! stopped: ${res.stopped}`);
+  if (res.deleted.length) {
+    const first = res.deleted[0];
+    print(`Restore one branch from the bundle (this one is ${first.name}):`);
+    print(`  ${prune.restoreCommand(backup.bundle, remote, first.name, first.sha)}`);
+    print('  for another, use its name and commit from the list above.');
+  }
+  print(scope);
+  print(`forge calls: ${forgeCalls}`);
+  return res.refused.length || res.stopped ? 1 : 0;
+}
+
 const HELP_LANDED = `colab landed [--repo <path>] [--worktree <name> | --branch <br>] [--base <br>] [--all] [--json]
 
 Has this branch's work already landed on its base? The shared answer behind code-sweep's buckets
@@ -20180,6 +20301,8 @@ Commands:
   landed [--worktree N | --branch B | --all] [--base B] [--json]   has this work already landed?
                                         (the shared rule behind code-sweep's buckets — correct
                                         across squash merges, where "commits ahead" is not)
+  branches prune [--apply --backup D] [--days N] [--keep-file F]   list, or delete, remote branches
+                                        whose work shipped 14 days ago; backup first (#848)
   batch-stats [--since 30d] [--json]   how batch landing performs here, from git + CI history —
                                         fill, first-attempt green, drops, missed partners, queue
                                         wait; how a repo tunes ship-batch / ship-batch-wait (#554)
@@ -20283,6 +20406,7 @@ function main(argv) {
     case 'worktrees': return cmdWorktrees(rest);
     case 'ship': return cmdShip(rest);
     case 'landed': return cmdLanded(rest);
+    case 'branches': return cmdBranches(rest);
     case 'batch-stats': return cmdBatchStats(rest);
     case 'ci-profile': return cmdCiProfile(rest);
     case 'thresholds': return cmdThresholds(rest);

@@ -73,6 +73,7 @@ who-may-touch-a-branch--the-coordinator-never-edits-implementer-work-409
 batch-landing--one-combined-run-then-a-fast-forward-373
 is-a-shipped-half-actually-shippable--the-mechanical-gate-is-not-the-judgement-call-263
 has-it-landed--the-one-rule-because-the-obvious-one-is-wrong
+finished-branches--deleted-14-days-after-the-ship-848
 5-claiming-work--how-to-say-im-on-this
 who-holds-this
 record-of-a-claim--the-branch-on-the-remote
@@ -186,6 +187,7 @@ worktree
 worktrees
 ship
 landed
+branches
 batch-stats
 ci-profile
 thresholds

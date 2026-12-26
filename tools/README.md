@@ -439,6 +439,35 @@ is omitted rather than reported — being wrong in that direction would mean tel
 work was finished. **The list is honest, not exhaustive**; a periodic human sweep is still worth
 doing. Issue #17's own cleanup hit exactly this case.
 
+The one command that does delete refs on a shared remote is `colab branches prune` (next section).
+
+## Finished branches — `colab branches prune` (#848)
+
+A remote branch is **finished** when every issue number at the end of its name was closed as
+completed **14 days** ago or more (`--days`, never below 7), the default branch has its work, and
+nobody holds it. The rule, and what it cannot see, are in
+[ADR 848](../docs/adr/848-delete-finished-branches.md).
+
+```sh
+colab branches prune                                  # dry run: every branch and why
+colab branches prune --keep-file held.txt             # plus the branches other machines hold
+colab branches prune --apply --backup ~/branch-backups
+```
+
+- **The dry run deletes nothing.** It fetches, then asks GitHub in batches: 100 issues per query,
+  100 open pull requests or protected branches per page. Several hundred branches take under 20 calls.
+- **`held.txt`** is one branch name per line. Only this machine's worktrees can be read, so collect
+  the list on the others (`git worktree list --porcelain | sed -n 's#^branch refs/heads/##p'`).
+- **`--apply`** writes `<repo>-branches-<time>.bundle` and `.refs.tsv` (commit, name, keep or delete)
+  for **every** remote branch into `--backup`, which must be outside every git checkout, and reads the
+  bundle back. Then, 25 at a time: read everything again, delete with
+  `--force-with-lease=<ref>:<backed-up sha>`, read the remote back. A moved, reopened, claimed or
+  refused branch stays and is named.
+- **Restore one:** `git fetch <bundle> refs/heads/<branch> && git push origin <sha>:refs/heads/<branch>`.
+- **Forgejo** records no close reason, so it lists and deletes nothing.
+- **Exit:** 0 for a completed dry run or every delete confirmed; 1 for a refusal, a failed forge
+  read, or a branch pushed for deletion that is still there.
+
 ## Session identity (which conversation)
 
 Every claim and worktree can record a **two-part session identity**:
@@ -1136,6 +1165,7 @@ Run `colab <cmd> --help` for full detail.
 | `worktree rm <name> [--force] [--repo P]` | remove a worktree; release its group; free its ports. Refuses on uncommitted work — tracked changes **or** untracked, non-ignored files (the latter is the only category with no copy in the index, a commit, or the remote; ignored build output and copied `.env` files never block) — **or** processes the worktree owns (cwd inside it); `--force` overrides both, terminating the owned processes. Ports still bound afterwards are reported as such, never as freed. Directory removal (and the pre-remove hook) is bounded at 5min (`COLAB_TEARDOWN_TIMEOUT_MS`); a failed or timed-out removal leaves the claim(s) and state record in place for a retry instead of releasing them anyway, unless `--force`. A directory missing `.git` (an earlier removal interrupted partway) is recognized as a **husk** and finished by hand rather than re-fought with `git worktree remove`, which can never succeed against it |
 | `worktree tag <name> --session S [--session-name S]` | **repair** session identity on an existing worktree **and its claims** (see *Session identity*) |
 | `worktrees [--json]` | list worktrees (status + on-disk liveness); also reports directories git never linked at all (no `.git`) but that look worktree-shaped (`CLAUDE.md` + `.github/project.yml`) — reports only, never prunes (#99) |
+| `branches prune [--apply --backup D] [--days N] [--keep-file F] [--repo P]` | list, or with `--apply` delete, remote branches whose work shipped 14 days ago; backup first (#848, *Finished branches*) |
 | `ship [--worktree N \| --branch B \| --direct \| --batch B1,B2[,B3]] [--message M] [--keep-worktree] [--delete-branch \| --keep-branch] [--adopt \| --handoff REF] [--session S] [--dry]` | `code-ship`: squash-merge a session branch → trunk. `--batch` (#373): up to `ship-batch:` green branches tested as one combined head, then one fast-forward (see *Batch landing*). The branch is **kept** unless `--delete-branch` — except a Refs-only ship (nothing closed), which deletes it unless `--keep-branch` (#368). Gated by repo autonomy (see *Phase B autonomy ladder*). `--direct` (#302): evidence-close for a branchless trunk-direct unit — this session's no-worktree, no-branch claims, once the work is published; refused where #350's core-path rule is active and the unit touched a core path (#351 — redo it on a branch). `--adopt` (#324): required to ship a no-digit branch that exists only on origin with no local claim — or whose local ref a git checkout here created from origin's copy (reflog, #343); the squash records a `Colab-Adopted:` trailer. `--handoff REF` (#578): land a branch whose claim lives on another machine from its executor's hand-off comment, named forge-neutrally as `<forge-host>/<owner>/<repo>#<N>@comment:<id>` or by its URL (alias) and read through the tracker adapter — the Forgejo engine on a forge remote (#740) — verified against the remote head and the executor's live claim, nothing claimed here, branch kept, `Colab-Handoff:` trailer recording the neutral form; refuses rather than takes over. A head moved only by clean base-sync merges since the hand-off still verifies (#579), so a stale branch is synced by the lander and lands without a new hand-off. After it closes an issue, it also closes that issue's native parent, with an evidence comment, when `lib/container-close.js` says the container is spent: labelled `epic`, every sub-issue closed, no unticked item in its body (#371), no `Done when` line or heading in its body — such an epic stays open with a one-line comment asking the coordinator to check it (#713). It also closes every open PR whose head is the landed branch — the PR opened only to obtain branch CI, which the forge never sees as merged by a squash — with a comment naming the squash sha and the issues, provided the PR's head commit is the landed tip or an ancestor of it; a PR carrying commits that did not land is kept open with a warning. Best-effort: a failed list or close is a warning after `✓ Shipped`, never a failed ship (#584) |
 | `promote [--repo P] [--message M] [--dry] [--auto] [--json]` | **promotion** trunk → main (`--no-ff`). Gated by `deploy` + `promotion`; never tags/deploys directly. `--auto` is the release workflow's unattended mode (see *Promotion*) |
 | `deliver [--repo P] [--dry] [--json] [--reopen]` | **delivery** to the owner's branch, only where `project.yml` declares `owner:` (#394): opens or refreshes ONE PR trunk → `owner.branch`, never merges it. Delivered is read from PR state (squash/rebase safe); a rejected last PR stops it (exit 3). Writes need `COLAB_HUMAN=1`; `--dry` is read-only |
@@ -1977,7 +2007,8 @@ delete a branch that is still checked out.
 
 **The exception: a Refs-only ship deletes the branch (#368).** Everything above assumes a kept
 branch is harmless clutter. It is, while every number it carries is closed: every name-keyed reader
-sees a closed issue and moves on, and `code-sweep` lists the ref as `spent-remote`. A ship that
+sees a closed issue and moves on, `code-sweep` lists the ref as `spent-remote`, and `colab branches
+prune` deletes it 14 days later (#848). A ship that
 closes **nothing** — every issue it names is `Refs #N`, via `--refs` or the `tracking` label — breaks
 that. Its issue stays open by design, so the kept ref carries the number of an **open** issue for as
 long as that issue lives, and triage's ref enumeration, `git branch -a --list '*<n>*'` and a

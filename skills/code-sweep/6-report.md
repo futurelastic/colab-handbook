@@ -19,7 +19,7 @@ sent-back       feat/session-types-26    → 2 untracked files never committed �
 sent-back       fix/cache-key-44         → sent-back (pending since 2026-07-21T09:10Z), head unmoved — not re-posted
 blocked         #58                      → no claimed issue in this repo, 3 commits local-only — needs a human
 unlinked        fix/railquiet-fixture-trunk-red → 1 commit ahead of trunk, no issue claimed — not wrapped, not dropped
-spent-remote    56 refs on origin        → every trailing issue CLOSED; listed below for a human to delete, none deleted
+spent-remote    56 refs on origin        → every trailing issue CLOSED; listed below, none deleted here (`colab branches prune`, #848)
                   fix/ship-reject-recommended-route-328, feat/dropped-idea-12 (#12: NOT_PLANNED — look first), …
 orphan-shippable docs/guide-refresh-81   → no worktree, wrapped 8h ago, dry run ok — shipped, trunk 7b3c2d1
 orphan-shippable fix/cache-key-44        → wrapped, awaiting a human go (no auto-trunk; not docs-only)
