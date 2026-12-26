@@ -382,8 +382,8 @@ holds: [hold:manual, needs-rescope]     # labels that stop a start and a merge (
   `holds that do not stop this merge (advisory, #847)`: a declared hold on an issue the ship only
   references (`--refs`, `tracking`), and a `Hold:` line for a label the issue still wears that the
   repo does not declare. A merge that already landed is not re-judged when its tail is resumed. On a
-  forge remote (not GitHub) issues are read only while `holds:` lists a label, so the second warning
-  does not appear on a forge repo that declares none.
+  forge remote (not GitHub) this check reads issues only while `holds:` lists a label, so the second
+  warning does not appear on a forge repo that declares none.
   Scope and reasons: [ADR 847](../../docs/adr/847-declared-hold-stops-a-merge.md).
 - **The list lives in the descriptor.** The descriptor is already the one
   machine-readable answer to "what is this repo". It is copy-and-own. Changing it is a

@@ -13024,9 +13024,10 @@ function descriptorHolds(doc) {
 /**
  * #847: the declared-hold row, read AT SHIP TIME. `closing` are the issues the merge would close,
  * `referenced` the ones it carries and keeps open. Read through gh, or through the forge engine on a
- * remote gh does not serve — there only while the repo declares a hold, since ship reads no tracker on
- * a forge otherwise (#678). No reader and no hold → nothing is read and nothing said; no reader with a
- * hold declared → every answer is unread, which refuses. Returns `{ row, warnings }` — `row` is null when the repo declares no hold (nothing to
+ * remote gh does not serve — there only while the repo declares a hold: the open-decision row (#695)
+ * reads no carried issue on a forge, and a green forge ship stays that way. No reader and no hold →
+ * nothing is read and nothing said; no reader with a hold declared → every answer is unread, which
+ * refuses. Returns `{ row, warnings }` — `row` is null when the repo declares no hold (nothing to
  * refuse, so the table reads as it did before). The rule is lib/ship-declared-hold.js.
  */
 function shipHoldCheck(repoAbs, gh, closing, referenced, declaredHolds) {
