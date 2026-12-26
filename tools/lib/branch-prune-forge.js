@@ -28,7 +28,9 @@ function splitSlug(slug) {
   return null;
 }
 
-const hostArgs = (s) => (s.host ? ['--hostname', s.host] : []);
+// Always named: without it `gh api` asks whichever host GH_HOST holds, where this repository's pull
+// requests would read as none. A two-part slug is github.com (tracker-github `ghRepoFromUrl`).
+const hostArgs = (s) => ['--hostname', s.host || 'github.com'];
 
 function graphql(call, s, query, vars = {}) {
   const args = ['api', 'graphql', ...hostArgs(s), '-f', `query=${query}`, '-f', `owner=${s.owner}`, '-f', `name=${s.name}`];

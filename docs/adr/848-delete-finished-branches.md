@@ -30,6 +30,17 @@ Finished means all of these:
 - no open pull request from it or into it, no claim lock, claim ref, `in-progress` label or local
   claim, and no worktree.
 
+**Who holds a branch on this machine** (`tools/lib/branch-prune-holders.js`): colab's claim, worktree
+and place records, and git's worktrees in every clone colab knows of the same repository — this one,
+the current directory's, `config.json` `repos`, `repos.txt`, and every clone a record names. A clone
+is the same repository when any of its remotes names the same `owner/name`. A worktree holds the
+branch it has checked out, its tip when detached, the branch a stopped rebase (with its
+`--update-refs` list) or bisect will return to, and the remote branch its local branch tracks. **A
+holder that cannot be seen must not read as no holder:** a record or clone whose repository cannot be
+told holds, and state, config, registry or a clone that cannot be read stops the run. So does the
+command line: a flag given with an empty value, or a switch given a value (`--apply=false`), is
+refused.
+
 "As new as that ship" compares the branch's newest own commit with the earliest of: the newest
 commit on the default branch naming each issue, and the moment each issue closed. The second half is
 narrower than the ruling asked: without it, a later "follow-up to #N" would move the line past work
@@ -58,6 +69,13 @@ decides nothing.
   shipped, such a branch is judged like any other.
 - **Worktrees on other machines cannot be seen.** Claim locks and the `in-progress` label are read
   from the remote; everything else comes from `--keep-file`, and the output says so.
+- **A clone colab does not know is not read** (not in `config.json` `repos` or `repos.txt`, named by
+  no record, and not the one the command runs in or on). Nor is a detached worktree holding commits
+  on top of a branch's tip: its commits are local, so deleting the remote branch does not lose them.
+- **A commit made before the ship but never part of it** (pushed late, or left out of the squash)
+  reads as shipped: the rule compares commit times only. The backup is the net.
+- **An open pull request from this repository into another one** (a fork's parent) is not seen: only
+  pull requests into this repository are listed.
 - **A pull request or claim made between a group's second read and its push is not seen.** The lease
   covers new commits only.
 - **A repository ruleset the protected-branch list does not report** is caught only by the server

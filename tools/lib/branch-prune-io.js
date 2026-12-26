@@ -2,7 +2,7 @@
 /**
  * #848 — the git half of `colab branches prune`: read the facts, write and verify the backup, delete
  * with a lease, read the result back. The rule itself is `branch-prune.js` (pure); the forge reads
- * are `branch-prune-forge.js`.
+ * are `branch-prune-forge.js`; who holds a branch on this machine is `branch-prune-holders.js`.
  *
  * Order, which is the whole safety argument: read → backup of EVERY remote branch → verify the backup
  * by reading it back → per small group, read everything again → push deletes, each leased on the sha
@@ -17,11 +17,10 @@ const os = require('os');
 const path = require('path');
 
 const git = require('./git.js');
-const state = require('./state.js');
 const landed = require('./landed.js');
 const ownerBranch = require('./owner-branch.js');
-const trackerGithub = require('./tracker-github.js');
 const forge = require('./branch-prune-forge.js');
+const holders = require('./branch-prune-holders.js');
 const rule = require('./branch-prune.js');
 const yaml = require('./yaml.js');
 const { UserError } = require('./util.js');
@@ -142,77 +141,13 @@ function protectedNames(repo, list) {
 }
 
 function readKeepFile(file, remote) {
-  if (!file) return null;
+  // Only "no flag" is "no file". An empty path is a failed read, like any other.
+  if (file === null || file === undefined) return null;
   try {
     return rule.parseKeepFile(fs.readFileSync(file, 'utf8'), remote);
   } catch (e) {
     throw new UserError(`keep file ${file}: ${e.message} — nothing is deleted; fix the file or re-run without --keep-file`);
   }
-}
-
-/** Which forge repository a checkout's remote names, or null when that cannot be told. */
-function remoteIdentity(repo) {
-  try {
-    const name = git.remoteName(repo);
-    const u = name ? run(repo, ['config', '--get', `remote.${name}.url`]) : null;
-    if (!u || !u.ok || !u.stdout) return null;
-    const slug = trackerGithub.pinnedRepo(repo);
-    return (slug || u.stdout.replace(/\.git\/*$/, '').replace(/\/+$/, '')).toLowerCase();
-  } catch (_) { return null; }
-}
-
-/** The main checkout a recorded path belongs to, or null when that cannot be told. */
-function homeOf(p) {
-  let dir = p;
-  while (dir && !fs.existsSync(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
-  return dir ? git.mainRepoRoot(dir) : null;
-}
-
-/**
- * Worktrees and claims on THIS machine: colab's own records plus git's list, for this clone and for
- * every other clone colab knows of the same remote. A record whose repository cannot be told holds.
- */
-function localHolders(repo) {
-  let st;
-  try { st = state.loadState(); } catch (e) {
-    throw new UserError(`colab's own state could not be read (${e.message}) — nothing is deleted; repair that file, then check with \`colab claims\``);
-  }
-  const mine = remoteIdentity(repo);
-  const seen = new Map([[repo, true]]);
-  const sameRemote = (p) => {
-    const home = p ? homeOf(p) : null;
-    if (!home) return true; // vanished or not a repo: unknown, so it holds
-    if (!seen.has(home)) {
-      const other = remoteIdentity(home);
-      seen.set(home, other === null || other === mine);
-    }
-    return seen.get(home);
-  };
-
-  const worktreeBranches = new Map();
-  const detachedShas = new Set();
-  const localClaims = new Set();
-  for (const w of Object.values(st.worktrees)) {
-    if (w.branch && sameRemote(w.repo)) worktreeBranches.set(w.branch, w.path || w.name);
-  }
-  for (const [key, c] of Object.entries(st.claims)) {
-    if (!sameRemote(key.slice(0, key.lastIndexOf('#')))) continue;
-    const n = Number(String(c.issue).replace(/^#/, ''));
-    localClaims.add(Number.isInteger(n) && n > 0 ? n : Number(key.slice(key.lastIndexOf('#') + 1)));
-    if (c.branch) worktreeBranches.set(c.branch, 'a claim record names it');
-  }
-  for (const [clone, same] of [...seen]) {
-    if (!same) continue;
-    let where = null;
-    let head = null;
-    for (const line of must(clone, ['worktree', 'list', '--porcelain'], `listing the worktrees of ${clone}`).split('\n')) {
-      if (line.startsWith('worktree ')) { where = line.slice('worktree '.length); head = null; }
-      else if (line.startsWith('HEAD ')) head = line.slice('HEAD '.length);
-      else if (line.startsWith('branch refs/heads/')) worktreeBranches.set(line.slice('branch refs/heads/'.length), where);
-      else if (line === 'detached' && head) detachedShas.add(head);
-    }
-  }
-  return { worktreeBranches, detachedShas, localClaims };
 }
 
 /** Git's own evidence for one branch, asked only for a branch every other check passed. */
@@ -244,11 +179,13 @@ function evidence(repo, list) {
 function gather({ repo, remote, slug, engine, call, keepFile, only = null }) {
   const list = fetchAndList(repo, remote);
   const names = (only || [...list.heads.keys()]).filter((n) => list.heads.has(n)).sort();
+  const keepList = readKeepFile(keepFile, remote);
   const facts = {
     ...list,
     protectedNames: protectedNames(repo, list),
-    keepNames: readKeepFile(keepFile, remote),
-    holders: localHolders(repo),
+    keepNames: keepList && keepList.names,
+    keepEntries: keepList && keepList.entries,
+    holders: holders.read(repo, remote, { run, must }),
   };
   const candidates = names.filter((n) => !rule.localVerdict(n, facts));
   const forgeFailures = [];

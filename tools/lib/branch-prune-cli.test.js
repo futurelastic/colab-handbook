@@ -57,6 +57,8 @@ const issueQuery = (flags.query || '').includes('issueOrPullRequest');
 const kind = issueQuery ? 'issues' : (flags.query || '').includes('pullRequests') ? 'prs' : 'protected';
 fs.appendFileSync(LOG, kind + '\\n');
 if (issueQuery) { s.reads = (s.reads || 0) + 1; save(); }
+const hostAt = argv.indexOf('--hostname');
+if (argv[0] === 'api' && (hostAt < 0 ? process.env.GH_HOST || 'github.com' : argv[hostAt + 1]) !== 'github.com') fail('gh: asked the wrong host');
 const later = s.reads > (s.readsPerRun || 1) ? (s.later || {}) : {};
 const issues = { ...s.issues, ...(later.issues || {}) };
 const prs = later.prs || s.prs || [];
@@ -77,8 +79,9 @@ if (kind === 'prs') {
   say({ data: { repository: { pullRequests: { totalCount: prs.length + (s.prShort || 0), pageInfo: { hasNextPage: false, endCursor: null }, nodes: prs } } } });
   process.exit(0);
 }
-if (argv[0] === 'api' && /branches\\?protected=true/.test(argv[1])) {
-  const page = Number(/[?&]page=(\\d+)/.exec(argv[1])[1]);
+const listing = argv.find((a) => /branches\\?protected=true/.test(a));
+if (argv[0] === 'api' && listing) {
+  const page = Number(/[?&]page=(\\d+)/.exec(listing)[1]);
   const rows = page === 1 ? (s.protected || []).map((name) => ({ name })) : [];
   say(rows);
   // The first read ends here: whatever the test wants to happen "meanwhile" happens now.
@@ -174,11 +177,11 @@ function finished(fx, branch, nums) {
   issues(fx, Object.fromEntries(nums.map((n) => [n, closed()])));
 }
 
-function colab(fx, args, env = {}) {
+function colab(fx, args, env = {}, { cwd = fx.work, repo = ['--repo', fx.work] } = {}) {
   const full = { ...process.env, ...CLEAN_ENV, PATH: `${fx.bin}:${process.env.PATH}`, COLAB_HOME: fx.home, COLAB_SESSION: '', ...env };
   delete full.GH_REPO;
-  delete full.GH_HOST;
-  const r = spawnSync(process.execPath, [COLAB, 'branches', 'prune', ...args, '--repo', fx.work], { cwd: fx.work, encoding: 'utf8', env: full, timeout: 240_000 });
+  if (!env.GH_HOST) delete full.GH_HOST;
+  const r = spawnSync(process.execPath, [COLAB, 'branches', 'prune', ...args, ...repo], { cwd, encoding: 'utf8', env: full, timeout: 240_000 });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
 }
 const apply = (fx, extra = []) => colab(fx, ['--apply', '--backup', fx.backup, ...extra]);
@@ -583,4 +586,313 @@ test('#848: a dry run over 400 branches takes fewer than 20 forge calls', () => 
   assert.strictEqual(Object.keys(section(r.out, 'finished — would delete')).length, 400);
   assert.ok(forgeCalls(fx).length < 20, `${forgeCalls(fx).length} calls`);
   assert.match(r.out, new RegExp(`forge calls: ${forgeCalls(fx).length}\\n`));
+});
+
+/* ---- holders: a holder that is not seen must never read as no holder ---- */
+
+const home = (fx, name, data) => fs.writeFileSync(path.join(fx.home, name), typeof data === 'string' ? data : JSON.stringify(data));
+const stateOf = (fx, part) => home(fx, 'state.json', { version: 1, claims: {}, worktrees: {}, ...part });
+const registered = (fx, ...clones) => home(fx, 'config.json', { repos: [fx.work, ...clones] });
+const git = (cwd, ...args) => g(cwd, args);
+
+/** A dry run: why `branch` is kept, or that it would be deleted. */
+function verdictOf(fx, branch = 'feat/a-1', env = {}, where) {
+  const r = colab(fx, [], env, where);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  return section(r.out, 'finished — would delete')[branch] ? 'would delete' : section(r.out, 'kept')[branch];
+}
+
+/** `--apply` stops with `message` and leaves every branch. */
+function stops(fx, message, what, args = []) {
+  const r = apply(fx, args);
+  assert.strictEqual(r.code, 1, `${what}: ${r.out}${r.err}`);
+  assert.match(r.err, message, what);
+  assert.deepStrictEqual(remoteNames(fx), BOTH, what);
+}
+
+/** Another clone of the fixture's repository, with `branch` checked out. */
+function otherClone(fx, name = 'clone2', { url = URL, branch = 'feat/a-1', rewrite = true } = {}) {
+  const dir = path.join(fx.root, name);
+  git(fx.root, 'clone', '-q', fx.origin, dir);
+  git(dir, 'remote', 'set-url', 'origin', url);
+  if (rewrite) git(dir, 'config', `url.${fx.origin}.insteadOf`, url);
+  git(dir, 'checkout', '-q', branch);
+  return dir;
+}
+
+/** A repository that is NOT the fixture's, with a branch of the same name checked out. */
+function strangerRepo(fx) {
+  const dir = path.join(fx.root, 'stranger');
+  git(fx.root, 'init', '-q', '-b', 'feat/a-1', dir);
+  git(dir, 'remote', 'add', 'origin', 'https://github.com/acme/other.git');
+  return dir;
+}
+
+function linkedWorktree(fx, branch = 'feat/a-1') {
+  const w = path.join(fx.root, 'wt');
+  git(fx.work, 'worktree', 'add', '-q', w, branch);
+  return w;
+}
+const stopAtFirst = (w, args) => execFileSync(REAL_GIT, ['-c', 'sequence.editor=sed -i.bak 1s/pick/edit/', 'rebase', '-i', ...args], { cwd: w, stdio: 'pipe', env: { ...process.env, ...CLEAN_ENV } });
+
+test('#848: a flag given empty is refused before anything is read — never the flag left off', () => {
+  const fx = twoFinished();
+  for (const args of [['--keep-file', ''], ['--keep-file='], ['--keep-file', ' '], ['--backup='], ['--backup', ''], ['--days='], ['--days', '']]) {
+    const r = colab(fx, ['--apply', ...(/--backup/.test(args[0]) ? [] : ['--backup', fx.backup]), ...args]);
+    assert.strictEqual(r.code, 1, `${args}: ${r.out}${r.err}`);
+    assert.match(r.err, /given an empty value — nothing was read or deleted/, String(args));
+  }
+  for (const repo of [['--repo='], ['--repo', '']]) {
+    const r = colab(fx, ['--apply', '--backup', fx.backup], {}, { repo });
+    assert.strictEqual(r.code, 1, `${repo}: ${r.out}${r.err}`);
+    assert.match(r.err, /--repo was given an empty value/);
+  }
+  for (const flag of ['--apply=false', '--apply=', '--apply=0', '--help=x']) {
+    const r = colab(fx, [flag, '--backup', fx.backup]);
+    assert.strictEqual(r.code, 1, `${flag}: ${r.out}${r.err}`);
+    assert.match(r.err, /takes no value/, flag);
+  }
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+  assert.deepStrictEqual(forgeCalls(fx), []);
+});
+
+test('#848 point 2: every spelling git prints protects its branch; a line that matches nothing is named', () => {
+  const fx = twoFinished();
+  const keepFile = path.join(fx.root, 'keep.txt');
+  fs.writeFileSync(keepFile, 'remotes/origin/feat/a-1\nrefs/remotes/origin/feat/b-2\nfeat/typo-9\n');
+  const r = colab(fx, ['--keep-file', keepFile]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  const kept = section(r.out, 'kept');
+  assert.match(kept['feat/a-1'], /keep file/);
+  assert.match(kept['feat/b-2'], /keep file/);
+  assert.match(r.out, /! keep file: 1 line\(s\) match no remote branch, so they hold nothing: feat\/typo-9 \(line 3\)$/m);
+  for (const line of ['refs/remotes/upstream/feat/a-1', 'refs/tags/feat/a-1']) {
+    fs.writeFileSync(keepFile, `${line}\n`);
+    stops(fx, /line 1 is not a branch of origin/, line, ['--keep-file', keepFile]);
+  }
+});
+
+test('#848 point 2: a worktree stopped mid-rebase or mid-bisect holds its branch', () => {
+  const rebasing = twoFinished();
+  const w = linkedWorktree(rebasing);
+  stopAtFirst(w, ['HEAD~2']);
+  assert.match(verdictOf(rebasing), /rebase or bisect is stopped/);
+  fs.rmSync(w, { recursive: true, force: true }); // the directory gone, git's record of it not
+  assert.match(verdictOf(rebasing), /rebase or bisect is stopped/);
+
+  const applying = twoFinished();
+  const a = linkedWorktree(applying);
+  const clashing = git(a, 'diff', '--name-only', 'HEAD~2', 'HEAD').split('\n')[0];
+  git(applying.work, 'checkout', '-q', '-b', 'clash', 'feat/a-1~2');
+  fs.writeFileSync(path.join(applying.work, clashing), 'other\n');
+  git(applying.work, 'add', clashing);
+  git(applying.work, 'commit', '-q', '-m', 'wip: clash');
+  git(applying.work, 'checkout', '-q', 'main');
+  assert.throws(() => git(a, 'rebase', '--apply', 'clash'));
+  assert.match(verdictOf(applying), /rebase or bisect is stopped/);
+
+  const bisecting = twoFinished();
+  const b = linkedWorktree(bisecting);
+  git(b, 'bisect', 'start', 'HEAD', 'HEAD~2');
+  assert.strictEqual(git(b, 'rev-parse', '--abbrev-ref', 'HEAD'), 'HEAD', 'the bisect detached it');
+  assert.match(verdictOf(bisecting), /rebase or bisect is stopped/);
+
+  // bisect started from a detached HEAD: it records the commit, not a name
+  const detached = twoFinished();
+  git(detached.work, 'checkout', '-q', '--detach', 'feat/a-1');
+  git(detached.work, 'bisect', 'start', 'HEAD', 'HEAD~2');
+  assert.match(verdictOf(detached), /detached worktree/);
+});
+
+test('#848 point 2: a branch that a stopped `rebase --update-refs` will move is held', () => {
+  const fx = twoFinished();
+  git(fx.work, 'branch', 'stacked', 'feat/a-1');
+  const w = linkedWorktree(fx, 'stacked');
+  commit({ work: w }, 'wip: on top', 1);
+  stopAtFirst(w, ['--update-refs', 'HEAD~3']);
+  assert.match(verdictOf(fx), /rebase or bisect is stopped/);
+});
+
+test('#848 point 2: a detached worktree at its tip holds the branch', () => {
+  const fx = twoFinished();
+  git(fx.work, 'worktree', 'add', '-q', '--detach', path.join(fx.root, 'det'), 'feat/a-1');
+  assert.match(verdictOf(fx), /detached worktree/);
+});
+
+test('#848 point 2: a worktree on a differently named branch that tracks it holds it', () => {
+  const fx = twoFinished();
+  git(fx.work, 'worktree', 'add', '-q', '--track', '-b', 'mine', path.join(fx.root, 'wt'), 'origin/feat/a-1');
+  assert.match(verdictOf(fx), /as the upstream of mine/);
+});
+
+test('#848 point 2: another clone is read — named by config, repos.txt, state or the current directory', () => {
+  const byConfig = twoFinished();
+  registered(byConfig, otherClone(byConfig));
+  assert.match(verdictOf(byConfig), /clone2/);
+
+  const byReposTxt = twoFinished();
+  home(byReposTxt, 'repos.txt', `# fleet\nacme/audit-only-slug\n${otherClone(byReposTxt)}  # second clone\n`);
+  assert.match(verdictOf(byReposTxt), /clone2/);
+
+  // known only through a record that names some other branch: the clone's own git list holds this one
+  const byState = twoFinished();
+  const c = otherClone(byState);
+  stateOf(byState, { worktrees: { x: { name: 'x', repo: c, branch: 'feat/elsewhere', path: c } } });
+  assert.match(verdictOf(byState), /clone2/);
+
+  const byCwd = twoFinished();
+  const d = otherClone(byCwd);
+  assert.match(verdictOf(byCwd, 'feat/a-1', {}, { cwd: d }), /clone2/);
+});
+
+test('#848 point 2: the same repository under another spelling, or cloned from a clone, is still it', () => {
+  const ssh = twoFinished();
+  // no rewrite back to this fixture: only the address itself says it is the same repository
+  registered(ssh, otherClone(ssh, 'clone2', { url: 'git@github-work:acme/fixture.git', rewrite: false }));
+  assert.match(verdictOf(ssh), /clone2/);
+
+  const nested = twoFinished();
+  const dir = path.join(nested.root, 'nested');
+  git(nested.root, 'clone', '-q', nested.work, dir);
+  git(dir, 'checkout', '-q', 'feat/a-1');
+  registered(nested, dir);
+  assert.match(verdictOf(nested), /nested/);
+
+  // and a different repository with a branch of the same name holds nothing
+  const other = twoFinished();
+  registered(other, strangerRepo(other));
+  assert.strictEqual(verdictOf(other), 'would delete');
+});
+
+test('#848 point 2: a record whose repository cannot be told holds', () => {
+  const gone = twoFinished();
+  stateOf(gone, { claims: { [`${gone.root}/nowhere#1`]: { issue: 1 } } });
+  assert.match(verdictOf(gone), /claimed on this machine/);
+
+  // a path gone from INSIDE another repository is not that repository's — only its .worktrees/ is
+  const inside = twoFinished();
+  const stranger = strangerRepo(inside);
+  stateOf(inside, { claims: {
+    [`${stranger}/old-clone#1`]: { issue: 1 },
+    [`${stranger}/.worktrees/gone#2`]: { issue: 2 },
+  } });
+  assert.match(verdictOf(inside), /claimed on this machine/);
+  assert.strictEqual(verdictOf(inside, 'feat/b-2'), 'would delete');
+});
+
+test('#848 point 2: a branch named by a claim record or a place-claim is held', () => {
+  const claim = twoFinished();
+  stateOf(claim, { claims: { [`${claim.work}#99`]: { issue: 99, branch: 'feat/a-1' } } });
+  assert.match(verdictOf(claim), /a claim record names it/);
+
+  const place = twoFinished();
+  stateOf(place, { places: { [place.work]: { path: place.work, branch: 'feat/a-1' } } });
+  assert.match(verdictOf(place), /place-claim/);
+});
+
+test('#848 point 2: git variables left by a hook do not turn every clone into this one', () => {
+  const fx = twoFinished();
+  registered(fx, otherClone(fx));
+  assert.match(verdictOf(fx, 'feat/a-1', { GIT_DIR: path.join(fx.work, '.git') }), /clone2/);
+});
+
+test('#848: the output says which clones were read, and names what it could not read', () => {
+  const fx = twoFinished();
+  registered(fx, path.join(fx.root, 'unmounted'));
+  const r = colab(fx, []);
+  assert.match(r.out, /read, in the 1 clone\(s\) of this repository that colab knows: /);
+  assert.match(r.out, /A clone colab does not know is not read/);
+  assert.match(r.out, /! registered, but no git repository there, so no worktree was read: .*unmounted/);
+  assert.match(r.out, /! this machine has no colab state file/);
+});
+
+test('#848 point 4: state, config, registry or a clone that cannot be read stops the run', () => {
+  const badState = twoFinished();
+  home(badState, 'state.json', '{nope');
+  stops(badState, /colab's own state could not be read/, 'state');
+
+  for (const config of ['{nope', { repos: 'not-a-list' }]) {
+    const fx = twoFinished();
+    home(fx, 'config.json', config);
+    const r = apply(fx);
+    assert.strictEqual(r.code, 1, r.out + r.err);
+    assert.deepStrictEqual(remoteNames(fx), BOTH);
+  }
+
+  const registry = twoFinished();
+  fs.mkdirSync(path.join(registry.home, 'repos.txt'));
+  stops(registry, /repos\.txt could not be read/, 'repos.txt');
+
+  const broken = twoFinished();
+  const dir = path.join(broken.root, 'broken');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, '.git'), 'gitdir: /nowhere/at/all\n');
+  registered(broken, dir);
+  stops(broken, /a git repository that git cannot read/, 'broken clone');
+
+  if (process.getuid && process.getuid() !== 0) {
+    const locked = twoFinished();
+    linkedWorktree(locked, 'main~0');
+    const root = path.join(locked.work, '.git', 'worktrees');
+    fs.chmodSync(root, 0o000);
+    try { stops(locked, /nothing was deleted/, 'unreadable .git/worktrees'); } finally { fs.chmodSync(root, 0o755); }
+  }
+});
+
+test('#848 point 4: a partial clone, or listed commits that are not here, stops the run', () => {
+  const partial = twoFinished();
+  git(partial.work, 'config', 'remote.origin.promisor', 'true');
+  stops(partial, /partial clone/, 'partial');
+
+  const ghost = twoFinished();
+  shimGit(ghost, `if (has('ls-remote', '--symref')) { const r = spawnSync(REAL, args, { encoding: 'utf8' }); process.stdout.write(r.stdout + '${'d'.repeat(40)}\\trefs/heads/feat/ghost-9\\n'); process.exit(0); }`);
+  stops(ghost, /commits this clone does not have/, 'ghost');
+});
+
+test('#848: a remote that pushes somewhere else than it fetches from stops the run', () => {
+  const fx = twoFinished();
+  const other = path.join(fx.root, 'other.git');
+  git(fx.root, 'init', '-q', '--bare', other);
+  git(fx.work, 'remote', 'set-url', '--push', 'origin', other);
+  stops(fx, /one and the same URL/, 'push url');
+});
+
+test('#848 point 6: each descriptor line that protects a branch — default branch, trunk, owner', () => {
+  const descriptor = (fx, text, branch = 'main') => {
+    git(fx.work, 'checkout', '-q', ...(branch === 'main' ? ['main'] : ['-B', branch, 'main']));
+    fs.writeFileSync(path.join(fx.work, '.github', 'project.yml'), text);
+    git(fx.work, 'commit', '-q', '-am', 'chore: descriptor');
+    git(fx.work, 'push', '-q', 'origin', branch);
+    git(fx.work, 'checkout', '-q', 'main');
+  };
+  const lineBranch = () => { const fx = fixture(); finished(fx, 'feat/line-3', [3]); return fx; };
+  assert.strictEqual(verdictOf(lineBranch(), 'feat/line-3'), 'would delete', 'deletable until a descriptor names it');
+
+  // on the default branch only: the checkout's copy does not name it
+  const onDefault = lineBranch();
+  descriptor(onDefault, `${PROJECT_YML}owner:\n  branch: feat/line-3\n`);
+  fs.writeFileSync(path.join(onDefault.work, '.github', 'project.yml'), PROJECT_YML);
+  assert.match(verdictOf(onDefault, 'feat/line-3'), /the owner's branch/);
+
+  // on the trunk's own copy only
+  const onTrunk = lineBranch();
+  descriptor(onTrunk, 'tier: A\ntrunk: dev\n');
+  descriptor(onTrunk, 'tier: A\ntrunk: dev\nintegration:\n  - feat/line-3\n', 'dev');
+  assert.match(verdictOf(onTrunk, 'feat/line-3'), /integration line/);
+
+  const trunkName = lineBranch();
+  descriptor(trunkName, 'tier: B\ntrunk: feat/line-3\n');
+  assert.match(verdictOf(trunkName, 'feat/line-3'), /the trunk/);
+});
+
+test('#848: a GH_HOST set for another server does not move the reads there', () => {
+  const fx = twoFinished();
+  gh(fx, { prs: [{ headRefName: 'feat/a-1', baseRefName: 'main' }] });
+  assert.match(verdictOf(fx, 'feat/a-1', { GH_HOST: 'ghe.example.invalid' }), /pull request comes from/);
+});
+
+test('#848: branch settings that cannot be read stop the run — an unread upstream is not "no upstream"', () => {
+  const fx = twoFinished();
+  shimGit(fx, "if (args.includes('^branch\\\\..*\\\\.merge$')) process.exit(3);");
+  stops(fx, /branch settings of .* could not be read/, 'branch settings');
 });

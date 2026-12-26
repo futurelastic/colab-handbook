@@ -18948,7 +18948,8 @@ Delete the remote branches whose work shipped --days ago (default 14, never belo
 FINISHED means all of: every issue number at the end of the name is closed as completed, the last one
 at least --days ago; the default branch holds all its commits, or a commit there names each issue and
 no commit of the branch is as new as that ship (or its content is already there); no open pull request
-from it or into it; no claim lock, claim ref, in-progress label or local claim; no worktree here.
+from it or into it; no claim lock, claim ref, in-progress label or local claim; no worktree here, in
+this clone or another one colab knows (a stopped rebase or bisect counts).
 
 ALWAYS KEPT: the default branch, trunk, main, production, the integration:, releaseBranch and owner
 lines, release/*, ship-batch/*, dependabot/*, claim/*, protected branches, a name with no issue number,
@@ -18961,7 +18962,8 @@ an open or reopened issue, an issue closed without shipping. Anything that could
   --backup <dir>      where the bundle and list go; must be outside every git checkout
   --days <N>          days since the last issue closed (default 14; below 7 is refused)
   --keep-file <file>  branch names to keep, one per line — list what OTHER machines have checked out:
-                      only this machine's worktrees can be read. Missing, unreadable or empty stops.
+                      only this machine's worktrees can be read. Missing, unreadable or empty stops, and so
+                      does a flag given with an empty value.
   --repo <path>       the repository (default: the one you are in)
 
 A forge that records no close reason (Forgejo) gets the listing and deletes nothing.
@@ -18973,6 +18975,9 @@ function cmdBranches(argv) {
   const [sub, ...rest] = argv;
   if (sub === undefined || sub === '-h' || sub === '--help') return print(HELP_BRANCHES);
   if (sub !== 'prune') throw new UserError(`unknown \`colab branches ${sub}\` — the one subcommand is \`colab branches prune\``);
+  // The parser drops a value given to a switch, so `--apply=false` would delete.
+  const valued = rest.find((a) => /^--(apply|help)=/.test(a));
+  if (valued) throw new UserError(`${valued.split('=')[0]} takes no value (got "${valued}") — nothing was read or deleted; pass it bare, or leave it off (a dry run is \`colab branches prune\`)`);
   const opts = parseArgs(rest, {
     values: { '--repo': 'repo', '--days': 'days', '--keep-file': 'keepFile', '--backup': 'backup' },
     flags: { '--apply': 'apply', '-h': 'help', '--help': 'help' },
@@ -18980,6 +18985,14 @@ function cmdBranches(argv) {
   });
   if (opts.help) return print(HELP_BRANCHES);
   if (opts._.length) throw new UserError(`\`colab branches prune\` takes no names (got "${opts._[0]}") — it judges every remote branch; to keep some, pass --keep-file <file>`);
+  // A flag given empty is never the flag left off: an unset shell variable must not widen what is deleted.
+  for (const [flag, key] of [['--repo', 'repo'], ['--days', 'days'], ['--keep-file', 'keepFile'], ['--backup', 'backup']]) {
+    if (opts[key] !== undefined && !opts[key].trim()) {
+      throw new UserError(`${flag} was given an empty value — nothing was read or deleted; pass a value, or leave the flag off (see \`colab branches prune --help\`)`);
+    }
+  }
+  // Inside a git hook these point every \`git\` at one repository, so other clones would read as this one.
+  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[k];
 
   const prune = require('./lib/branch-prune');
   const pruneIo = require('./lib/branch-prune-io');
@@ -19006,7 +19019,7 @@ function cmdBranches(argv) {
     forgeCalls++;
     return trackerGithub.exec(args, { cwd: repoAbs, timeoutMs: 120_000, maxBuffer: 256 * 1024 * 1024 });
   };
-  const ctx = { repo: repoAbs, remote, slug, engine, call, keepFile: opts.keepFile ? path.resolve(opts.keepFile) : null };
+  const ctx = { repo: repoAbs, remote, slug, engine, call, keepFile: opts.keepFile === undefined ? null : path.resolve(opts.keepFile) };
 
   const { facts, names, forgeFailures } = pruneIo.gather(ctx);
   const now = Date.now();
@@ -19014,9 +19027,13 @@ function cmdBranches(argv) {
   const finished = rows.filter((r) => r.verdict === 'delete');
   const forPerson = rows.filter((r) => r.verdict === 'review');
   const kept = rows.filter((r) => r.verdict === 'keep');
-  const scope = opts.keepFile
-    ? `Only this machine's worktrees were read; other machines' branches came from the keep file ${ctx.keepFile}.`
-    : "Only this machine's worktrees were read — pass --keep-file <file> with the branch names other machines have checked out.";
+  const { clones, missing, stateRead } = facts.holders;
+  const scope = `Only this machine's worktrees were read, in the ${clones.length} clone(s) of this repository that colab knows: ${clones.join(', ')}. `
+    + 'A clone colab does not know is not read — `colab register <path>` it. '
+    + (ctx.keepFile !== null
+      ? `Other machines' branches came from the keep file ${ctx.keepFile}.`
+      : 'Pass --keep-file <file> with the branch names other machines have checked out.');
+  const unmatched = (facts.keepEntries || []).filter((e) => !e.forms.some((f) => facts.heads.has(f)));
   const list = (title, items, extra) => {
     print(`${title} (${items.length})${items.length ? ':' : ''}`);
     for (const r of items) print(`  ${r.name}  ${r.sha.slice(0, 7)}  ${extra ? extra(r) : r.why}`);
@@ -19025,6 +19042,9 @@ function cmdBranches(argv) {
   print(`branches prune ${shortRepo(repoAbs)} — ${remote}, default branch ${facts.defaultBranch}, ${days} days, ${names.length} branches${opts.apply ? '' : ' — dry run, nothing is deleted'}`);
   for (const why of forgeFailures) print(`! ${why} — every branch that needed it is kept`);
   if (engine !== 'github') print(`! the ${engine} forge records no close reason, so no branch can be judged finished`);
+  if (unmatched.length) print(`! keep file: ${unmatched.length} line(s) match no remote branch, so they hold nothing: ${unmatched.map((e) => `${e.text} (line ${e.line})`).join(', ')}`);
+  if (missing.length) print(`! registered, but no git repository there, so no worktree was read: ${missing.join(', ')}`);
+  if (!stateRead) print('! this machine has no colab state file, so no claim or worktree record was read');
   if (!opts.apply) list('finished — would delete', finished);
   list('for a person', forPerson);
   list('kept', kept);

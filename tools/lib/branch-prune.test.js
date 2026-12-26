@@ -144,8 +144,12 @@ test('#848: --days', () => {
 });
 
 test('#848: the keep file', () => {
-  const names = prune.parseKeepFile('feat/a-1\n\n origin/feat/b-2 \nrefs/heads/feat/c-3\r\n');
-  for (const n of ['feat/a-1', 'feat/b-2', 'feat/c-3']) assert.ok(names.has(n), n);
+  const { names, entries } = prune.parseKeepFile('feat/a-1\n\n origin/feat/b-2 \nrefs/heads/feat/c-3\r\nremotes/origin/feat/d-4\nrefs/remotes/origin/feat/e-5\nheads/feat/f-6\n');
+  for (const n of ['feat/a-1', 'feat/b-2', 'feat/c-3', 'feat/d-4', 'feat/e-5', 'feat/f-6']) assert.ok(names.has(n), n);
+  assert.deepStrictEqual(entries.map((e) => e.line), [1, 3, 4, 5, 6, 7]);
+  for (const bad of ['refs/tags/v1', 'refs/remotes/upstream/feat/x-1', 'remotes/upstream/feat/x-1', 'refs/claims/feat/x-1']) {
+    assert.throws(() => prune.parseKeepFile(`ok\n${bad}\n`), /line 2 is not a branch of origin/, bad);
+  }
   assert.throws(() => prune.parseKeepFile('\n \n'), /names no branch/);
   for (const bad of ['two words', 'a..b', '-x', 'x/', 'a:b', 'a*']) assert.throws(() => prune.parseKeepFile(`ok\n${bad}\n`), /line 2/, bad);
 });

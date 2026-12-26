@@ -40,14 +40,18 @@ function parseDays(value) {
 }
 
 /**
- * The keep file: one branch name per line, blank lines ignored. A name may be written as
- * `refs/heads/<b>` or `<remote>/<b>` — both spellings are kept as well as the bare one, so a list
- * copied out of another machine's `git worktree list` or `git branch -r` protects what it names.
- * THROWS on an empty file (a list that failed to be collected reads exactly like one) and on a line
- * that cannot be a branch name.
+ * The keep file: one branch name per line, blank lines ignored. A name may be written as git prints it
+ * — `refs/heads/<b>`, `<remote>/<b>`, `remotes/<remote>/<b>`, `refs/remotes/<remote>/<b>` — and each
+ * spelling is kept as well as the bare one, so a list copied out of another machine protects what it
+ * names. `→ { names: Set, entries: [{ line, text, forms }] }`; `entries` lets the caller name the
+ * lines that match no branch.
+ * THROWS on an empty file (a list that failed to be collected reads exactly like one), on a line that
+ * cannot be a branch name, and on a ref this cannot turn into a branch of this remote — accepted, it
+ * would protect nothing.
  */
 function parseKeepFile(text, remote = 'origin') {
   const names = new Set();
+  const entries = [];
   const lines = String(text).split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -55,12 +59,17 @@ function parseKeepFile(text, remote = 'origin') {
     if (/[\x00-\x20~^:?*[\\]|\.\.|@\{|^-|^\/|\/$|\.$/.test(line)) {
       throw new Error(`line ${i + 1} is not a branch name: ${JSON.stringify(line)}`);
     }
-    names.add(line);
-    if (line.startsWith('refs/heads/')) names.add(line.slice('refs/heads/'.length));
-    if (line.startsWith(`${remote}/`)) names.add(line.slice(remote.length + 1));
+    const forms = [line];
+    const prefix = ['refs/heads/', `refs/remotes/${remote}/`, `remotes/${remote}/`, `${remote}/`, 'heads/'].find((p) => line.startsWith(p));
+    if (prefix) forms.push(line.slice(prefix.length));
+    else if (/^(refs|remotes)\//.test(line)) {
+      throw new Error(`line ${i + 1} is not a branch of ${remote}: ${JSON.stringify(line)} — write the branch name, e.g. feat/thing-12`);
+    }
+    for (const f of forms) names.add(f);
+    entries.push({ line: i + 1, text: line, forms });
   }
   if (!names.size) throw new Error('the file names no branch');
-  return names;
+  return { names, entries };
 }
 
 /**
