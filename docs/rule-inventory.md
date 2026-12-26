@@ -1299,6 +1299,7 @@ Keys shortened because the sentence that followed them was moved whole (the rule
 | C5a.holds.23 | default |  | code-triage writes the Hold: line for a legacy hold: owner from the reason, wake review-by, Because: summarising. | `code-triage` writes it: owner from the reason, `wake: review-by:<date>`, | tools/docs/readiness.md | #386 |
 | C5a.holds.24 | default |  | The wake holds only the date; an "or" in the reason belongs in Because:. | an "or" in the reason belongs in `Because:` | tools/docs/readiness.md | #386 |
 | C5a.holds.25 | default |  | If the date, the reason or the owner is missing, the hold stays a stall for a human. | If the date, the reason or the owner is missing, the hold stays a stall for a human. | tools/docs/readiness.md | #386 |
+| C5a.holds.26 | hard | tools/lib/ship-declared-hold.js::no declared hold on closing issues (#847) | `colab ship` refuses to close an issue wearing a label declared under `holds:`, on every ship path; only the label coming off clears it. | A declared hold stops a merge as well as a start (#847). | CONVENTIONS.md | #847 |
 
 ### §5 The wake: vocabulary — a wake a scheduler can check (#382)
 
@@ -3020,8 +3021,8 @@ Reworded units, one bullet each. Row key changed: C6.rel.111 (the moved sentence
 
 | id | class | gate | rule | key | dest | source |
 |---|---|---|---|---|---|---|
-| S1.holds.01 | default |  | `holds` lists labels beyond the handbook's own start gates that the repo treats as start holds. | The labels, beyond the handbook's own start gates, that this repo treats as start holds | project.schema.md | — |
-| S1.holds.02 | default |  | `code-triage` reports an issue carrying a declared hold label as blocked, never ready. | `code-triage` reads the list and reports an issue carrying any of these labels as blocked, | project.schema.md | — |
+| S1.holds.01 | default |  | `holds` lists labels beyond the handbook's own gates that the repo treats as holds, stopping a start and a merge. | The labels, beyond the handbook's own gates, that this repo treats as **holds** | project.schema.md | — |
+| S1.holds.02 | default |  | `code-triage` reports an issue carrying a declared hold label as blocked, never ready. | `code-triage` reports an issue carrying one as blocked, never ready, and `colab ship` refuses to | project.schema.md | — |
 | S1.holds.03 | default |  | Absent `holds` means none declared; an undeclared label is not a hold to triage. | Absent means none declared. | project.schema.md | — |
 | S1.holds.04 | default |  | Declaring a hold label does not relax the rule: the issue still names an owner and a wake condition in a `Hold:` line. | Declaring a label here does not relax the rule every hold follows | project.schema.md | — |
 | S1.holds.05 | default |  | Declaring a hold label does not add it to the convention set, and `colab labels --ensure` never creates it. | Nor does it add the label to the convention set. | project.schema.md | — |

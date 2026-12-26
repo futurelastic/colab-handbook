@@ -499,6 +499,14 @@ function inheritedClosingKeywordConflicts(message, refsIssues) {
   return out;
 }
 
+/**
+ * #847: every issue number GitHub would close from `message`, in the full keyword vocabulary above —
+ * the claimed `Closes #N` trailers and any `fixes #M` a carried commit wrote in prose alike.
+ */
+function closingKeywordNumbers(message) {
+  return [...new Set([...String(message || '').matchAll(CLOSING_KEYWORD_RE)].map((m) => Number(m[2])))];
+}
+
 function spliceCloses(message, closes = [], refs = [], conflicts) {
   const norm = (arr) => (arr || []).map((n) => String(n).replace(/^#/, '')).filter(Boolean);
   const refNums = norm(refs);
@@ -574,5 +582,5 @@ module.exports = {
   TYPE_WEIGHT, UNRECOGNISED_WEIGHT, FOLLOW_UP_WEIGHT, BREAKING_BONUS, TRAILER_RE, parseZeroContextDiff,
   isSyncNoise, parseSubject, commitWeight, hasRecognisedType, unweightedCommits, pickSubjectIndex,
   harvestTrailers, composeSquashMessage, spliceCloses, reconcileClosesRefsConflict,
-  closedIssueNumbers, inheritedClosingKeywordConflicts,
+  closedIssueNumbers, inheritedClosingKeywordConflicts, closingKeywordNumbers,
 };

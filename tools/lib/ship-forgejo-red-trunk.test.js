@@ -270,6 +270,23 @@ test('#765 a green forge trunk still asks no door — the doors are reached only
   assert.ok(!f.state.seen.some((u) => u.includes('/issues/')), 'no issue read on a green trunk');
 });
 
+test('#847 a declared hold on a forge is read from the forge and refuses, naming the issue and label', async (t) => {
+  const f = await forge(t);
+  const fx = fixture(f.port, { extraYml: 'holds: [hold:manual]\n' });
+  f.state.statuses[fx.redSha] = [st(1, 'CI / Build (push)', 'success')];
+  f.state.statuses[fx.headSha] = [st(3, 'CI / Build (push)', 'success')];
+  f.state.issue = { number: ISSUE, state: 'open', labels: [{ name: 'hold:manual' }], html_url: `https://${HOST}/acme/app/issues/${ISSUE}` };
+  const row = async () => (await dry(fx)).body.checks.find((c) => c.name === 'no declared hold on closing issues (#847)');
+  const held = await row();
+  assert.strictEqual(held.ok, false, JSON.stringify(held));
+  assert.match(held.detail, /hold:manual/);
+  f.state.issue = { ...f.state.issue, labels: [] };
+  assert.strictEqual((await row()).ok, true);
+  f.state.issue = null; // the forge answers 404: unread, never "no hold"
+  const unread = await row();
+  assert.deepStrictEqual([unread.ok, unread.class], [false, 'self-clearing'], JSON.stringify(unread));
+});
+
 test('#765 anti-stacking on a forge: a red continuous since a prior cure refuses; a green commit since then lifts it', async (t) => {
   const f = await forge(t);
   const fx = fixture(f.port, { priorExemption: true });

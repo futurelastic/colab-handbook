@@ -4,7 +4,7 @@
  *
  * Run: `node --test tools/lib/*.test.js` — the existing CI glob picks this file up.
  *
- * `holds` lists the labels a repo's scheduler treats as start holds, beyond the handbook's own
+ * `holds` lists the labels a repo's scheduler treats as holds, beyond the handbook's own
  * gates, so code-triage can report an issue carrying one as blocked instead of ready
  * (CONVENTIONS.md §5, Holds; project.schema.md "holds — optional"). The audit checks the shape
  * only. What is pinned here:

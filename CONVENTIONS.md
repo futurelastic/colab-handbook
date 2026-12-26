@@ -1368,10 +1368,16 @@ How this generalises the `Ask:` line: [ADR 279](docs/adr/279-disposition-park-ra
 
 The three hold kinds that recur in adopting repos, and the measurements behind this subsection: [ADR 360](docs/adr/360-holds-rationale.md).
 
+**[Hard C5a.holds.26 — refuse: a merge closing an issue that wears a declared hold]** **A declared
+hold stops a merge as well as a start (#847).** The labels are read when the merge is made, an answer
+that cannot be read refuses, and only taking the label off clears it. An issue the merge only
+references, and a hold the repo does not declare, get a warning. Why:
+[ADR 847](docs/adr/847-declared-hold-stops-a-merge.md).
+
 Every hold that stops a start names its owner and a checkable wake when it is applied, and the
 newest record for a label is the live one; a hold with no owner or no wake is a stall and never
 ready — the [claims and decisions contract](#5-claiming-work--how-to-say-im-on-this), item 5. A repo
-declares which labels are start holds in its descriptor ([`holds`](project.schema.md#holds--optional));
+declares which labels are holds in its descriptor ([`holds`](project.schema.md#holds--optional));
 absent means none declared, and nothing infers a hold from a name. The consumer-hold map, the
 `Hold:` record, the descriptor line and how a legacy hold is transcribed:
 [`tools/docs/readiness.md`](tools/docs/readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
