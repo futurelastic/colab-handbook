@@ -1682,10 +1682,10 @@ function auditRepoInner(target, ctx) {
     }
 
     // ---- holds (#360) ---------------------------------------------------------
-    // Shape only: the labels this repo's scheduler treats as start holds, read by code-triage
-    // so its READY list matches what the scheduler would start (CONVENTIONS.md §5, Holds). A
-    // malformed value would be read as "no holds declared" — held work then reports ready — so
-    // every shape defect is a fail. Whether the labels exist on the tracker is not checked.
+    // Shape only: the labels this repo treats as holds, read by code-triage so its READY list
+    // matches what the scheduler would start, and by `colab ship`, which refuses to close an issue
+    // wearing one (#847) (CONVENTIONS.md §5, Holds). A malformed value would be read as "no holds
+    // declared" — held work then reports ready and merges — so every shape defect is a fail. Whether the labels exist on the tracker is not checked.
     if ("holds" in (cfg || {}) && cfg.holds !== null) {
       const holdsRaw = cfg.holds;
       if (!Array.isArray(holdsRaw)) {

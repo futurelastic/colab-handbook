@@ -92,6 +92,7 @@ const landedPrs = require('./lib/landed-prs');
 const shipRoles = require('./lib/ship-roles'); // #372
 const shipHandoff = require('./lib/ship-handoff'); // #578
 const refsBrake = require('./lib/refs-brake'); // #385
+const declaredHold = require('./lib/ship-declared-hold'); // #847
 const localAdopt = require('./lib/local-adopt'); // #393
 const ownerBranch = require('./lib/owner-branch'); // #394
 const humanDoor = require('./lib/ship-human-door'); // #525
@@ -12160,6 +12161,10 @@ Sequence (each step gated; any failure aborts before the push — the target is 
                         through the same pair rule as \`colab decision\` — clears with \`colab decision
                         <N> --record\`; a person may pass it at the human door only WITH --answered-by
                         <name>, and the 🚢/✅ comment names them (a --batch member never passes it)
+                        · no issue the merge would CLOSE wears a label project.yml holds: declares
+                        (#847), read at ship time and again before the merge, unreadable refuses; only
+                        the label coming off clears it — no flag or human door does. A --refs issue
+                        and an undeclared Hold: line get a warning
   b4. core-path review  (#350) the TARGET's CODEOWNERS (.github/, root, docs/) ∩ the branch's changed
                         paths. Inert when there is no CODEOWNERS or it names only the author's forge
                         login. Otherwise a core-touching branch is pushed, a PR is opened (or the open
@@ -12617,6 +12622,9 @@ Options:
                       issue left open with an unticked box and no start-stopping label. When
                       non-empty it also appears as an ok:true \`checks\` row ("ref'd issues braked").
 
+                      The declared-hold row (#847), present where project.yml holds: lists a label, carries
+                      \`holds: [{ issue, url, label, line }]\` when it refuses.
+
                       \`migrationGrant\` (#98) is \`null\` when the branch adds no migration file (the
                       ordinary case). Otherwise: \`{ branch, files: [...], policy, headSha, roundtrip,
                       granted: [{issue,role,by,at[,reviewer,head]}], missing: [{issue,failed,reason}] }\`
@@ -13011,6 +13019,48 @@ function shipDecisionCheck(repoAbs, gh, issues, door = null, answeredBy = null) 
 function descriptorHolds(doc) {
   const h = doc && doc.holds;
   return Array.isArray(h) ? h.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : [];
+}
+
+/**
+ * #847: the declared-hold row, read AT SHIP TIME. `closing` are the issues the merge would close,
+ * `referenced` the ones it carries and keeps open. Read through gh, or through the forge engine on a
+ * remote gh does not serve; neither → every answer is unread, which refuses while the repo declares a
+ * hold. Returns `{ row, warnings }` — `row` is null when the repo declares no hold (nothing to
+ * refuse, so the table reads as it did before). The rule is lib/ship-declared-hold.js.
+ */
+function shipHoldCheck(repoAbs, gh, closing, referenced, declaredHolds) {
+  const closers = new Set(closing);
+  const forge = gh ? null : forgeCi(repoAbs);
+  const fields = ['url', 'state', 'labels', 'comments'];
+  const reads = [...new Set([...closing, ...referenced])].map((num) => ({
+    issue: num, closing: closers.has(num),
+    info: gh ? git.ghIssueView(repoAbs, num, fields) : (forge ? forge.issueView(num, fields) : null),
+  }));
+  const v = declaredHold.shipHoldVerdict({ reads, declaredHolds });
+  return { row: declaredHolds.length && reads.length ? v : null, warnings: v.warnings };
+}
+
+/**
+ * #847: what this merge would close — the claimed closing set, plus any issue the message about to
+ * land names with a GitHub closing keyword. A `--refs` issue stays out: #149 refuses that keyword.
+ * Only composed when the repo declares a hold (nothing else can refuse).
+ */
+function shipLandingClosers(repoAbs, target, branch, closeIssues, refsIssues, opts, declaredHolds) {
+  if (!declaredHolds.length) return closeIssues;
+  const message = opts.message
+    ? squash.spliceCloses(opts.message, closeIssues, refsIssues, [])
+    : buildSquashMessage(repoAbs, target, branch, closeIssues, refsIssues);
+  const kept = new Set(refsIssues);
+  return [...new Set([...closeIssues, ...squash.closingKeywordNumbers(message).filter((n) => !kept.has(n))])];
+}
+
+/** `--dry --json`'s rows for a hold check: the gate, and the advisory row when there is something to say. */
+function shipHoldJsonRows({ row, warnings }) {
+  return [
+    ...(row ? [{ name: declaredHold.SHIP_HOLD_ROW, ok: row.ok, class: row.class, detail: row.detail,
+      ...(row.holds.length ? { holds: row.holds.map((h) => ({ issue: h.issue, url: h.url, label: h.label, line: h.line })) } : {}) }] : []),
+    ...(warnings.length ? [{ name: declaredHold.SHIP_HOLD_WARN_ROW, ok: true, class: null, detail: warnings.join('; ') }] : []),
+  ];
 }
 
 /**
@@ -14768,6 +14818,11 @@ function cmdShipDryJson(opts) {
       ...(decisionJson.findings.length ? { questions: decisionJson.findings.map((f) => ({ issue: f.issue, url: f.url, verdict: f.verdict, clear: f.clear })) } : {}) });
   }
 
+  // #847: a declared hold on an issue the merge would close. No door argument — only the label coming off.
+  const holdsDeclaredJson = descriptorHolds(doc);
+  checks.push(...shipHoldJsonRows(shipHoldCheck(repoAbs, gh,
+    shipLandingClosers(repoAbs, target, sess.branch, closeIssues, refsIssues, opts, holdsDeclaredJson), refsIssues, holdsDeclaredJson)));
+
   const migGate = shipMigrationGate(repoAbs, gh, target, sess.branch, sess.issues, { handoffRefs: sess.handoffRefs });
   const migOk = migGate.ok;
   migrationGrantPayload = migGate.payload;
@@ -15057,6 +15112,10 @@ function shipCloseSpentContainers(repoAbs, closedIssues, { sha, target } = {}) {
         }
         break;
       }
+      // #847: a declared hold keeps the container open too — this is a close the merge causes.
+      const declared = descriptorHolds(projectDoc(repoAbs));
+      const worn = (parent.labels || []).map((l) => (l && typeof l === 'object' ? l.name : l)).filter((n) => declared.includes(n));
+      if (worn.length) { warn(`container #${pnum} wears the declared hold ${worn.join(', ')} — left OPEN (#847)`); break; }
       const body = containerClose.containerCloseComment({ child, sha, total: c.total, target });
       const cm = git.ghIssueComment(repoAbs, pnum, body);
       if (!cm.ok) warnDeferred(`could not post the container-close comment on #${pnum} — left OPEN`);
@@ -15375,6 +15434,12 @@ function cmdShipDirect(opts) {
     opts.decisionDoorEvidence = decisionRecord.shipDecisionEvidence(decisionDirect);
   }
 
+  // #847: a declared hold refuses the close too — same producer. Nothing is merged here, so the
+  // closing set is the claimed one.
+  const holdDirect = shipHoldCheck(repoAbs, gh, closeIssues, refsIssues, descriptorHolds(doc));
+  checks.push(...shipHoldJsonRows(holdDirect));
+  if (!json) for (const w of holdDirect.warnings) warn(w);
+
   // ---- the work is committed on trunk … ----
   const headBranch = git.git(['rev-parse', '--abbrev-ref', 'HEAD'], repoAbs).stdout;
   const onTrunk = headBranch === trunk;
@@ -15439,6 +15504,13 @@ function cmdShipDirect(opts) {
   }
   if (!preOk) { process.stderr.write('✗ Aborting: one or more preconditions failed (see ✗ above). Nothing was closed.\n'); return 1; }
   if (!shipHumanDoorGo(autonomyGate, opts, `close ${issues.map((n) => '#' + n).join(' ')} on ${trunk} (trunk-direct)`)) return 1;
+
+  // Read again after the terminal question: the hold may have gone on while it waited.
+  const holdNow = shipHoldCheck(repoAbs, gh, closeIssues, refsIssues, descriptorHolds(doc)).row;
+  if (holdNow && !holdNow.ok) {
+    process.stderr.write(`✗ Aborting: ${holdNow.detail}. Nothing was closed. Check again with \`colab ship --direct --dry\`.\n`);
+    return 1;
+  }
 
   const tip = shortSha(git.git(['rev-parse', trunk], repoAbs).stdout);
   const mode = { evidenceClose: true, direct: true, why: `trunk-direct unit — ${trunk}@${tip} is checked out clean and published to ${git.remoteInfo(repoAbs).name || 'origin'}/${trunk}` };
@@ -16146,6 +16218,15 @@ function cmdShip(argv) {
     opts.decisionDoorEvidence = decisionRecord.shipDecisionEvidence(decisionResult);
   }
 
+  // #847: a declared hold on an issue this merge would close refuses — the same producer as --dry --json
+  // and --direct. Read now, and again at B1. No door opens it: only the label coming off.
+  const declaredHolds = descriptorHolds(doc);
+  const holdClosers = () => shipLandingClosers(repoAbs, target, sess.branch, closeIssues, refsIssues, opts, declaredHolds);
+  const holdCheck = shipHoldCheck(repoAbs, gh, holdClosers(), refsIssues, declaredHolds);
+  const holdOk = !holdCheck.row || holdCheck.row.ok;
+  if (holdCheck.row) checks.push([holdOk ? '✓' : '✗', declaredHold.SHIP_HOLD_ROW, holdCheck.row.detail]);
+  for (const w of holdCheck.warnings) warn(w);
+
   // ---- B1b's cross-check, run by the tool rather than by the reader (#87) ----
   // The claim registry is read AT SHIP TIME, so a claim a co-tenant session wrote onto this branch
   // minutes ago is indistinguishable from one this session made. Ask git whether the branch
@@ -16231,7 +16312,7 @@ function cmdShip(argv) {
   const forged = shipForgedAnswerTrailer(repoAbs, target, shipRefFor(repoAbs, sess.branch), opts); // #826
   if (forged) checks.push(['✗', SHIP_FORGED_TRAILER_ROW, forged]);
 
-  const preOk = !forged && ciOk && migOk && loweringOk && treeOk && corr.ok && gateOk && decisionOk && syncResult.ok && (docsCi.applies ? docsRowOk : staleResult.ok) && headCiOk && coreOk && recOk && heavyOk;
+  const preOk = !forged && ciOk && migOk && loweringOk && treeOk && corr.ok && gateOk && decisionOk && holdOk && syncResult.ok && (docsCi.applies ? docsRowOk : staleResult.ok) && headCiOk && coreOk && recOk && heavyOk;
 
   // ---- report the table ----
   print(`ship ${shortRepo(repoAbs)} · branch ${sess.branch} → ${target}` +
@@ -16501,6 +16582,16 @@ function cmdShip(argv) {
     : `squash-merge ${sess.branch} into ${target}`)) return 1;
   if (opts._noChecks) opts.humanDoorEvidence = (opts.humanDoorEvidence || '') + humanDoor.noChecksEvidence(opts._noChecks); // #826
 
+  // #847: the labels once more, right before anything is closed or merged — the terminal question and
+  // B0 both sit between the table and here, and a hold is how someone stops a ship already running.
+  const holdStops = () => {
+    const now = shipHoldCheck(repoAbs, gh, holdClosers(), refsIssues, declaredHolds).row;
+    if (!now || now.ok) return false;
+    process.stderr.write(`✗ Aborting: ${now.detail}. Nothing was pushed or closed. Check again with \`colab ship --branch ${sess.branch} --dry\`.\n`);
+    return true;
+  };
+  if (mode.evidenceClose && holdStops()) return 1;
+
   // ---- (b3) evidence-close: the whole B0–B2 sequence is skipped, because there is nothing to merge ----
   if (mode.evidenceClose) return shipEvidenceClose({
     repoAbs, st, sess, target, trunk, gh, closeIssues, refsIssues, refsSet, mode, opts,
@@ -16711,6 +16802,7 @@ function cmdShip(argv) {
   // built in that window is exactly as live as one the table saw.
   const laneB1 = lane ? shipBatchLaneCheck(repoAbs, doc, trunk, target, gh, ciCureForTrailer ? { cureVerdict: ciCureForTrailer } : null) : null;
   if (laneB1 && laneB1.held) { cleanupEphemeral(); printBatchLanePause(laneB1, trunk); return 3; }
+  if (holdStops()) { cleanupEphemeral(); return 1; } // #847
   // WHERE the squash happens. Into trunk it is the main checkout, which is on trunk by invariant
   // (and was just verified to be). Into a declared line it must NOT be: checking the main checkout
   // out onto a long-lived line is the very state that made this axis necessary — everything reading
@@ -18041,7 +18133,25 @@ function cmdShipBatch(opts) {
     deleteRef(existing.ref, existing.sha);
     return serial('its parent batch was discarded', existing.members.map((m) => m.branch));
   }
-  if (step.step === 'land') return shipBatchLand(repoAbs, doc, trunk, remote, trunkNow, existing, verdict, opts);
+  if (step.step === 'land') {
+    // #847: the members passed their gates when the batch was built; a hold set while its run was in
+    // flight stops it here. A held batch is discarded so the next build leaves that member out.
+    const hold = shipBatchHoldCheck(repoAbs, doc, trunkNow, existing);
+    if (hold && !hold.ok) {
+      print(`✗ ship-batch: ${existing.ref} does not land — ${hold.detail}. Read a member's own rows with \`colab ship --branch <member> --dry\`.`);
+      J.step = 'declared-hold';
+      J.reason = hold.detail;
+      if (!hold.holds.length) {
+        print(`  Nothing was changed. Run this command again once the tracker answers.`);
+        return 3;
+      }
+      if (opts.dry) { print(`  [dry] a real run would delete ${remote}/${existing.ref}; the rebuild leaves the held member out.`); return 1; }
+      clearRef(existing.ref, existing.sha);
+      print('  Nothing landed. Run this command again: it rebuilds, and each member passes its own gates, so the held one is left out.');
+      return 3;
+    }
+    return shipBatchLand(repoAbs, doc, trunk, remote, trunkNow, existing, verdict, opts);
+  }
 
   // ---- (d) pick the members — each through its OWN ship gates ----
   const st = state.loadState();
@@ -18073,6 +18183,11 @@ function cmdShipBatch(opts) {
             trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')),
           });
       if (!el.ok) why = el.why;
+      // #847: the refusal names the issue and the label, and the warnings are this member's own.
+      for (const c of (report && report.checks) || []) {
+        if (c.name === declaredHold.SHIP_HOLD_ROW && !c.ok) why = `${why} — ${c.detail}`;
+        if (c.name === declaredHold.SHIP_HOLD_WARN_ROW) warn(`${b}: ${c.detail}`);
+      }
     }
     evaluated.push({ branch: b, sha: refs.remoteSha, report, ciClass, files, ok: !why, why: why || `own head CI: ${ciClass}` });
   }
@@ -18235,6 +18350,18 @@ function cmdShipBatch(opts) {
   if (overflow.length) print(`  eligible but ${splitHalf ? 'held by the split' : 'over the cap'} (next batch): ${overflow.map((o) => o.branch).join(', ')}`);
   print(`⏸ BATCH-PENDING ${ref}@${shortSha(head)} — wait on the combined run (bounded, B1a), then run this command again. Nothing landed yet.`);
   return 3;
+}
+
+/**
+ * #847: the hold row for a staged batch about to land: everything its commits would close (the same
+ * closing keywords GitHub reads). null when the repo declares no hold.
+ */
+function shipBatchHoldCheck(repoAbs, doc, base, existing) {
+  const declaredHolds = descriptorHolds(doc);
+  if (!declaredHolds.length) return null;
+  const log = git.git(['log', '--format=%B', `${base}..${existing.sha}`], repoAbs);
+  if (!log.ok) return { ok: false, holds: [], detail: `the batch's commits could not be read, so a declared hold cannot be ruled out: ${git.gitFailureLine(log.stderr)}` };
+  return shipHoldCheck(repoAbs, isGhUsable(repoAbs), squash.closingKeywordNumbers(log.stdout), [], declaredHolds).row;
 }
 
 /**

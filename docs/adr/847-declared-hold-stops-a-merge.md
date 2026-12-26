@@ -1,7 +1,7 @@
 # A declared hold also stops a merge
 
-Status: Accepted, not built (#847). Until that lands, `colab ship` does not read `holds:` as a
-precondition, and a hold stops only a start.
+Status: Accepted, built (#847). The row is `tools/lib/ship-declared-hold.js`; what each ship path
+does is in [`tools/docs/readiness.md`](../../tools/docs/readiness.md), *Holds*.
 
 Ruled by the owner on 2026-12-27, as an exception to the
 [scope freeze](604-scope-freeze.md) for this one rule. Everything else that file freezes stays

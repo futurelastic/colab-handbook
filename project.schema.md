@@ -768,16 +768,16 @@ per-machine identity `colab` already records. The audit enum-checks the value, n
 ### `holds` — optional
 
 ```yaml
-holds: [hold:manual, needs-rescope]   # labels this repo's scheduler treats as start holds
+holds: [hold:manual, needs-rescope]   # labels that stop a start and a merge (#847)
 ```
 
-The labels, beyond the handbook's own start gates, that this repo treats as **start holds**
-([CONVENTIONS.md §5, *Holds*](CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360)).
-`code-triage` reads the list and reports an issue carrying any of these labels as blocked, never
-ready. So its READY list matches what the repo's scheduler would start, and nobody has to guess a
-hold from its name. **Absent means none declared.** A label not in the list is not a hold to triage,
-whatever it is called. **A declared hold also stops a merge: accepted, not built**
-([ADR 847](docs/adr/847-declared-hold-stops-a-merge.md)); until #847 lands, only a start is stopped.
+The labels, beyond the handbook's own gates, that this repo treats as **holds**: each stops a start
+**and a merge** ([CONVENTIONS.md §5, *Holds*](CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360)).
+`code-triage` reports an issue carrying one as blocked, never ready, and `colab ship` refuses to
+close it until the label comes off (an issue it only references gets a warning). **Absent means none
+declared.** Nothing infers a hold from a name: for a `Hold:` line whose label is not in the list,
+`ship` only warns ([ADR 847](docs/adr/847-declared-hold-stops-a-merge.md)). So a scheduler's view
+matches triage's READY list, and nobody has to guess a hold from its name.
 
 Declaring a label here does not relax the rule every hold follows: the issue still names an owner
 and a wake condition in a `Hold:` line when the label goes on. Nor does it add the label to the
