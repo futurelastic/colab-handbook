@@ -773,18 +773,18 @@ holds: [hold:manual, needs-rescope]   # labels this repo's scheduler treats as s
 
 The labels, beyond the handbook's own start gates, that this repo treats as **start holds**
 ([CONVENTIONS.md §5, *Holds*](CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360)).
-`code-triage` reads the list and reports an issue carrying any of these labels as blocked,
-never ready. So its READY list matches what the repo's scheduler would start, and nobody
-has to guess a hold from its name. **Absent means none declared.** A label not in the
-list is not a hold to triage, whatever it is called.
+`code-triage` reads the list and reports an issue carrying any of these labels as blocked, never
+ready. So its READY list matches what the repo's scheduler would start, and nobody has to guess a
+hold from its name. **Absent means none declared.** A label not in the list is not a hold to triage,
+whatever it is called. **A declared hold also stops a merge: accepted, not built**
+([ADR 847](docs/adr/847-declared-hold-stops-a-merge.md)); until #847 lands, only a start is stopped.
 
-Declaring a label here does not relax the rule every hold follows: the issue still names
-an owner and a wake condition in a `Hold:` line when the label goes on. Nor does it add
-the label to the convention set. These names stay the repo's own, and `colab labels
---ensure` never creates them.
+Declaring a label here does not relax the rule every hold follows: the issue still names an owner
+and a wake condition in a `Hold:` line when the label goes on. Nor does it add the label to the
+convention set. These names stay the repo's own, and `colab labels --ensure` never creates them.
 
-The audit checks the shape only: a list, and each member a non-empty string listed once.
-It does not check whether the labels exist on the tracker.
+The audit checks the shape only: a list, and each member a non-empty string listed once. It does not
+check whether the labels exist on the tracker.
 
 ### `exposure` — optional
 

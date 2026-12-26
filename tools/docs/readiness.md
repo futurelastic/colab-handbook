@@ -370,6 +370,10 @@ holds: [hold:manual, needs-rescope]     # labels this repo's scheduler treats as
 
 - **Every label listed under `holds:` blocks a start.** `code-triage` reports an issue
   carrying one as blocked, never as ready.
+- **A declared hold also stops a merge: accepted, not built (#847).** `colab ship` will refuse to
+  close an issue that wears one, until somebody takes the label off; an issue it only references
+  gets a warning. Until #847 lands, only a start is stopped. Scope and reasons:
+  [ADR 847](../../docs/adr/847-declared-hold-stops-a-merge.md).
 - **The list lives in the descriptor.** The descriptor is already the one
   machine-readable answer to "what is this repo". It is copy-and-own. Changing it is a
   trunk commit, which moves `code-triage`'s first fingerprint input, so the next ping sees
