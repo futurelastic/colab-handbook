@@ -59,10 +59,14 @@ picks one shape. Every profile keeps the light lane on session branches; ship, r
 - **Absent ⇒ `release-heavy`**, #607's shape: a repo that never declares changes nothing.
 - **A final release needs the heavy lane green at its exact sha under every profile**, wherever the
   repo has one; still running (or not yet run) keeps the candidate testing. Only runs that vouch for
-  the candidate count (#772): a scheduled nightly at the same sha — it runs when trunk has not moved
-  since the cut, and it tests more than a candidate owes — is set aside, as `colab ship` sets it aside
-  for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. A candidate whose only
-  heavy run is a nightly reads "no heavy run yet" and prints the start command.
+  the release count (#772): a scheduled nightly at the same sha — it runs when trunk has not moved
+  since the cut, and it tests more than a release owes — is set aside, as `colab ship` sets it aside
+  for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. This reads the same
+  rows on a candidate route (`release finalize`, #772) and on a route that tags a final with no
+  candidate (`deploy-tag-fast`, `library-fast`, #845): there the cut itself reads the heavy lane, and
+  a nightly that started after a green run was dispatched for the release must not outrank it — and a
+  nightly that ends red must not hold it. A release whose only heavy run is a nightly reads "no heavy
+  run yet" and prints the start command.
 - **On a Forgejo remote the heavy lane is read through the forge (#783).** The workflow file is looked
   for in `.forgejo/workflows/` first, then `.github/workflows/`; its runs are matched by that file and
   read from the forge's runs list, because a `workflow_dispatch` run posts no commit status. `colab`

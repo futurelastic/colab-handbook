@@ -1298,3 +1298,83 @@ test('#785 a --json run that fails before a verdict keeps stdout free of prose t
   assert.strictEqual(r.out, '');
   assert.match(r.err, /--sha takes a commit sha/);
 });
+
+// ---- #845: on deploy-tag-fast a scheduled nightly never outranks the release's own heavy run -------
+
+const HEAVY_WF_YML = 'name: CI (heavy)\non:\n  workflow_dispatch:\n    inputs:\n      ref:\n        type: string\njobs:\n  x:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n';
+
+/**
+ * A deploy-tag-fast fixture with a heavy lane at the head, and a `gh workflow run` stub that records a
+ * dispatch. `rows` are the heavy workflow's runs at the head, each carrying the trigger in `event`.
+ */
+function fastHeavyFixture(rows) {
+  const fx = fastFixture({ files: { '.github/workflows/ci-heavy.yml': HEAVY_WF_YML } });
+  const dispatched = path.join(fx.root, 'dispatched.log');
+  const ghPath = path.join(fx.bin, 'gh');
+  const lines = fs.readFileSync(ghPath, 'utf8').split('\n');
+  lines.splice(3, 0, `if [ "$1" = "workflow" ] && [ "$2" = "run" ]; then echo "$*" >> "${dispatched}"; exit 0; fi`);
+  fs.writeFileSync(ghPath, lines.join('\n'), { mode: 0o755 });
+  // The light lane's green run (ci-green / full-suite) stays; only the heavy workflow's rows vary.
+  setRuns(fx, [{ workflowName: 'ci', createdAt: '2026-12-26T09:50:00Z' }, ...rows]);
+  fx.dispatched = dispatched;
+  return fx;
+}
+
+const HEAVY_DISPATCH_GREEN = { workflowName: 'CI (heavy)', event: 'workflow_dispatch', status: 'completed', conclusion: 'success', createdAt: '2026-12-26T09:56:00Z' };
+
+test('#845 deploy-tag-fast --auto: a green dispatch with a newer unfinished nightly at the same sha tags the final', () => {
+  const fx = fastHeavyFixture([
+    HEAVY_DISPATCH_GREEN,
+    { workflowName: 'CI (heavy)', event: 'schedule', status: 'in_progress', conclusion: null, createdAt: '2026-12-26T09:58:00Z' },
+  ]);
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1');
+  const row = r.body.checks.find((c) => c.condition === 'heavy-lane');
+  assert.match(row.detail, /heavy lane green at main@/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+});
+
+test('#845 deploy-tag-fast --auto: a green dispatch with a newer RED nightly at the same sha still tags the final', () => {
+  const fx = fastHeavyFixture([
+    HEAVY_DISPATCH_GREEN,
+    { workflowName: 'CI (heavy)', event: 'schedule', status: 'completed', conclusion: 'failure', createdAt: '2026-12-26T09:58:00Z' },
+  ]);
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+});
+
+test('#845 deploy-tag-fast --auto: a lone nightly reads none and --auto starts a heavy run (the start command is printed)', () => {
+  const fx = fastHeavyFixture([
+    { workflowName: 'CI (heavy)', event: 'schedule', status: 'completed', conclusion: 'success', createdAt: '2026-12-26T09:58:00Z' },
+  ]);
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.noop, true);
+  const row = r.body.checks.find((c) => c.condition === 'heavy-lane');
+  assert.ok(row && row.ok === false, JSON.stringify(r.body.checks));
+  assert.match(row.detail, /no heavy run at main@[0-9a-f]+ yet — start it: gh workflow run ci-heavy\.yml --ref main/);
+  assert.ok(fs.existsSync(fx.dispatched), `the heavy lane was not dispatched: ${r.out}${r.err}`);
+  assert.match(fs.readFileSync(fx.dispatched, 'utf8'), /workflow run ci-heavy\.yml --ref main/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'a lone nightly does not tag the final');
+});
+
+test('#845 library-fast --auto shares the read: a green dispatch with a newer unfinished nightly still tags the final', () => {
+  const fx = fixture({ projectYml: LIB_YML, files: { 'package.json': PKG('1.2.0'), '.github/workflows/ci-heavy.yml': HEAVY_WF_YML } });
+  commit(fx, 'package.json', 'chore: release 1.2.1', PKG('1.2.1'));
+  setRuns(fx, [
+    { workflowName: 'ci', createdAt: '2026-12-26T09:50:00Z' },
+    HEAVY_DISPATCH_GREEN,
+    { workflowName: 'CI (heavy)', event: 'schedule', status: 'in_progress', conclusion: null, createdAt: '2026-12-26T09:58:00Z' },
+  ]);
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1');
+  assert.match(r.body.checks.find((c) => c.condition === 'heavy-lane').detail, /heavy lane green at main@/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+});

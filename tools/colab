@@ -2341,7 +2341,11 @@ function releaseCutRun(argv) {
   // workflow) a missing run is started here, once, and the run no-ops until it is green.
   let heavy = null;
   if (fast || library) {
-    const lane = heavyLaneAt(repoAbs, doc, sha);
+    // #845: a final route tags without a candidate, so the heavy lane reads the same rows finalize
+    // does (#772): a scheduled nightly is set aside — it never vouches for the release, and it must
+    // not outrank a green run already dispatched for it. A lone nightly reads `none`, and --auto
+    // starts a heavy run, exactly as finalize does at a candidate.
+    const lane = heavyLaneAt(repoAbs, doc, sha, { vouching: true });
     heavy = integrationProfile.releaseHeavyCondition({ present: lane.present, file: lane.file, verdict: lane.verdict, at: `main@${shortSha(sha)}`, ref: 'main', inputs: lane.inputs, path: lane.path, forge: lane.forge });
     if (lane.present && lane.verdict.state === 'none' && opts.auto && !opts.dry) dispatchHeavyLane(repoAbs, lane.file, 'main', sha, lane.inputs);
   }
