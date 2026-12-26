@@ -458,7 +458,8 @@ colab branches prune --apply --backup ~/branch-backups
   100 open pull requests or protected branches per page. Several hundred branches take under 20 calls.
 - **Holders here** are read from every clone colab knows of this repository (`config.json` `repos`,
   `repos.txt`, its records, the current directory), stopped rebases and bisects included. The output
-  names them; `colab register <path>` adds one. Anything that cannot be read stops the run.
+  names them; `colab register <path>` adds one. A known clone is another repository only when the two
+  histories share no first commit. Anything that cannot be read stops the run.
 - **`held.txt`** is one branch name per line. Only this machine's worktrees can be read, so collect
   the list on the others (`git worktree list --porcelain | sed -n 's#^branch refs/heads/##p'`). A line
   matching no remote branch is named in the output.

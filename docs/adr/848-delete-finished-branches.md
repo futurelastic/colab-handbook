@@ -32,14 +32,25 @@ Finished means all of these:
 
 **Who holds a branch on this machine** (`tools/lib/branch-prune-holders.js`): colab's claim, worktree
 and place records, and git's worktrees in every clone colab knows of the same repository — this one,
-the current directory's, `config.json` `repos`, `repos.txt`, and every clone a record names. A clone
-is the same repository when any of its remotes names the same `owner/name`. A worktree holds the
-branch it has checked out, its tip when detached, the branch a stopped rebase (with its
-`--update-refs` list) or bisect will return to, and the remote branch its local branch tracks. **A
-holder that cannot be seen must not read as no holder:** a record or clone whose repository cannot be
-told holds, and state, config, registry or a clone that cannot be read stops the run. So does the
-command line: a flag given with an empty value, or a switch given a value (`--apply=false`), is
-refused.
+the current directory's, `config.json` `repos`, `repos.txt`, and every clone a record names. A
+worktree holds the branch it has checked out, its tip when detached, the branch or commit a stopped
+rebase (with its `--update-refs` list) or bisect will return to, and the remote branch its local
+branch tracks. **A holder that cannot be seen must not read as no holder**, so the default for every
+local fact is "holds" or "stop", never "skip":
+
+- **Absent is only what a path lookup proves** (`ENOENT`/`ENOTDIR`). Permission denied, a damaged
+  `.git`, a state or config file holding no object, a failed git call or an empty answer stops the run
+  and names the path. git's worktree list is checked against the clone's own `worktrees/` directory:
+  git leaves out an entry whose `gitdir` it cannot read, and lists one whose `HEAD` it cannot read
+  with nothing on it, both with exit 0.
+- **Another repository is only what two histories prove**, by sharing no first commit. A different
+  address proves nothing (rename, transfer, alias, mirror). A shallow clone or one with no commit
+  proves nothing either, so it holds. So does one with the same `owner/name`, or with no remote.
+- **No git variable of the caller's reaches the command's git calls**: the list `git rev-parse
+  --local-env-vars` prints is cleared, `GIT_NAMESPACE` with it, and replace refs and grafts are off.
+
+So does the command line: a flag given with an empty value, or a switch given a value
+(`--apply=false`), is refused.
 
 "As new as that ship" compares the branch's newest own commit with the earliest of: the newest
 commit on the default branch naming each issue, and the moment each issue closed. The second half is
@@ -55,7 +66,8 @@ is a pull request, no close reason: each is its own reason to keep. A failed rea
 deletes nothing in that run.
 
 `--apply` writes a git bundle of **every** remote branch, outside any checkout, and reads it back
-whole before anything is deleted. It then works in groups of 25: reads everything again, deletes over
+whole, into a repository that first shows it can see none of those commits, before anything is
+deleted. It then works in groups of 25: reads everything again, deletes over
 git with a lease on the commit it backed up, and reads the remote back. The exit code of the push
 decides nothing.
 
@@ -72,6 +84,9 @@ decides nothing.
 - **A clone colab does not know is not read** (not in `config.json` `repos` or `repos.txt`, named by
   no record, and not the one the command runs in or on). Nor is a detached worktree holding commits
   on top of a branch's tip: its commits are local, so deleting the remote branch does not lose them.
+- **A clone whose history was rewritten and whose address changed too** shares no first commit and no
+  name, so it is read as another repository. The reverse costs only extra keeps: a fork, or a
+  repository made from the same template commit, is taken for this one.
 - **A commit made before the ship but never part of it** (pushed late, or left out of the squash)
   reads as shipped: the rule compares commit times only. The backup is the net.
 - **An open pull request from this repository into another one** (a fork's parent) is not seen: only

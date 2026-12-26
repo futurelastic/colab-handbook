@@ -476,7 +476,7 @@ test('#848 point 3: the backup path must be outside every git checkout, and --ap
   const fx = twoFinished();
   const link = path.join(fx.root, 'link');
   fs.symlinkSync(fx.work, link);
-  for (const dir of [path.join(fx.work, 'backups'), path.join(link, 'backups'), path.join(fx.origin, 'backups'), path.join(fx.work, '.git', 'x')]) {
+  for (const dir of [path.join(fx.work, 'backups'), path.join(fx.work, '.github', 'backups'), path.join(link, 'backups'), path.join(fx.origin, 'backups'), path.join(fx.work, '.git', 'x')]) {
     const r = colab(fx, ['--apply', '--backup', dir]);
     assert.strictEqual(r.code, 1, `${dir}: ${r.out}${r.err}`);
     assert.match(r.err, /inside a git repository/, dir);
@@ -625,8 +625,10 @@ function strangerRepo(fx) {
   const dir = path.join(fx.root, 'stranger');
   git(fx.root, 'init', '-q', '-b', 'feat/a-1', dir);
   git(dir, 'remote', 'add', 'origin', 'https://github.com/acme/other.git');
+  firstCommit(dir);
   return dir;
 }
+const firstCommit = (dir) => git(dir, '-c', 'user.email=s@example.invalid', '-c', 'user.name=stranger', 'commit', '-q', '--allow-empty', '-m', 'chore: its own first commit');
 
 function linkedWorktree(fx, branch = 'feat/a-1') {
   const w = path.join(fx.root, 'wt');
@@ -895,4 +897,428 @@ test('#848: branch settings that cannot be read stop the run — an unread upstr
   const fx = twoFinished();
   shimGit(fx, "if (args.includes('^branch\\\\..*\\\\.merge$')) process.exit(3);");
   stops(fx, /branch settings of .* could not be read/, 'branch settings');
+});
+
+/* ---- #848 rework round 2: the default for a local fact is "holds" or "stop" ---- */
+
+const OLD = { url: 'https://github.com/old-owner/fixture.git', rewrite: false };
+const asRoot = !!(process.getuid && process.getuid() === 0);
+/** Run `fn` with `p` made unreadable, restoring it whatever happens. */
+function locked(p, fn) {
+  const mode = fs.statSync(p).mode;
+  fs.chmodSync(p, 0);
+  try { fn(); } finally { fs.chmodSync(p, mode); }
+}
+const truncateBundle = `if (has('bundle', 'create')) { spawnSync(REAL, args, { stdio: 'inherit' }); const f = args[args.indexOf('create') + 1]; fs.truncateSync(f, fs.statSync(f).size - 40); process.exit(0); }`;
+const elsewhereRecord = (dir) => ({ worktrees: { x: { name: 'x', repo: dir, branch: 'feat/zz-9', path: dir } } });
+
+test('#848 finding 1: a known clone that may not be read stops the run — registered, or only recorded', { skip: asRoot }, () => {
+  for (const [what, arrange] of [['registered', (fx, d) => registered(fx, d)], ['recorded', (fx, d) => stateOf(fx, elsewhereRecord(d))]]) {
+    const fx = twoFinished();
+    const d = otherClone(fx);
+    arrange(fx, d);
+    locked(d, () => stops(fx, /clone2.* could not be read .*EACCES/, what));
+  }
+});
+
+test('#848 finding 1: a damaged .git inside another repository stops the run — git answers for the outer one', () => {
+  const fx = twoFinished();
+  const d = path.join(strangerRepo(fx), 'c');
+  fs.renameSync(otherClone(fx), d);
+  fs.rmSync(path.join(d, '.git', 'HEAD'));
+  registered(fx, d);
+  stops(fx, /stranger\/c is a git repository that git cannot read/, 'damaged .git');
+});
+
+test('#848 finding 2: a clone still on the address from before a rename holds its branch and its claim', () => {
+  const fx = twoFinished();
+  const d = otherClone(fx, 'old', OLD);
+  registered(fx, d);
+  assert.match(verdictOf(fx), /checked out or recorded as a worktree .*old/);
+  stateOf(fx, { claims: { [`${d}#2`]: { issue: 2 } } });
+  assert.match(verdictOf(fx, 'feat/b-2'), /#2 is claimed on this machine/);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848 finding 3: an exported object directory does not let a damaged bundle verify', () => {
+  for (const name of ['GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_OBJECT_DIRECTORY']) {
+    const fx = twoFinished();
+    shimGit(fx, truncateBundle);
+    const r = colab(fx, ['--apply', '--backup', fx.backup], { [name]: path.join(fx.work, '.git', 'objects') });
+    assert.strictEqual(r.code, 1, `${name}: ${r.out}${r.err}`);
+    assert.match(r.err, /did not verify .*nothing was deleted/, name);
+    assert.deepStrictEqual(remoteNames(fx), BOTH, name);
+  }
+});
+
+test('#848 finding 4: a record whose path is there but is not the top of a repository holds', () => {
+  const plain = twoFinished();
+  const d = path.join(plain.root, 'plain');
+  fs.mkdirSync(d);
+  stateOf(plain, { claims: { [`${d}#1`]: { issue: 1 } } });
+  assert.match(verdictOf(plain), /#1 is claimed on this machine/);
+
+  const inside = twoFinished();
+  const sub = path.join(strangerRepo(inside), 'sub');
+  fs.mkdirSync(sub);
+  stateOf(inside, { claims: { [`${sub}#1`]: { issue: 1 } } });
+  assert.match(verdictOf(inside), /#1 is claimed on this machine/);
+});
+
+test('#848 finding 4: a clone whose remotes are empty or cannot be read counts as this repository', () => {
+  const none = twoFinished();
+  const d = strangerRepo(none);
+  git(d, 'remote', 'remove', 'origin');
+  registered(none, d);
+  assert.match(verdictOf(none), /stranger/);
+
+  const unreadable = twoFinished();
+  registered(unreadable, strangerRepo(unreadable));
+  shimGit(unreadable, "if (has('remote', '-v') && process.cwd().endsWith('stranger')) process.exit(3);");
+  assert.match(verdictOf(unreadable), /stranger/);
+
+  // and this repository's own remotes: unread, every known clone is taken for it
+  const ours = twoFinished();
+  registered(ours, strangerRepo(ours));
+  shimGit(ours, "if (has('remote', '-v') && process.cwd().endsWith('work')) process.exit(3);");
+  assert.match(verdictOf(ours), /stranger/);
+});
+
+test('#848 rule A: state or config that holds no object, or records of the wrong shape, stops the run', () => {
+  for (const text of ['null', '[]', '"x"', '']) {
+    for (const file of ['state.json', 'config.json']) {
+      const fx = twoFinished();
+      home(fx, file, text === '' ? ' ' : text);
+      stops(fx, /colab's (own state|config) could not be read/, `${file} ${JSON.stringify(text)}`);
+    }
+  }
+  for (const part of [{ claims: null }, { worktrees: 'x' }, { solo: [] }, { places: { p: null } }, { worktrees: { x: { repo: '/a', branch: 1 } } }]) {
+    const fx = twoFinished();
+    stateOf(fx, part);
+    stops(fx, /is not a set of records/, JSON.stringify(part));
+  }
+  const nameless = twoFinished();
+  stateOf(nameless, { claims: { [`${nameless.work}#x`]: { issue: 'x' } } });
+  stops(nameless, /names no issue/, 'a claim with no number');
+});
+
+test('#848 rule A: a claim record with no readable issue field is read from its key', () => {
+  const fx = twoFinished();
+  stateOf(fx, { claims: { [`${fx.work}#1`]: {} } });
+  assert.match(verdictOf(fx), /#1 is claimed on this machine/);
+});
+
+test('#848 rule A: a worktree git leaves out or lists with nothing on it stops the run', { skip: asRoot }, () => {
+  const admin = (fx) => path.join(fx.work, '.git', 'worktrees', 'wt');
+  const noGitdir = twoFinished();
+  linkedWorktree(noGitdir);
+  fs.rmSync(path.join(admin(noGitdir), 'gitdir'));
+  stops(noGitdir, /so one could not be read/, 'gitdir missing');
+
+  const lockedGitdir = twoFinished();
+  linkedWorktree(lockedGitdir);
+  locked(path.join(admin(lockedGitdir), 'gitdir'), () => stops(lockedGitdir, /so one could not be read/, 'gitdir unreadable'));
+
+  const badHead = twoFinished();
+  linkedWorktree(badHead);
+  fs.writeFileSync(path.join(admin(badHead), 'HEAD'), '');
+  stops(badHead, /does not say what the worktree .* has checked out/, 'HEAD empty');
+
+  const silent = twoFinished();
+  shimGit(silent, "if (has('worktree', 'list')) process.exit(0);");
+  stops(silent, /so one could not be read/, 'an empty worktree list');
+
+  // a stray FILE beside the worktree records is not a record
+  const stray = twoFinished();
+  linkedWorktree(stray);
+  fs.writeFileSync(path.join(stray.work, '.git', 'worktrees', '.DS_Store'), 'x');
+  assert.match(verdictOf(stray), /checked out/);
+});
+
+test('#848 rule A: a rebase or bisect file that is empty, unreadable or unexpected stops the run', { skip: asRoot }, () => {
+  for (const [file, text] of [['BISECT_START', ''], ['rebase-merge/head-name', 'nonsense\n'], ['rebase-merge/orig-head', 'nonsense\n'], ['rebase-apply/head-name', '\n']]) {
+    const fx = twoFinished();
+    const at = path.join(fx.work, '.git', file);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.writeFileSync(at, text);
+    stops(fx, new RegExp(`${path.basename(file)} could not be read`), file);
+  }
+  const fx = twoFinished();
+  const at = path.join(fx.work, '.git', 'BISECT_START');
+  fs.writeFileSync(at, 'feat/a-1\n');
+  locked(at, () => stops(fx, /BISECT_START could not be read .*EACCES/, 'unreadable'));
+});
+
+test('#848 rule A: a detached HEAD being rebased still holds the tip it started from', () => {
+  for (const backend of ['-i', '--apply']) {
+    const fx = twoFinished();
+    const w = path.join(fx.root, 'det');
+    git(fx.work, 'worktree', 'add', '-q', '--detach', w, 'feat/a-1');
+    if (backend === '-i') stopAtFirst(w, ['HEAD~2']);
+    else {
+      const clashing = git(w, 'diff', '--name-only', 'HEAD~2', 'HEAD').split('\n')[0];
+      git(fx.work, 'checkout', '-q', '-b', 'clash', 'feat/a-1~2');
+      fs.writeFileSync(path.join(fx.work, clashing), 'other\n');
+      git(fx.work, 'add', clashing);
+      git(fx.work, 'commit', '-q', '-m', 'wip: clash');
+      git(fx.work, 'checkout', '-q', 'main');
+      assert.throws(() => git(w, 'rebase', '--apply', 'clash'));
+    }
+    assert.match(verdictOf(fx), /a detached worktree on this machine is at its tip/, backend);
+  }
+});
+
+test('#848 rule A: a .git that names nothing, or a bare directory git cannot read, stops the run', () => {
+  for (const [what, make] of [
+    ['a link to nothing', (d) => fs.symlinkSync(path.join(d, 'gone'), path.join(d, '.git'))],
+    ['a file without gitdir', (d) => fs.writeFileSync(path.join(d, '.git'), 'junk\n')],
+    ['HEAD, objects and refs', (d) => { for (const f of ['HEAD', 'objects', 'refs']) fs.writeFileSync(path.join(d, f), 'junk\n'); }],
+  ]) {
+    const fx = twoFinished();
+    const d = path.join(fx.root, 'odd');
+    fs.mkdirSync(d);
+    make(d);
+    registered(fx, d);
+    stops(fx, /odd is a git repository that git cannot read/, what);
+  }
+});
+
+test('#848 rule A: a bare clone with worktrees, a .git file, and a folder inside a clone are read, not refused', () => {
+  for (const layout of ['project.git', path.join('project', '.git')]) {
+    const fx = twoFinished();
+    const bare = path.join(fx.root, layout);
+    git(fx.root, 'clone', '-q', '--bare', fx.origin, bare);
+    git(bare, 'worktree', 'add', '-q', path.join(fx.root, 'from-bare'), 'feat/a-1');
+    registered(fx, layout === 'project.git' ? bare : path.dirname(bare));
+    assert.match(verdictOf(fx), /from-bare/, layout);
+  }
+  const fromFile = twoFinished();
+  const d = path.join(fromFile.root, 'separate');
+  git(fromFile.root, 'clone', '-q', '--separate-git-dir', path.join(fromFile.root, 'separate.git'), fromFile.origin, d);
+  git(d, 'checkout', '-q', 'feat/a-1');
+  registered(fromFile, d);
+  assert.match(verdictOf(fromFile), /separate/);
+
+  const inner = twoFinished();
+  registered(inner, path.join(otherClone(inner), '.github'));
+  assert.match(verdictOf(inner), /clone2/);
+});
+
+test('#848 rule A: a path that may not be looked up is not "not there" — descriptor and backup directory', { skip: asRoot }, () => {
+  const yml = twoFinished();
+  locked(path.join(yml.work, '.github', 'project.yml'), () => stops(yml, /project\.yml could not be read .*EACCES/, 'descriptor'));
+
+  const backup = twoFinished();
+  const shut = path.join(backup.root, 'shut');
+  fs.mkdirSync(shut);
+  locked(shut, () => {
+    const r = colab(backup, ['--apply', '--backup', path.join(shut, 'deeper', 'still')]);
+    assert.strictEqual(r.code, 1, r.out + r.err);
+    assert.match(r.err, /could not be read .*EACCES/);
+  });
+  assert.deepStrictEqual(remoteNames(backup), BOTH);
+});
+
+test('#848 rule B: only two histories with no first commit in common make another repository', () => {
+  // unrelated by history: skipped (and the proof that the next three are not skipped by name alone)
+  const unrelated = twoFinished();
+  registered(unrelated, strangerRepo(unrelated));
+  assert.strictEqual(verdictOf(unrelated), 'would delete');
+
+  const mirror = twoFinished();
+  registered(mirror, otherClone(mirror, 'mirror', { url: 'https://mirror.example.invalid/team/renamed.git', rewrite: false }));
+  assert.match(verdictOf(mirror), /mirror/);
+
+  // no commit at all: its history proves nothing
+  const unborn = twoFinished();
+  const e = path.join(unborn.root, 'empty');
+  git(unborn.root, 'init', '-q', '-b', 'feat/a-1', e);
+  git(e, 'remote', 'add', 'origin', 'https://github.com/acme/other.git');
+  registered(unborn, e);
+  assert.match(verdictOf(unborn), /empty/);
+
+  // shallow: the commit it was cut at looks like a first commit this repository does not start from
+  const cut = twoFinished();
+  const s = path.join(cut.root, 'shallow-old');
+  git(cut.root, 'clone', '-q', '--depth', '1', '--branch', 'feat/a-1', `file://${cut.origin}`, s);
+  git(s, 'remote', 'set-url', 'origin', OLD.url);
+  registered(cut, s);
+  assert.match(verdictOf(cut), /shallow-old/);
+});
+
+test('#848 rule B: a history that cannot be read stops the run', () => {
+  for (const [what, body] of [
+    ['shallow question', "if (has('rev-parse', '--is-shallow-repository') && process.cwd().endsWith('stranger')) process.exit(3);"],
+    ['first commits', "if (has('rev-list', '--max-parents=0') && process.cwd().endsWith('stranger')) process.exit(3);"],
+  ]) {
+    const fx = twoFinished();
+    registered(fx, strangerRepo(fx));
+    shimGit(fx, body);
+    stops(fx, /reading the history of .*stranger failed/, what);
+  }
+});
+
+test('#848 rule C: no git variable of the caller reaches a git call of this command', () => {
+  const fx = twoFinished();
+  const names = g(fx.work, ['rev-parse', '--local-env-vars']).split('\n');
+  const caller = Object.fromEntries([...names, 'GIT_NAMESPACE'].map((n) => [n, `/nowhere/${n}`]));
+  Object.assign(caller, { GIT_CONFIG_COUNT: '0', GIT_CONFIG_PARAMETERS: "'colab.marker=x'" });
+  const log = path.join(fx.root, 'env.log');
+  shimGit(fx, `fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, env: Object.fromEntries(${JSON.stringify(Object.keys(caller))}.filter((n) => n in process.env).map((n) => [n, process.env[n]])) }) + '\\n');`);
+  const r = colab(fx, ['--apply', '--backup', fx.backup], caller);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+  const calls = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((c) => !c.args.includes('--local-env-vars'));
+  assert.ok(calls.length > 20, `${calls.length} calls`);
+  for (const c of calls) {
+    for (const [n, v] of Object.entries(c.env)) assert.notStrictEqual(v, caller[n], `${n} reached git ${c.args.join(' ')}`);
+  }
+});
+
+test('#848 rule C: a variable list git does not give stops the run before anything is read', () => {
+  for (const then of ['process.exit(0)', 'process.exit(3)']) {
+    const fx = twoFinished();
+    shimGit(fx, `if (has('--local-env-vars')) ${then};`);
+    stops(fx, /did not list its repository variables/, then);
+    assert.deepStrictEqual(forgeCalls(fx), []);
+  }
+});
+
+test('#848 rule C: a replace ref or a graft of this clone does not make a branch look merged', () => {
+  for (const how of ['replace', 'graft']) {
+    const fx = twoFinished();
+    git(fx.work, 'checkout', '-q', 'feat/a-1');
+    commit(fx, 'wip: never shipped', 1);
+    git(fx.work, 'push', '-q', 'origin', 'feat/a-1');
+    git(fx.work, 'checkout', '-q', 'main');
+    const [base, parent, tip] = ['main', 'main^', 'feat/a-1'].map((x) => git(fx.work, 'rev-parse', x));
+    if (how === 'replace') git(fx.work, 'replace', '--graft', base, parent, tip);
+    else fs.writeFileSync(path.join(fx.work, '.git', 'info', 'grafts'), `${base} ${parent} ${tip}\n`);
+    const r = colab(fx, []);
+    assert.match(section(r.out, 'for a person')['feat/a-1'] || '(absent)', /as new as the ship or newer/, `${how}: ${r.out}`);
+  }
+});
+
+test('#848 rule C: the verify repository comes from no template and must show it is empty', () => {
+  const template = twoFinished();
+  const dir = path.join(template.root, 'template', 'objects', 'info');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'alternates'), `${path.join(template.work, '.git', 'objects')}\n`);
+  const done = colab(template, ['--apply', '--backup', template.backup], { GIT_TEMPLATE_DIR: path.join(template.root, 'template') });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.deepStrictEqual(remoteNames(template), ['main']);
+
+  // by any other route: the repository already sees the commits, so the read-back would prove nothing
+  const seen = twoFinished();
+  shimGit(seen, `if (has('init', '--bare')) { spawnSync(REAL, args, { stdio: 'inherit' }); fs.writeFileSync(args[args.length - 1] + '/objects/info/alternates', ${JSON.stringify(`${path.join(seen.work, '.git', 'objects')}\n`)}); process.exit(0); }`);
+  stops(seen, /already sees these commits/, 'alternates in the new repository');
+});
+
+test('#848 rule A: a folder with no repository at or above it is proven empty — named, and holds nothing', () => {
+  const fx = twoFinished();
+  const d = path.join(fx.root, 'hollow');
+  fs.mkdirSync(d);
+  registered(fx, d);
+  const r = colab(fx, []);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /! registered, but no git repository there, so no worktree was read: .*hollow$/m);
+  assert.ok(section(r.out, 'finished — would delete')['feat/a-1']);
+});
+
+test('#848 rule A: a record with no repository holds; a clone reached twice is read once', () => {
+  const bare = twoFinished();
+  stateOf(bare, { worktrees: { x: { branch: 'feat/a-1' } }, places: { p: { branch: 'feat/b-2' } } });
+  assert.match(verdictOf(bare), /\(a worktree record\)/);
+  assert.match(verdictOf(bare, 'feat/b-2'), /place-claim/);
+
+  const twice = twoFinished();
+  const d = otherClone(twice);
+  registered(twice, d, path.join(d, '.github'));
+  assert.match(colab(twice, []).out, /read, in the 2 clone\(s\)/);
+});
+
+test('#848: no descriptor on the default branch or in the checkout stops the run', () => {
+  const fx = twoFinished();
+  git(fx.work, 'rm', '-q', '.github/project.yml');
+  git(fx.work, 'commit', '-q', '-m', 'chore: drop the descriptor');
+  git(fx.work, 'push', '-q', 'origin', 'main');
+  stops(fx, /has no \.github\/project\.yml/, 'no descriptor');
+});
+
+test('#848 point 3: a list of name and commit that was changed or removed after it was written fails the verify', () => {
+  for (const [what, edit, message] of [
+    ['removed', 'fs.rmSync(f)', /the list could not be read/],
+    ['a line short', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('\\n').slice(1).join('\\n'))", /the list names 2 of 3 branches/],
+    ['another commit', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^[0-9a-f]{40}/, '0'.repeat(40)))", /the list does not name/],
+  ]) {
+    const fx = twoFinished();
+    // the second scratch repository is the one that reads the backup back
+    shimGit(fx, `if (has('init', '--bare') && fs.existsSync(${JSON.stringify(fx.backup)})) { const names = fs.readdirSync(${JSON.stringify(fx.backup)}).filter((n) => n.endsWith('.refs.tsv')); for (const n of names) { const f = ${JSON.stringify(`${fx.backup}/`)} + n; ${edit}; } }`);
+    stops(fx, message, what);
+  }
+});
+
+test('#848: the scratch repositories are removed, whether the backup verifies or not', () => {
+  for (const body of ['', truncateBundle]) {
+    const fx = twoFinished();
+    const tmp = path.join(fx.root, 'tmp');
+    fs.mkdirSync(tmp);
+    if (body) shimGit(fx, body);
+    colab(fx, ['--apply', '--backup', fx.backup], { TMPDIR: tmp });
+    assert.ok(fs.existsSync(fx.backup), 'the run reached the backup');
+    assert.deepStrictEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('colab-prune-')), []);
+  }
+});
+
+test('#848 point 3: a failing `bundle verify`, or a failing unpack, each stops on its own', () => {
+  for (const [what, body, message] of [
+    ['verify', "if (has('bundle', 'verify')) process.exit(1);", /did not verify \(git bundle verify/],
+    ['unpack', "if (args[0] === 'fetch' && args.some((a) => a.endsWith('.bundle'))) process.exit(1);", /did not verify \(unpacking it/],
+  ]) {
+    const fx = twoFinished();
+    shimGit(fx, body);
+    stops(fx, message, what);
+  }
+});
+
+test('#848 point 3: the backup goes to the resolved directory; a path that loops is not "not there"', () => {
+  const linked = twoFinished();
+  fs.mkdirSync(linked.backup);
+  const link = path.join(linked.root, 'to-backup');
+  fs.symlinkSync(linked.backup, link);
+  const done = colab(linked, ['--apply', '--backup', link]);
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.ok(done.out.includes(`all 3 branches: ${linked.backup}${path.sep}`), done.out);
+
+  const fx = twoFinished();
+  const loop = path.join(fx.root, 'loop');
+  fs.symlinkSync(loop, loop);
+  const r = colab(fx, ['--apply', '--backup', path.join(loop, 'x')]);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /could not be read .*ELOOP/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848 point 3: a bundle that is already there is never written over', () => {
+  const fx = twoFinished();
+  const io = require('./branch-prune-io');
+  const list = { heads: new Map([['main', shaOf(fx, 'main')]]) };
+  const iso = Date.prototype.toISOString;
+  Date.prototype.toISOString = () => '2026-01-01T00:00:00.000Z';
+  try {
+    const { bundle } = io.writeBackup(fx.work, fx.backup, list, new Set());
+    const first = fs.statSync(bundle).mtimeMs;
+    const other = { heads: new Map([['other', shaOf(fx, 'feat/a-1')]]) };
+    assert.throws(() => io.writeBackup(fx.work, fx.backup, other, new Set()), /already exists — pass --backup with another directory/);
+    assert.strictEqual(fs.statSync(bundle).mtimeMs, first, 'the first bundle was not touched');
+  } finally { Date.prototype.toISOString = iso; }
+});
+
+test('#848: a --repo that is no readable git repository stops the run', () => {
+  const fx = twoFinished();
+  const r = colab(fx, [], {}, { repo: ['--repo', path.join(fx.root, 'nowhere')] });
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /is not a git repo that can be read/);
 });

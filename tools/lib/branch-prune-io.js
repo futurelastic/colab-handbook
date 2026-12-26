@@ -119,11 +119,8 @@ function protectedNames(repo, list) {
   const texts = [];
   const onDefault = descriptorAt(repo, list.heads.get(list.defaultBranch));
   if (onDefault !== null) texts.push([`${DESCRIPTOR} on ${list.defaultBranch}`, onDefault]);
-  try {
-    texts.push([`${DESCRIPTOR} in ${repo}`, fs.readFileSync(path.join(repo, DESCRIPTOR), 'utf8')]);
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw new UserError(`could not read ${DESCRIPTOR} (${e.message}) — fix the file permission, then re-run \`colab branches prune\``);
-  }
+  const inCheckout = holders.readIfThere(path.join(repo, DESCRIPTOR));
+  if (inCheckout !== null) texts.push([`${DESCRIPTOR} in ${repo}`, inCheckout]);
   if (!texts.length) throw new UserError(`${repo} has no ${DESCRIPTOR}, so the protected branches are not known — add one with \`colab adopt\``);
   const names = new Map();
   const trunks = new Set();
@@ -214,22 +211,22 @@ function gather({ repo, remote, slug, engine, call, keepFile, only = null }) {
 function assertOutsideCheckout(dir) {
   const target = path.resolve(dir);
   let existing = target;
-  while (!fs.existsSync(existing) && existing !== path.dirname(existing)) existing = path.dirname(existing);
+  while (!holders.lookup(existing) && existing !== path.dirname(existing)) existing = path.dirname(existing);
   const real = fs.realpathSync(existing);
   const refuse = (at) => new UserError(`--backup ${dir} is inside a git repository (${at}) — pass --backup <dir> outside every checkout, e.g. --backup ~/branch-backups`);
   for (let d = real; ; d = path.dirname(d)) {
-    if (fs.existsSync(path.join(d, '.git'))) throw refuse(d);
-    if (['HEAD', 'objects', 'refs'].every((f) => fs.existsSync(path.join(d, f)))) throw refuse(d);
+    if (holders.lookup(path.join(d, '.git'), fs.lstatSync)) throw refuse(d);
+    if (['HEAD', 'objects', 'refs'].every((f) => holders.lookup(path.join(d, f)))) throw refuse(d);
     if (d === path.dirname(d)) break;
   }
   return path.join(real, path.relative(existing, target));
 }
 
-/** A bare scratch repository of the clone's object format. The caller removes `dir`. */
+/** A bare scratch repository of the clone's object format, from no template. The caller removes `dir`. */
 function scratchRepo(format) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-prune-'));
   const store = path.join(dir, 'store.git');
-  must(dir, ['init', '--bare', '--quiet', `--object-format=${format}`, store], 'creating a scratch repository');
+  must(dir, ['init', '--bare', '--quiet', '--template=', `--object-format=${format}`, store], 'creating a scratch repository');
   return { dir, store };
 }
 
@@ -247,7 +244,7 @@ function writeBackup(repo, dir, list, doomed) {
   const stem = path.join(outDir, `${path.basename(repo)}-branches-${stamp}-${process.pid}`);
   const bundle = `${stem}.bundle`;
   const listFile = `${stem}.refs.tsv`;
-  if (fs.existsSync(bundle)) throw new UserError(`${bundle} already exists — pass --backup with another directory`);
+  if (holders.lookup(bundle)) throw new UserError(`${bundle} already exists — pass --backup with another directory`);
   const format = objectFormat(repo);
   const { dir: tmp, store } = scratchRepo(format);
   try {
@@ -268,11 +265,17 @@ function writeBackup(repo, dir, list, doomed) {
  * Read the backup back: `git bundle verify`, then unpack the WHOLE bundle into an empty repository
  * (`verify` alone does not read the pack), then every branch and commit of the list — read from disk
  * — must be in it, and the list must name every branch it was meant to. THROWS otherwise.
+ *
+ * The repository must SHOW it is empty first: one that can already see the commits (an alternate
+ * object store, by any route) never unpacks the pack, so a damaged bundle passes.
  */
 function verifyBackup(repo, { bundle, listFile }, list) {
   const bad = (why) => new UserError(`the backup did not verify (${why}) — nothing was deleted; check the disk holding ${bundle}, then re-run \`colab branches prune --apply --backup <dir>\``);
   const { dir: tmp, store } = scratchRepo(objectFormat(repo));
   try {
+    const shas = [...new Set(list.heads.values())];
+    const seen = must(store, ['cat-file', '--batch-check'], 'checking the scratch repository', { input: `${shas.join('\n')}\n` }).split('\n');
+    if (seen.filter((l) => l.endsWith(' missing')).length !== shas.length) throw bad('the scratch repository already sees these commits, so reading the bundle back would prove nothing');
     const verify = run(store, ['bundle', 'verify', bundle]);
     if (!verify.ok) throw bad(`git bundle verify: ${firstLine(verify)}`);
     const fetch = run(store, ['fetch', '--quiet', '--no-tags', bundle, '+refs/heads/*:refs/heads/*']);

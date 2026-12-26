@@ -18951,6 +18951,9 @@ no commit of the branch is as new as that ship (or its content is already there)
 from it or into it; no claim lock, claim ref, in-progress label or local claim; no worktree here, in
 this clone or another one colab knows (a stopped rebase or bisect counts).
 
+A known clone counts as this repository unless its history shares no first commit with it. A clone,
+record, registry or worktree on this machine that cannot be read stops the run.
+
 ALWAYS KEPT: the default branch, trunk, main, production, the integration:, releaseBranch and owner
 lines, release/*, ship-batch/*, dependabot/*, claim/*, protected branches, a name with no issue number,
 an open or reopened issue, an issue closed without shipping. Anything that could not be read is kept.
@@ -18991,8 +18994,15 @@ function cmdBranches(argv) {
       throw new UserError(`${flag} was given an empty value — nothing was read or deleted; pass a value, or leave the flag off (see \`colab branches prune --help\`)`);
     }
   }
-  // Inside a git hook these point every \`git\` at one repository, so other clones would read as this one.
-  for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete process.env[k];
+  // No git variable of the caller's reaches this command: inside a hook, or with an object directory
+  // exported, git would answer for another repository. The list is git's own.
+  const vars = git.git(['rev-parse', '--local-env-vars']);
+  const gitVars = vars.ok ? vars.stdout.split('\n').filter(Boolean) : [];
+  if (!gitVars.includes('GIT_DIR')) throw new UserError('git did not list its repository variables, so the environment cannot be cleared and nothing was read or deleted — check `git rev-parse --local-env-vars`');
+  for (const k of [...gitVars, 'GIT_NAMESPACE']) delete process.env[k];
+  // And history is read as it is: a replace ref or a graft of this clone could make a branch look merged.
+  process.env.GIT_NO_REPLACE_OBJECTS = '1';
+  process.env.GIT_GRAFT_FILE = path.join(require('os').devNull, 'no-grafts'); // no such path: git reads none, and says nothing
 
   const prune = require('./lib/branch-prune');
   const pruneIo = require('./lib/branch-prune-io');
@@ -19000,8 +19010,10 @@ function cmdBranches(argv) {
   try { days = prune.parseDays(opts.days); } catch (e) { throw new UserError(`${e.message}`); }
   if (opts.apply && !opts.backup) throw new UserError('--apply needs somewhere to back the branches up — pass --backup <dir>, a directory outside every git checkout');
 
-  const repoAbs = resolveRepo(opts);
-  if (!git.repoRoot(repoAbs)) throw new UserError(`${repoAbs} is not a git repo — pass --repo <path>`);
+  // Not `resolveRepo`: its `existsSync` calls a path that may not be read "not there".
+  const start = path.resolve(opts.repo === undefined ? process.cwd() : opts.repo);
+  const repoAbs = git.mainRepoRoot(start);
+  if (!repoAbs) throw new UserError(`${start} is not a git repo that can be read — pass --repo <path>`);
   pruneIo.assertWholeClone(repoAbs);
   if (opts.apply) pruneIo.assertOutsideCheckout(opts.backup);
   const remote = pruneIo.remoteOf(repoAbs);

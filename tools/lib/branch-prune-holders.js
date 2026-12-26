@@ -4,8 +4,14 @@
  * worktrees in every clone colab knows of the same repository.
  *
  * The one failure shape to keep out: a holder that is not seen reads as no holder, and no holder is
- * what permits a delete. So every source here answers, or its doubt HOLDS (or stops the run). None
- * returns an empty answer for an error.
+ * what permits a delete. So the default for every local fact is "holds" or "stop", never "skip":
+ *
+ *   - ABSENT is only what a path lookup proves (`ENOENT`/`ENOTDIR`). Permission denied, a damaged
+ *     file, a failed git call or an empty answer stops the run and names the path;
+ *   - ANOTHER repository is only what both histories prove, by sharing no first commit. A different
+ *     address proves nothing: a rename, a transfer, an ssh alias, a mirror.
+ *
+ * `existsSync` is not used here: it answers `false` for "permission denied" too.
  */
 
 const fs = require('fs');
@@ -15,31 +21,70 @@ const git = require('./git.js');
 const state = require('./state.js');
 const { UserError } = require('./util.js');
 
-/** Files in one worktree's git directory that name the branch a stopped rebase or bisect will return to. */
-const STOPPED_FILES = ['rebase-merge/head-name', 'rebase-apply/head-name', 'rebase-merge/update-refs', 'BISECT_START'];
+/** Files in one worktree's git directory that name what a stopped rebase or bisect will return to. */
+const STOPPED_FILES = [
+  'rebase-merge/head-name', 'rebase-apply/head-name', 'rebase-merge/orig-head', 'rebase-apply/orig-head',
+  'rebase-merge/update-refs', 'BISECT_START',
+];
+const SHA = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
-const exists = (p) => fs.existsSync(p);
-const real = (p) => { try { return fs.realpathSync(p); } catch (_) { return path.resolve(p); } };
-const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (_) { return false; } };
+const unread = (what, why) => new UserError(`${what} could not be read (${why}) — nothing was deleted; fix it, then re-run \`colab branches prune\``);
+const notThere = (e) => e.code === 'ENOENT' || e.code === 'ENOTDIR';
+
+/** `stat(p)`, or null ONLY when the lookup says there is no such file. Anything else stops. */
+function lookup(p, stat = fs.statSync) {
+  try { return stat(p); } catch (e) {
+    if (notThere(e)) return null;
+    throw unread(p, e.message);
+  }
+}
 
 /** A file's text, or null when it is not there. Any other failure stops: an unread holder is not none. */
-function readIfThere(file, what) {
-  try {
-    return fs.readFileSync(file, 'utf8');
-  } catch (e) {
-    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return null;
-    throw new UserError(`${what} could not be read (${e.message}) — nothing was deleted; fix the permission or the file, then re-run \`colab branches prune\``);
+function readIfThere(file, what = file) {
+  try { return fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (notThere(e)) return null;
+    throw unread(what, e.message);
   }
+}
+
+/** Every path this is asked of is there; one that cannot be resolved throws, and the run stops. */
+const real = (p) => fs.realpathSync(p);
+
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+/** A JSON file holding an object, or null when it is not there. A file holding `null` is not "empty". */
+function readObject(file, what) {
+  const text = readIfThere(file, what);
+  if (text === null) return null;
+  let doc;
+  try { doc = JSON.parse(text); } catch (e) { throw unread(what, `${file}: ${e.message}`); }
+  if (!isObject(doc)) throw unread(what, `${file} holds no object`);
+  return doc;
+}
+
+/** colab's state, read whole or not at all (`state.loadState` turns a file holding `null` into none). */
+function readState() {
+  const what = "colab's own state";
+  const doc = readObject(state.STATE_FILE, what);
+  const out = { worktrees: {}, claims: {}, solo: {}, places: {}, read: doc !== null };
+  for (const key of ['worktrees', 'claims', 'solo', 'places']) {
+    const part = doc === null ? undefined : doc[key];
+    if (part === undefined) continue;
+    const readable = (record) => isObject(record) && ['branch', 'repo', 'path'].every((f) => record[f] === undefined || record[f] === null || typeof record[f] === 'string');
+    if (!isObject(part) || (key !== 'solo' && !Object.values(part).every(readable))) throw unread(what, `\`${key}\` in ${state.STATE_FILE} is not a set of records`);
+    out[key] = part;
+  }
+  return out;
 }
 
 /** The linked worktrees' git directories under one common directory. */
 function linkedGitDirs(common) {
   const root = path.join(common, 'worktrees');
   try {
-    return fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => path.join(root, e.name));
+    return fs.readdirSync(root, { withFileTypes: true }).filter((e) => !e.isFile()).map((e) => path.join(root, e.name));
   } catch (e) {
     if (e.code === 'ENOENT') return [];
-    throw new UserError(`${root} could not be read (${e.message}) — nothing was deleted; fix the permission, then re-run \`colab branches prune\``);
+    throw unread(root, e.message);
   }
 }
 
@@ -51,12 +96,17 @@ function stoppedIn(gitDir) {
   const names = [];
   const shas = [];
   for (const file of STOPPED_FILES) {
-    const text = readIfThere(path.join(gitDir, file), path.join(gitDir, file));
+    const at = path.join(gitDir, file);
+    const text = readIfThere(at);
     if (text === null) continue;
-    for (const line of text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) throw unread(at, 'it is empty');
+    for (const line of lines) {
       if (line.startsWith('refs/heads/')) names.push(line.slice('refs/heads/'.length));
+      else if (SHA.test(line)) shas.push(line);
       // `git bisect start` records a bare branch name, or the commit it started from when detached.
-      else if (file === 'BISECT_START') (/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(line) ? shas : names).push(line);
+      else if (file === 'BISECT_START') names.push(line);
+      else if (line !== 'detached HEAD' && file !== 'rebase-merge/update-refs') throw unread(at, `it holds "${line}"`);
     }
   }
   return { names, shas };
@@ -67,53 +117,73 @@ const repoKey = (url) => url.replace(/\/+$/, '').replace(/\.git$/, '').replace(/
   .split(/[/:\\]/).filter(Boolean).slice(-2).join('/').toLowerCase();
 
 /**
- * Every repository a clone's remotes name (`only` = one remote), raw as configured and as git rewrites
- * them. A remote that is a local directory is followed, so a clone of a clone is still this repository.
- * null when the config could not be read.
+ * Every `owner/name` a clone's remotes (`only` = one of them) give, raw as configured and as git
+ * rewrites them. null when they could not be read.
  */
-function identities(run, dir, only = null, depth = 0) {
+function identities(run, dir, only = null) {
   const configured = run(dir, ['config', '--get-regexp', '^remote\\..*\\.(url|pushurl)$']);
   const shown = run(dir, ['remote', '-v']);
   if (!(configured.ok || configured.code === 1) || !shown.ok) return null;
-  const urls = [];
-  for (const line of configured.stdout.split('\n')) {
-    const m = /^remote\.(.*)\.(?:url|pushurl) (.+)$/.exec(line.trim());
-    if (m && (!only || m[1] === only)) urls.push(m[2]);
-  }
-  for (const line of shown.stdout.split('\n')) {
-    const m = /^([^\t]+)\t(.+) \((?:fetch|push)\)$/.exec(line);
-    if (m && (!only || m[1] === only)) urls.push(m[2]);
-  }
-  const out = new Set();
-  for (const url of urls) {
-    out.add(repoKey(url));
-    const local = path.resolve(dir, url.replace(/^file:\/\//, ''));
-    if (depth < 2 && isDir(local)) {
-      const inner = identities(run, local, null, depth + 1);
-      if (inner === null) return null;
-      for (const k of inner) out.add(k);
-    }
-  }
-  return out;
+  const found = [
+    ...configured.stdout.split('\n').map((l) => /^remote\.(.*)\.(?:url|pushurl) (.+)$/.exec(l.trim())),
+    ...shown.stdout.split('\n').map((l) => /^([^\t]+)\t(.+) \((?:fetch|push)\)$/.exec(l)),
+  ];
+  return new Set(found.filter((m) => m && (!only || m[1] === only)).map((m) => repoKey(m[2])));
 }
 
-/** The clone's shared git directory, or null when `dir` is not in a git repository. */
-function commonDir(run, dir) {
-  const r = run(dir, ['rev-parse', '--git-common-dir']);
-  if (r.ok && r.stdout) return real(path.resolve(dir, r.stdout));
-  // It looks like a repository and git will not read it (ownership, permissions, damage): stop.
-  if (exists(path.join(dir, '.git')) || ['HEAD', 'objects', 'refs'].every((f) => exists(path.join(dir, f)))) {
-    throw new UserError(`${dir} is a git repository that git cannot read, so its worktrees are not known — nothing was deleted; run \`git -C ${dir} worktree list\` to see why`);
+/**
+ * The commits a clone's history starts from, or null when they can prove nothing: there is none, or
+ * the clone is shallow (the commits it was cut at look like first commits).
+ */
+function firstCommits(must, dir) {
+  const what = `reading the history of ${dir}`;
+  if (must(dir, ['rev-parse', '--is-shallow-repository'], what) !== 'false') return null;
+  const out = must(dir, ['rev-list', '--max-parents=0', '--all'], what);
+  return out ? out.split('\n') : null;
+}
+
+/**
+ * The nearest directory at or above `dir` that is a git repository by what is ON DISK — a `.git`
+ * entry, or HEAD, objects and refs — or null when every lookup on the way up said "no such file".
+ */
+function repoAt(dir) {
+  for (let d = dir; ; d = path.dirname(d)) {
+    const dotGit = path.join(d, '.git');
+    if (lookup(dotGit, fs.lstatSync)) return { top: d, dotGit };
+    if (['HEAD', 'objects', 'refs'].every((f) => lookup(path.join(d, f)))) return { top: d, dotGit: null };
+    if (d === path.dirname(d)) return null;
   }
-  return null;
+}
+
+/** The git directory `<top>/.git` stands for, or null when it names none. */
+function gitDirNamedBy({ top, dotGit }) {
+  const at = lookup(dotGit);
+  if (at && at.isDirectory()) return dotGit;
+  const m = /^gitdir: (.+)$/m.exec(readIfThere(dotGit) || ''); // a link to nothing reads as none
+  return m ? path.resolve(top, m[1].trim()) : null;
+}
+
+/**
+ * The clone's shared git directory, or null only when there is provably no repository at or above
+ * `dir`. git must answer for the repository that is on disk: past a damaged `.git` it walks up and
+ * answers for the one outside.
+ */
+function commonDir(run, dir) {
+  const at = repoAt(dir);
+  if (!at) return null;
+  const expected = at.dotGit ? gitDirNamedBy(at) : at.top;
+  const r = run(at.top, ['rev-parse', '--absolute-git-dir', '--git-common-dir']);
+  const [gitDir, common] = r.ok ? r.stdout.split('\n') : [];
+  if (!expected || !common || real(gitDir) !== real(expected)) {
+    throw new UserError(`${at.top} is a git repository that git cannot read, so its worktrees are not known — nothing was deleted; run \`git -C ${at.top} worktree list\` to see why`);
+  }
+  return real(path.resolve(at.top, common));
 }
 
 /** colab's two clone registries: config.json `repos` and repos.txt (`colab register` writes both). */
 function registeredClones() {
-  let repos;
-  try { ({ repos } = state.loadConfig()); } catch (e) {
-    throw new UserError(`colab's config could not be read (${e.message}) — nothing is deleted; repair that file, then check with \`colab config show\``);
-  }
+  const config = readObject(state.CONFIG_FILE, "colab's config") || {};
+  const repos = config.repos === undefined ? [] : config.repos;
   if (!Array.isArray(repos) || repos.some((r) => typeof r !== 'string')) {
     throw new UserError(`\`repos\` in ${state.CONFIG_FILE} is not a list of paths, so the clones on this machine are not known and nothing is deleted — fix it, then check with \`colab config show\``);
   }
@@ -126,23 +196,50 @@ function registeredClones() {
 }
 
 /**
+ * The worktrees of one clone, from `git worktree list` — checked against the clone's own
+ * `worktrees/` directory, because git leaves out one whose `gitdir` it cannot read, and lists one
+ * whose `HEAD` it cannot read with nothing on it. Both exit 0.
+ */
+function worktreesOf(must, dir, common) {
+  const listed = must(dir, ['worktree', 'list', '--porcelain'], `listing the worktrees of ${dir}`)
+    .split('\n\n').filter(Boolean).map((entry) => entry.split('\n'));
+  const linked = linkedGitDirs(common);
+  if (listed.length !== linked.length + 1) {
+    throw new UserError(`git lists ${listed.length} worktree(s) of ${dir}, but it has one and ${linked.length} under ${path.join(common, 'worktrees')}, so one could not be read — nothing was deleted; run \`git -C ${dir} worktree prune --dry-run --verbose\` to see which`);
+  }
+  const holds = listed.map((lines) => {
+    const value = (key) => (lines.find((l) => l.startsWith(`${key} `)) || '').slice(key.length + 1);
+    const where = value('worktree');
+    if (value('branch').startsWith('refs/heads/')) return { where, branch: value('branch').slice('refs/heads/'.length) };
+    if (lines.includes('detached') && SHA.test(value('HEAD')) && !/^0+$/.test(value('HEAD'))) return { where, sha: value('HEAD') };
+    if (lines.includes('bare')) return { where };
+    throw new UserError(`git does not say what the worktree ${where} of ${dir} has checked out — nothing was deleted; run \`git -C ${dir} worktree list\` and repair or remove it`);
+  });
+  return { holds, gitDirs: [common, ...linked] };
+}
+
+/**
  * → `{ worktreeBranches: Map name → where, detachedShas, localClaims, clones: [read], missing: [not
  * found], stateRead }`. `run`/`must` are the caller's git spawns; `must` stops the run on failure.
  */
 function read(repo, remote, { run, must }) {
-  let st;
-  try { st = state.loadState(); } catch (e) {
-    throw new UserError(`colab's own state could not be read (${e.message}) — nothing is deleted; repair that file, then check with \`colab claims\``);
-  }
+  const st = readState();
   const registered = registeredClones();
 
   const mine = identities(run, repo, remote);
+  let ours = null;
   const verdicts = new Map();
-  /** Is the clone at `dir` this repository? Anything that cannot be told reads as yes. */
+  /** Is the clone at `dir` this repository? Only two histories with no first commit in common say no. */
   const sameRepo = (dir) => {
     if (!verdicts.has(dir)) {
       const theirs = identities(run, dir);
-      verdicts.set(dir, !mine || !mine.size || !theirs || !theirs.size || [...theirs].some((k) => mine.has(k)));
+      let same = !mine || !theirs || !theirs.size || [...theirs].some((k) => mine.has(k));
+      if (!same) {
+        ours = ours || firstCommits(must, repo);
+        const their = firstCommits(must, dir);
+        same = !their || their.some((sha) => ours.includes(sha));
+      }
+      verdicts.set(dir, same);
     }
     return verdicts.get(dir);
   };
@@ -153,9 +250,9 @@ function read(repo, remote, { run, must }) {
   const recordHolds = (p) => {
     if (!p) return true;
     let at = path.resolve(p);
-    if (!exists(at)) {
+    if (!lookup(at)) {
       const cut = at.lastIndexOf(`${path.sep}.worktrees${path.sep}`);
-      if (cut < 0 || !exists(at.slice(0, cut))) return true;
+      if (cut < 0 || !lookup(at.slice(0, cut))) return true;
       at = at.slice(0, cut);
     }
     const top = run(at, ['rev-parse', '--show-toplevel']);
@@ -170,13 +267,15 @@ function read(repo, remote, { run, must }) {
   const claimKeys = Object.keys(st.claims).map((key) => [key, key.slice(0, key.lastIndexOf('#'))]);
 
   for (const w of Object.values(st.worktrees)) {
-    if (w.branch && recordHolds(w.repo)) hold(w.branch, w.path || w.name);
+    if (w.branch && recordHolds(w.repo)) hold(w.branch, w.path || w.name || 'a worktree record');
   }
   for (const [key, dir] of claimKeys) {
     if (!recordHolds(dir)) continue;
     const c = st.claims[key];
-    const n = Number(String(c.issue).replace(/^#/, ''));
-    localClaims.add(Number.isInteger(n) && n > 0 ? n : Number(key.slice(key.lastIndexOf('#') + 1)));
+    const own = Number(String(c.issue).replace(/^#/, ''));
+    const n = Number.isInteger(own) && own > 0 ? own : Number(key.slice(key.lastIndexOf('#') + 1));
+    if (!Number.isInteger(n) || n <= 0) throw unread("colab's own state", `the claim "${key}" names no issue`);
+    localClaims.add(n);
     if (c.branch) hold(c.branch, 'a claim record names it');
   }
   for (const p of Object.values(st.places)) {
@@ -186,7 +285,7 @@ function read(repo, remote, { run, must }) {
   // Every clone anything here names, this one first. Each is read once, whichever path led to it.
   const known = [
     repo,
-    git.mainRepoRoot(process.cwd()),
+    process.cwd(),
     ...registered,
     ...Object.values(st.worktrees).flatMap((w) => [w.repo, w.path]),
     ...claimKeys.map(([, dir]) => dir),
@@ -198,22 +297,19 @@ function read(repo, remote, { run, must }) {
   const missing = [];
   const done = new Set();
   for (const dir of new Set(known)) {
-    const common = exists(dir) ? commonDir(run, dir) : null;
+    const common = lookup(dir) ? commonDir(run, dir) : null;
     if (!common) { if (registered.includes(dir)) missing.push(dir); continue; }
     if (done.has(common)) continue;
     done.add(common);
     if (dir !== path.resolve(repo) && !sameRepo(dir)) continue;
     clones.push(path.basename(common) === '.git' ? path.dirname(common) : common);
 
-    let where = null;
-    let head = null;
-    for (const line of must(dir, ['worktree', 'list', '--porcelain'], `listing the worktrees of ${dir}`).split('\n')) {
-      if (line.startsWith('worktree ')) { where = line.slice('worktree '.length); head = null; }
-      else if (line.startsWith('HEAD ')) head = line.slice('HEAD '.length);
-      else if (line.startsWith('branch refs/heads/')) hold(line.slice('branch refs/heads/'.length), where);
-      else if (line === 'detached' && head) detachedShas.add(head);
+    const { holds, gitDirs } = worktreesOf(must, dir, common);
+    for (const h of holds) {
+      if (h.branch) hold(h.branch, h.where);
+      if (h.sha) detachedShas.add(h.sha);
     }
-    for (const gitDir of [common, ...linkedGitDirs(common)]) {
+    for (const gitDir of gitDirs) {
       const stopped = stoppedIn(gitDir);
       for (const n of stopped.names) hold(n, `a rebase or bisect is stopped in ${gitDir}`);
       for (const sha of stopped.shas) detachedShas.add(sha);
@@ -231,7 +327,7 @@ function read(repo, remote, { run, must }) {
   for (const [local, theirs] of upstreams) {
     if (local !== theirs && worktreeBranches.has(local)) hold(theirs, `${worktreeBranches.get(local)}, as the upstream of ${local}`);
   }
-  return { worktreeBranches, detachedShas, localClaims, clones, missing, stateRead: exists(state.STATE_FILE) };
+  return { worktreeBranches, detachedShas, localClaims, clones, missing, stateRead: st.read };
 }
 
-module.exports = { read, repoKey, stoppedIn };
+module.exports = { read, lookup, readIfThere, repoKey, stoppedIn };
