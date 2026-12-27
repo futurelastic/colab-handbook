@@ -1895,3 +1895,97 @@ test('#848: a clone registered in another letter case is read, not refused', { s
   registered(fx, path.join(path.dirname(d), path.basename(d).toUpperCase()));
   assert.match(verdictOf(fx), /clone2/);
 });
+
+/* ---- #851: names and paths are read the way the disk reads them ---- */
+
+test('#851: a worktree whose branch is typed in another letter case still holds it', () => {
+  // A disk that ignores case lets `git checkout feat/A-1` take feat/a-1, and git reports the typed name.
+  const fx = twoFinished();
+  git(linkedWorktree(fx), 'symbolic-ref', 'HEAD', 'refs/heads/feat/A-1');
+  assert.match(verdictOf(fx), /checked out or recorded as a worktree/);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['feat/a-1', 'main']);
+
+  // and its upstream, which git's branch settings spell as first written
+  const tracking = twoFinished();
+  const w = path.join(tracking.root, 'wt');
+  git(tracking.work, 'worktree', 'add', '-q', '--track', '-b', 'mine', w, 'origin/feat/a-1');
+  git(w, 'symbolic-ref', 'HEAD', 'refs/heads/Mine');
+  assert.match(verdictOf(tracking), /as the upstream of mine/);
+});
+
+test('#851: a path with `..` after a link is read where the disk takes it, not as text', () => {
+  // `link/../clone2` is root/deep/clone2 on disk, and root/clone2 as text.
+  for (const [what, arrange] of [
+    ['config.json', (fx, p) => registered(fx, p)],
+    ['config.json, from ~', (fx) => registered(fx, '~/link/../clone2')],
+    ['repos.txt', (fx, p) => home(fx, 'repos.txt', `${p}\n`)],
+    ['a record', (fx, p) => stateOf(fx, { worktrees: { x: { name: 'x', repo: p, branch: 'feat/elsewhere', path: p } } })],
+  ]) {
+    const fx = twoFinished();
+    const into = path.join(fx.root, 'deep', 'er');
+    fs.mkdirSync(into, { recursive: true });
+    otherClone(fx, path.join('deep', 'clone2'));
+    fs.symlinkSync(into, path.join(fx.root, 'link'));
+    arrange(fx, [fx.root, 'link', '..', 'clone2'].join(path.sep)); // `path.join` would collapse it
+    assert.match(verdictOf(fx, 'feat/a-1', { HOME: fx.root }), /deep\/clone2/, what);
+  }
+
+  // nothing at the end of it: named, as any registered path that is gone
+  const gone = twoFinished();
+  fs.mkdirSync(path.join(gone.root, 'deep', 'er'), { recursive: true });
+  fs.symlinkSync(path.join(gone.root, 'deep', 'er'), path.join(gone.root, 'link'));
+  registered(gone, [gone.root, 'link', '..', 'unmounted'].join(path.sep));
+  assert.match(colab(gone, []).out, /! registered, but no git repository there, so no worktree was read: .*unmounted/);
+});
+
+test('#851: a two-part relative line in repos.txt is named as not read, never skipped in silence', () => {
+  const fx = twoFinished();
+  home(fx, 'repos.txt', 'folder/clone\nacme/audit-only-slug  # for the audit\n');
+  const r = colab(fx, []);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /^! repos\.txt line\(s\) of the form owner\/name .*, so no worktree was read for: folder\/clone, acme\/audit-only-slug — /m);
+  assert.ok(section(r.out, 'finished — would delete')['feat/a-1']);
+
+  home(fx, 'repos.txt', `${fx.work}\n`);
+  assert.doesNotMatch(colab(fx, []).out, /owner\/name/);
+});
+
+test('#851: a plain folder that only looks like a git directory stops the run, and is told apart', () => {
+  for (const parts of [['config', 'worktrees'], ['objects', 'refs']]) {
+    const fx = twoFinished();
+    const d = path.join(fx.root, 'plain');
+    fs.mkdirSync(path.join(d, 'sub'), { recursive: true });
+    for (const name of parts) {
+      if (name === 'config') fs.writeFileSync(path.join(d, name), '[section]\n');
+      else fs.mkdirSync(path.join(d, name));
+    }
+    for (const entry of [d, path.join(d, 'sub')]) {
+      registered(fx, entry);
+      stops(fx, new RegExp(`plain is a git repository that git cannot read, or a folder that only looks like one: it holds \`${parts[0]}\` and \`${parts[1]}\`.*rename`), parts.join(' + '));
+    }
+    fs.renameSync(path.join(d, parts[0]), path.join(d, 'renamed'));
+    assert.strictEqual(colab(fx, []).code, 0, 'the run goes on once a name is changed');
+  }
+});
+
+// macOS shows the data volume twice: Node keeps this spelling of a path, and git answers without it.
+const DATA = '/System/Volumes/Data';
+const hasDataVolume = (() => { try { return fs.statSync(`${DATA}/private`).ino === fs.statSync('/private').ino; } catch (_) { return false; } })();
+
+test('#851: a clone reached through /System/Volumes/Data is that clone, not an unreadable one', { skip: !hasDataVolume }, () => {
+  for (const arrange of [
+    (fx, d) => registered(fx, d),
+    (fx, d) => stateOf(fx, { worktrees: { x: { name: 'x', repo: d, branch: 'feat/elsewhere', path: d } } }),
+  ]) {
+    const fx = twoFinished();
+    arrange(fx, DATA + otherClone(fx));
+    assert.match(verdictOf(fx), /clone2/);
+  }
+  // and the clone the run is started on
+  const fx = twoFinished();
+  const r = colab(fx, ['--apply', '--backup', fx.backup], {}, { cwd: DATA + fx.work, repo: [] });
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+});
