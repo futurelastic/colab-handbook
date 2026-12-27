@@ -64,7 +64,7 @@ if (a[0] === 'issue' && a[1] === 'view') {
   const i = (st.issues || {})[a[2]];
   if (i === 'fail') { process.stderr.write('fixture: read failed\\n'); process.exit(1); }
   const x = i || {};
-  out({ state: 'OPEN', url: 'https://example.invalid/issues/' + a[2], labels: (x.labels || []).map((name) => ({ name })),
+  out({ state: x.state || 'OPEN', url: 'https://example.invalid/issues/' + a[2], labels: (x.labels || []).map((name) => ({ name })),
     comments: x.comments || [{ body: 'fixture', createdAt: '${T0}', author: { login: 'x' }, authorAssociation: 'NONE' }], body: '' });
 }
 if (a[0] === 'issue' || a[0] === 'label') process.exit(0);
@@ -113,6 +113,16 @@ function colab(fx, args, env = {}) {
     },
   });
   return { code: r.status, out: r.stdout || '', err: r.stderr || '' };
+}
+
+/** A second commit on `name` that names unclaimed #`num` with a closing keyword, pushed. */
+function alsoCloses(fx, name, num) {
+  fx.g(fx.work, 'checkout', '-q', name);
+  fs.writeFileSync(path.join(fx.work, `h${num}.js`), `module.exports = ${num};\n`);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: also closes #${num}`);
+  fx.g(fx.work, 'push', '-q', 'origin', name);
+  fx.g(fx.work, 'checkout', '-q', 'main');
 }
 
 /** A code branch off main carrying `nums` (all claimed), pushed; main checked out. */
@@ -203,6 +213,64 @@ test('#695 a --refs issue is read too: a question there refuses just the same', 
   assert.deepStrictEqual([d.row.ok, d.row.questions.map((q) => q.issue)], [false, [87]], JSON.stringify(d.row));
 });
 
+// ---- #854: an issue the landing message closes is read too, claimed or not --------------------------
+
+test('#854 an unclaimed issue a commit closes by keyword, with an open question: --dry refuses and names it, a real ship pushes nothing', () => {
+  const fx = fixture();
+  branch(fx, 'fix/closer-70', [70]);
+  alsoCloses(fx, 'fix/closer-70', 71);
+  fx.setIssues({ 71: { labels: ['needs-decision'] } });
+  const d = dry(fx, 'fix/closer-70');
+  assert.deepStrictEqual(d.j.issues, [70], 'fixture: #71 is not claimed');
+  assert.deepStrictEqual([d.row.ok, d.row.class, d.row.questions.map((q) => q.issue)], [false, 'human-gated', [71]], JSON.stringify(d.row));
+  assert.match(d.row.detail, /#71 \(https:\/\/example\.invalid\/issues\/71\)/);
+  assert.deepStrictEqual([d.j.ok, d.code], [false, 1]);
+  const before = fx.g(fx.origin, 'rev-parse', 'main');
+  const r = colab(fx, ['ship', '--branch', 'fix/closer-70', '--repo', fx.work]);
+  assert.notStrictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out + r.err, /✗ +no open decision on carried issues \(#695\).*#71 /);
+  assert.strictEqual(fx.g(fx.origin, 'rev-parse', 'main'), before, 'nothing was pushed');
+});
+
+test('#854 with a recorded decision on the unclaimed issue the ship lands as before', () => {
+  const fx = fixture();
+  branch(fx, 'fix/closer-72', [72]);
+  alsoCloses(fx, 'fix/closer-72', 73);
+  fx.setIssues({ 73: { labels: ['decision-recorded'], comments: [recorded(T1)] } });
+  const d = dry(fx, 'fix/closer-72');
+  assert.deepStrictEqual([d.row.ok, d.j.ok], [true, true], JSON.stringify(d.failing));
+  const r = colab(fx, ['ship', '--branch', 'fix/closer-72', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(fx.g(fx.origin, 'log', '--format=%B', '-1', 'main'), /closes #73/);
+});
+
+test('#854 an already-closed issue the message names carries no decision for the merge to take', () => {
+  const fx = fixture();
+  branch(fx, 'fix/closer-74', [74]);
+  alsoCloses(fx, 'fix/closer-74', 75);
+  fx.setIssues({ 75: { state: 'CLOSED', labels: ['needs-decision'] } });
+  const d = dry(fx, 'fix/closer-74');
+  assert.deepStrictEqual([d.row.ok, d.j.ok], [true, true], JSON.stringify(d.failing));
+});
+
+test('#854 a number the message closes and the tracker cannot return refuses, and says to reword the commit', () => {
+  const fx = fixture();
+  branch(fx, 'fix/closer-76', [76]);
+  alsoCloses(fx, 'fix/closer-76', 77);
+  fx.setIssues({ 77: 'fail' });
+  const d = dry(fx, 'fix/closer-76');
+  assert.deepStrictEqual([d.row.ok, d.row.class], [false, 'self-clearing'], JSON.stringify(d.row));
+  assert.match(d.row.detail, /could not read #77 .*reword that commit/);
+});
+
+test('#854 --message: the override is what lands, so its closing keywords are what is read', () => {
+  const fx = fixture();
+  branch(fx, 'fix/closer-78', [78]);
+  fx.setIssues({ 79: { labels: ['needs-decision'] } });
+  const d = dry(fx, 'fix/closer-78', ['--message', 'fix: change\n\nresolves #79']);
+  assert.deepStrictEqual([d.row.ok, d.row.questions.map((q) => q.issue)], [false, [79]], JSON.stringify(d.row));
+});
+
 test('#695 an issue the tracker could not return fails the row self-clearing', () => {
   const fx = fixture();
   branch(fx, 'fix/unread-88', [88]);
@@ -285,6 +353,34 @@ test('#850 --batch: an issue the tracker cannot return refuses and keeps the bat
   assert.strictEqual(land.code, 3, land.out + land.err);
   assert.match(land.out, /could not read #93 /);
   assert.deepStrictEqual([b.head(), b.refs()], [before, staged], 'nothing landed, batch kept');
+});
+
+test('#854 --batch: an open question on an issue a member only names by keyword keeps that member out of the build', () => {
+  const b = stagedBatch([[92], [93], [95]]);
+  alsoCloses(b.fx, 'fix/batch-93', 94);
+  b.fx.setIssues({ 94: { labels: ['needs-decision'] } });
+  const built = colab(b.fx, b.args);
+  assert.match(built.out, /✗ +fix\/batch-93 /, built.out + built.err);
+  assert.match(built.out, /✓ +fix\/batch-92 /, built.out + built.err);
+  assert.notStrictEqual(b.refs(), '', 'the other two are staged');
+  assert.doesNotMatch(b.fx.g(b.fx.origin, 'log', '--format=%B', `main..${b.refs()}`), /#94/);
+});
+
+test('#854 --batch: that question opened after staging stops the landing, and the rebuild leaves the member out', () => {
+  const b = stagedBatch([[92], [93], [95]]);
+  alsoCloses(b.fx, 'fix/batch-93', 94);
+  b.stage();
+  assert.match(b.fx.g(b.fx.origin, 'log', '--format=%B', `main..${b.refs()}`), /closes #94/, 'fixture: the batch would close #94');
+  b.fx.setIssues({ 94: { labels: ['needs-decision'] } });
+  const before = b.head();
+  const land = colab(b.fx, b.args);
+  assert.strictEqual(land.code, 3, land.out + land.err);
+  assert.match(land.out, /does not land — #94 /);
+  assert.deepStrictEqual([b.head(), b.refs()], [before, ''], 'nothing landed, batch discarded');
+  const rebuild = colab(b.fx, b.args);
+  assert.match(rebuild.out, /✗ +fix\/batch-93 /, rebuild.out + rebuild.err);
+  assert.notStrictEqual(b.refs(), '', `the rest rebuild and do not loop: ${rebuild.out}${rebuild.err}`);
+  assert.doesNotMatch(b.fx.g(b.fx.origin, 'log', '--format=%B', `main..${b.refs()}`), /#94/);
 });
 
 test('#850 --batch: with a recorded decision the staged batch lands', () => {

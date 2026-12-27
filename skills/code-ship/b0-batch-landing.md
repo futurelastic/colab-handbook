@@ -71,7 +71,7 @@ arrive), merge-clean against trunk — land through one command instead of one s
      get it through; that is its owner's act. (If the line says an issue could not be read, the batch
      is kept: run again once the tracker answers.)
    - **`3` with `does not land — … needs-decision`** (#850) — a question opened on a member's issue,
-     closing or `Refs`, after the batch was staged. The batch is discarded and nothing landed: run the
+     closing or `Refs`, or on one a member's commit closes by keyword, after the batch was staged. The batch is discarded and nothing landed: run the
      same command again, and the rebuild leaves that member out. Settle the question as
      `colab decision` says, never by taking the label off. (If the line says an issue could not be
      read, the batch is kept: run again once the tracker answers.)

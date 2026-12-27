@@ -315,8 +315,12 @@ and its two scripts, on every host the same way:
    stack settled, the commit it deployed, the image its containers run), then
    `release.health-url` reporting `X.Y.Z`. An HTTP 200 from the platform is never the evidence.
 5. A failure after the platform accepted the call rolls back to what ran before (the previous
-   final), checks that, and still fails the run. A manual rollback is the same workflow run with
-   the previous tag. The outcome — `running vX.Y.Z at <time>`, or the failure — is recorded in the
+   final), checks that, and still fails the run. **One exception (#857):** a refusal that leaves
+   the stack in error with its containers untouched sends no rollback — on Portainer a redeploy of
+   a stack in error removes it first, so the rollback would take the healthy version down. The run
+   records that the previous version is still running (read back from the version URL) and fails;
+   the next redeploy of that stack still starts with the removal, so fix the cause first. A manual
+   rollback is the same workflow run with the previous tag. The outcome — `running vX.Y.Z at <time>`, or the failure — is recorded in the
    run summary and on the release issue when one exists.
 
 It is the existing `deploy: tag` shape with an in-repo deploy workflow (`channels: [workflow]`).

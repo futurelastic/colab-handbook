@@ -185,6 +185,29 @@ test('#855: anything that tries to set the wait and cannot be read is a problem,
   }
 });
 
+test('#858: the key written without a colon is a problem that names the line, never "not set"', () => {
+  for (const line of ['prune-after = 30d', 'prune-after=30d', 'prune-after 30d', 'prune_after 30', 'prune-after', 'pruneAfter "30d"', 'prune after = 30d',
+    'branches.prune-after 30d', 'branches.prune-after = 30d', 'branches prune-after 30d', 'branch_prune_after\t30d', 'branches/prune-after 30d',
+    '  prune-after = 30d', '- prune-after 30d', 'prune-after-days 30']) {
+    const r = prune.readPruneAfter(`trunk: main\n${line}\n`);
+    assert.strictEqual(r.days, null, JSON.stringify(line));
+    assert.match(r.problem || '(none)', /^line 2: prune-after is read only as an indented key under "branches:"/, JSON.stringify(line));
+  }
+});
+
+test('#858: words about pruning that set nothing still read as not set', () => {
+  for (const text of ['# prune-after = 30d\n', 'trunk: main # prune-after 30d\n', 'stack: prune-after the branches\n', 'notes: |\n  prune after 30 days of quiet\n',
+    'notes: |\n  prune-after the release is out\n', 'stack: x, prune-after = 30d\n']) {
+    assert.deepStrictEqual(prune.readPruneAfter(text), { days: null, problem: null }, JSON.stringify(text));
+  }
+});
+
+// Decided on #858: a key that merely CONTAINS the words stays refused, as since #855 — a refusal
+// deletes nothing and names the line; reading a near miss as "not set" deletes at 14 days.
+test('#858: an unrelated key that contains the words is refused too', () => {
+  assert.match(prune.readPruneAfter('cache-prune-after-days: 7\n').problem || '(none)', /^line 1: prune-after is read only/);
+});
+
 test('#855: the flag, then the key, then 14 days', () => {
   assert.deepStrictEqual(prune.resolveWait(30, 3, 'main'), { days: 30, source: '--days' });
   assert.deepStrictEqual(prune.resolveWait(1, 30, 'main'), { days: 1, source: '--days' });

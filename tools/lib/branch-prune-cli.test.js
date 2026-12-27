@@ -616,6 +616,21 @@ test('#855: --days 0 and a key that cannot be read are refused, and nothing is d
   assert.deepStrictEqual(remoteNames(fx), ['main']);
 });
 
+test('#858: the key written without a colon stops the run, names the line, and deletes nothing', () => {
+  const fx = twoFinished();
+  issues(fx, { 1: closed(20), 2: closed(20) }); // past the 14-day default, so reading "not set" would delete
+  const at = `${PROJECT_YML}`.split('\n').length;
+  for (const line of ['prune-after = 30d', 'branches.prune-after 30d']) {
+    pushDescriptor(fx, `${PROJECT_YML}${line}\n`);
+    for (const r of [colab(fx, []), apply(fx)]) {
+      assert.strictEqual(r.code, 1, `${line}: ${r.out}${r.err}`);
+      assert.match(r.err, new RegExp(`on the remote's main, line ${at}: prune-after is read only .*nothing is deleted`), line);
+    }
+    assert.deepStrictEqual(remoteNames(fx), BOTH, line);
+    assert.ok(!fs.existsSync(fx.backup), line);
+  }
+});
+
 test('#855: a read of the key that fails stops the run', () => {
   const fx = twoFinished();
   const count = path.join(fx.root, 'shows');
