@@ -51,7 +51,8 @@ test('#855: the audit accepts the key, an empty block and no block', () => {
 
 test('#855: the audit fails a bad value and a typo beside the key', () => {
   for (const extra of ['branches:\n  prune-after: 0d\n', 'branches:\n  prune-after: 3w\n', 'branches:\n  prune_after: 30d\n',
-    'branches:\n  prune-after: 3d\n  keep: 1\n', 'prune-after: 3d\n', 'prune_after: 3d\n', 'branches: 3d\n']) {
+    'branches:\n  prune-after: 3d\n  keep: 1\n', 'prune-after: 3d\n', 'prune_after: 3d\n', 'branches: 3d\n',
+    'branches.prune-after: 30d\n', 'release: {prune-after: 30d}\n']) {
     const found = fails(extra);
     assert.ok(found.some((t) => /^project\.yml line \d+: .*see project\.schema\.md, branches/.test(t)), `${JSON.stringify(extra)}: ${found.join(' | ')}`);
   }

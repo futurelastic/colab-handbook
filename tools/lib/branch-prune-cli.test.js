@@ -600,7 +600,8 @@ test('#855: --days 0 and a key that cannot be read are refused, and nothing is d
     assert.match(r.err, /--days must be a whole number of at least 1/, days);
   }
   assert.deepStrictEqual(forgeCalls(fx), [], '--days is judged before anything is read');
-  for (const text of [wait('0d'), wait('3'), wait('3w'), wait(''), `${PROJECT_YML}branches:\n  prune_after: 30d\n`, `${PROJECT_YML}prune-after: 30d\n`]) {
+  for (const text of [wait('0d'), wait('3'), wait('3w'), wait(''), `${PROJECT_YML}branches:\n  prune_after: 30d\n`, `${PROJECT_YML}prune-after: 30d\n`,
+    `${PROJECT_YML}branches.prune-after: 30d\n`, `${PROJECT_YML}release: {prune-after: 30d}\n`]) {
     pushDescriptor(fx, text);
     for (const r of [colab(fx, []), apply(fx)]) {
       assert.strictEqual(r.code, 1, `${text}: ${r.out}${r.err}`);
@@ -622,6 +623,22 @@ test('#855: a read of the key that fails stops the run', () => {
   shimGit(fx, `if (args.includes('show') && args.some((a) => a.endsWith(':.github/project.yml'))) {
     fs.appendFileSync(${JSON.stringify(count)}, 'x');
     if (fs.readFileSync(${JSON.stringify(count)}, 'utf8').length === 2) { process.stderr.write('fatal: boom\\n'); process.exit(128); }
+  }`);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /reading \.github\/project\.yml failed \(fatal: boom\)/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#855: a failed look for the file is not "no file": the run stops', () => {
+  const fx = twoFinished();
+  issues(fx, { 1: closed(20), 2: closed(20) });
+  pushDescriptor(fx, wait('30d'));
+  const count = path.join(fx.root, 'lstrees');
+  // the first look for the descriptor is for the protected names, the second for the wait
+  shimGit(fx, `if (args.includes('ls-tree') && args.some((a) => a.endsWith('.github/project.yml'))) {
+    fs.appendFileSync(${JSON.stringify(count)}, 'x');
+    if (fs.readFileSync(${JSON.stringify(count)}, 'utf8').length % 2 === 0) { process.stderr.write('fatal: boom\\n'); process.exit(128); }
   }`);
   const r = apply(fx);
   assert.strictEqual(r.code, 1, r.out + r.err);

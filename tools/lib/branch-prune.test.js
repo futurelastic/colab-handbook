@@ -174,6 +174,10 @@ test('#855: anything that tries to set the wait and cannot be read is a problem,
     ['prune-after: 30d\n', outside], ['prune_after: 30d\n', outside], ['branches:\nprune-after: 30d\n', outside],
     ['release:\n  prune-after: 30d\n', outside], ['branch:\n  prune-after: 30d\n', outside], ['  branches:\n    prune-after: 30d\n', outside],
     ['branches: null\n  prune-after: 30d\n', outside],
+    ['branches.prune-after: 30d\n', outside], ['branch: {prune-after: 30d}\n', outside], ['release: {prune-after: 30d}\n', outside],
+    ['release: {a: 1,prune-after: 30d}\n', outside], ['"branches.prune-after": 30d\n', outside],
+    ['branches-prune-after: 30d\n', outside], ['branches_prune_after: 30d\n', outside], ['branchesPruneAfter: 30d\n', outside],
+    ['branches/prune-after: 30d\n', outside], ['prune-after-days: 30\n', outside], ['  branches: {prune-after: 30d}\n', outside],
   ]) {
     const r = prune.readPruneAfter(text);
     assert.strictEqual(r.days, null, JSON.stringify(text));

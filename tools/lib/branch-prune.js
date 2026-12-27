@@ -42,8 +42,11 @@ function parseDays(value) {
   return Number(s);
 }
 
-/** Any spelling of the key, so a near miss is named and never read as "not set". */
-const PRUNE_KEY = /^\s*["']?prune[-_ ]?after["']?\s*:/i;
+/**
+ * Any spelling of the key, anywhere on a line, so a near miss is named and never read as "not set":
+ * `branches.prune-after:`, a flow map under another key, `branches_prune_after:`, `prune-after-days:`.
+ */
+const PRUNE_KEY = /prune[-_ ]?after[\w-]*["']?\s*:/i;
 
 /**
  * `branches: prune-after: <N>d` from the text of one project.yml (#855) → `{ days, problem }`.
@@ -74,7 +77,8 @@ function readPruneAfter(text) {
       days = Number(d[1]);
       continue;
     }
-    if (PRUNE_KEY.test(line)) return bad(at, 'prune-after is read only as an indented key under "branches:"');
+    // a value on the `branches:` line itself keeps its own message, below
+    if (PRUNE_KEY.test(line) && !/^["']?branches["']?\s*:/.test(line)) return bad(at, 'prune-after is read only as an indented key under "branches:"');
     if (/^\s/.test(line)) continue;
     if (inBlock && /^-(\s|$)/.test(line)) return bad(at, 'branches: is a map, not a list');
     inBlock = false;
