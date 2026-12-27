@@ -27,6 +27,7 @@
  */
 
 const { stripSkipDirectives } = require('./verify-runs');
+const { stripOmitted } = require('./coauthor'); // #793
 
 /**
  * Conventional Commit type → weight. Ordering follows the semantic-release convention that decides
@@ -321,7 +322,9 @@ function composeSquashMessage(commits, closes = [], refs = [], conflicts, extraT
   // before anything is picked or assembled. A commit whose subject was ONLY a directive cannot title
   // the squash; its body's trailers are still harvested.
   const list = (Array.isArray(commits) ? commits.filter(Boolean) : [])
-    .map((c) => ({ ...c, subject: stripSkipDirectives(c.subject), body: stripSkipDirectives(c.body) }));
+    // #793: a `Co-author-omitted:` marker is a note to the ship report. Stripped here, before anything
+    // is assembled — left as the last line of a body it would split the trailer block.
+    .map((c) => ({ ...c, subject: stripSkipDirectives(c.subject), body: stripOmitted(stripSkipDirectives(c.body)) }));
   const titled = list.filter((c) => c.subject.trim());
   if (titled.length === 0) return '';
 

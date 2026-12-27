@@ -916,7 +916,9 @@ through them, the landed check and its CI advisory — is documented with the CL
 8. A squash is titled by the branch's most significant Conventional Commit type; when no commit
    carries a recognised type, the subject is stated, never guessed.
 9. A squash on a public repository publishes no host or machine identity; where the visibility
-   cannot be read, the identity is left out.
+   cannot be read, the identity is left out. A person credited for asking, on a shared desk, is a
+   `Co-authored-by:` trailer with their forge noreply address, under the same rule
+   ([`tools/docs/branches.md`](tools/docs/branches.md#co-author-credit-on-a-shared-desk-793)).
 
 ### Branch CI — the candidate's own run, read as a class (#314)
 

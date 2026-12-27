@@ -15,6 +15,7 @@ const { spawnSync } = require('child_process');
 
 const state = require('./lib/state');
 const git = require('./lib/git');
+const coauthor = require('./lib/coauthor'); // #793
 const tracker = require('./lib/tracker'); // every gh call goes through tracker-github.js (#500)
 const ports = require('./lib/ports');
 const stamp = require('./lib/stamp');
@@ -250,6 +251,112 @@ function isGhUsable(repoAbs) {
   // rows read the forge through forgeCi below instead.
   if (forgeEngine(repoAbs).engine !== 'github') return false;
   return git.ghAvailable() && !!git.remoteUrl(repoAbs);
+}
+
+// ---------------------------------------------------------------------------
+// #793: credit the person who asked (shared desk) — tools/lib/coauthor.js
+// ---------------------------------------------------------------------------
+
+/** The command gets this long and this much output: it is outside this process. */
+const COAUTHOR_TIMEOUT_MS = 10000;
+const COAUTHOR_MAX_OUTPUT = 64 * 1024;
+
+const HELP_COAUTHOR = `colab coauthor [--repo <path>]
+
+Credit the person who asked for the work, on a desk several people share. Run it in every turn that
+asks for work, and put the line it prints on your next commit: git commit --trailer "<the line>".
+\`colab ship\` carries it onto the squash.
+
+It runs the command this machine names (\`colab config set coauthor '["/path/to/command"]'\`), which
+prints {"person": null} or {"person": "<id>", "name": "…", "address": "<forge noreply address>"}.
+stdout is at most ONE line, for the commit; the reason for anything else goes to stderr.
+
+  Co-authored-by: <name> <address>   credit
+  Co-author-omitted: <name> - …      the person has no forge address: \`colab ship\` reports it and
+                                     keeps the line out of the squash
+
+Nothing is printed when the command is not configured, the repository is public (or its visibility
+is unreadable with no private \`room:\`), nobody is known, or the person is the commit's own author.
+Exit 0 — done. Exit 2 — could not find out; commit anyway and say so in your report.
+`;
+
+function cmdCoauthor(argv) {
+  const opts = parseArgs(argv, { values: { '--repo': 'repo' }, flags: { '-h': 'help', '--help': 'help' } });
+  if (opts.help) return print(HELP_COAUTHOR);
+  const say = (msg) => process.stderr.write(`coauthor: ${msg}\n`);
+  const unknown = (why) => { say(`speaker unknown: ${why} — commit anyway, and say so in your report`); return 2; };
+  const config = coauthor.parseConfig(state.loadConfig().coauthor);
+  if (config.problem) return unknown(`${config.problem} — fix it with \`colab config set coauthor\``);
+  if (!config.argv) { say('not configured on this machine — nothing to add'); return 0; }
+  const repoAbs = resolveRepo(opts);
+  const work = opts.repo ? path.resolve(opts.repo) : process.cwd();
+  const doc = projectDoc(repoAbs);
+  // Asked BEFORE the command runs: branch commits are pushed too, so on a public repo no person is
+  // even read. The same destination rule as the Machine: trailer (#367).
+  const dest = machineTrailer.mayNameHost({ visibility: repoVisibility(repoAbs), room: doc.room });
+  if (!dest.include) { say(`nothing added — ${dest.reason}, and a pushed commit message cannot be withdrawn`); return 0; }
+
+  const res = git.run(config.argv[0], config.argv.slice(1),
+    { cwd: work, input: '', timeoutMs: COAUTHOR_TIMEOUT_MS, maxBuffer: COAUTHOR_MAX_OUTPUT, killSignal: 'SIGKILL' });
+  if (!res.ok) {
+    const why = coauthor.cleanName((res.stderr || '').split('\n')[0]) || `exit ${res.code}`;
+    return unknown(`the coauthor command failed (${why})`);
+  }
+  const reply = coauthor.parseReply(res.stdout);
+  if (reply.problem) return unknown(reply.problem);
+  if (reply.person === null) { say('nobody to credit for this turn'); return 0; }
+
+  const forge = forgeEngine(repoAbs);
+  const made = coauthor.render(reply, forge);
+  const branch = (git.git(['rev-parse', '--abbrev-ref', 'HEAD'], work).stdout || '').trim();
+  const trunk = resolveTrunk(repoAbs, doc);
+  if (made.kind === 'omitted') {
+    // On trunk itself there is no squash to strip the marker: it would stay in history for good.
+    say(`${made.name} has no forge noreply address — no Co-authored-by line`);
+    if (branch !== trunk) print(made.line);
+    return 0;
+  }
+  const ident = git.git(['var', 'GIT_AUTHOR_IDENT'], work).stdout || '';
+  const own = /<([^<>]*)>/.exec(ident);
+  if (own && own[1].toLowerCase() === made.address.toLowerCase()) { say('that is this commit\'s own author — nothing added'); return 0; }
+  // One line per person: an address already credited on this branch keeps the line it has.
+  const earlier = branch && trunk && branch !== trunk && branch !== 'HEAD'
+    ? coauthor.creditLines(branchCommits(repoAbs, trunk, branch), forge)
+      .find((l) => l.toLowerCase().includes(`<${made.address.toLowerCase()}>`))
+    : null;
+  print(earlier || made.line);
+  return 0;
+}
+
+/**
+ * The co-author lines `colab ship --message` adds to the given text. A composed squash already carries
+ * them; a supplied one drops every branch trailer, so these are added back — only where this machine
+ * configures `coauthor` and the destination may name a person. Otherwise the message is unchanged.
+ */
+function shipCarriedCoauthors(repoAbs, target, branch) {
+  if (!coauthor.parseConfig(state.loadConfig().coauthor).argv) return [];
+  const dest = machineTrailer.mayNameHost({ visibility: repoVisibility(repoAbs), room: projectDoc(repoAbs).room });
+  if (!dest.include) return [];
+  return coauthor.creditLines(branchCommits(repoAbs, target, branch), forgeEngine(repoAbs));
+}
+
+/** What the ship report says about co-authors: who the squash credits, and who it leaves out and why. */
+function shipCoauthorReport(repoAbs, target, branch, opts) {
+  const commits = branchCommits(repoAbs, target, branch);
+  const omitted = coauthor.omittedFrom(commits);
+  const onBranch = commits.some((c) => /^[ \t]*Co-authored-by:/im.test(c.body)) ? coauthor.creditLines(commits, forgeEngine(repoAbs)) : [];
+  if (!opts.message) return { credited: onBranch, omitted };
+  const credited = onBranch.length ? shipCarriedCoauthors(repoAbs, target, branch) : [];
+  if (onBranch.length && !credited.length) {
+    omitted.push(`${onBranch.length} co-author line(s) on the branch - not carried onto a --message squash from this machine or to this destination`);
+  }
+  return { credited, omitted };
+}
+
+/** The same two lists, printed — nothing at all when both are empty. */
+function printCoauthorReport(report, prefix = '  ') {
+  for (const line of report.credited) print(`${prefix}${line}`);
+  for (const who of report.omitted) warn(`Co-author left out: ${who}`);
 }
 
 /**
@@ -9108,7 +9215,7 @@ const HELP_CONFIG = `colab config [show|add-repo <path>|rm-repo <path>|add-reser
                              existing entries are kept; one URL stays stored as a plain string
   rm-notify-url <url>        remove one receiver from notifyUrl; removing the last unsets the key
   set <key> <value>          set claimTTLHours | plannerClaimTTLMinutes | portRange | worktreeSubdir | notifyUrl | journal |
-                              claimIdentity
+                              claimIdentity | coauthor (a JSON array: the command \`colab coauthor\` runs, #793)
   set migration-grant <human|reviewer|unset> [--by <name>]
                              this MACHINE's migration-grant policy (#598) — HUMAN-ONLY, refused without
                              COLAB_HUMAN=1; records who, when, host and machine. Repos that declare
@@ -9354,6 +9461,17 @@ function cmdConfig(argv) {
       else if (!/^https?:\/\//i.test(v)) throw new UserError('notifyUrl must be an http(s) URL (or "" to unset)');
       else cfg[k] = v;
     }
+    else if (k === 'coauthor') {
+      // #793: the command `colab coauthor` runs — a JSON array, so no shell ever splits it. "" unsets.
+      if (v === '') delete cfg[k];
+      else {
+        let argv = null;
+        try { argv = JSON.parse(v); } catch (_) { /* reported below */ }
+        const c = coauthor.parseConfig(argv);
+        if (!c.argv) throw new UserError('coauthor must be a JSON array of strings — try: colab config set coauthor \'["/path/to/command"]\' (or "" to unset)');
+        cfg[k] = c.argv;
+      }
+    }
     else if (k === 'claimIdentity') {
       // Same "absent, not falsy" discipline as journal/notifyUrl. Validated through the SAME
       // function claim.js reads it back through (tools/lib/claim-identity.js), so `set` refuses a
@@ -9364,7 +9482,7 @@ function cmdConfig(argv) {
       else cfg[k] = v;
     }
     else throw new UserError(`Unknown config key "${k}"`);
-    state.saveConfig(cfg); print(`${k} = ${cfg[k] === undefined ? '(unset)' : cfg[k]}`); return 0;
+    state.saveConfig(cfg); print(`${k} = ${cfg[k] === undefined ? '(unset)' : (Array.isArray(cfg[k]) ? JSON.stringify(cfg[k]) : cfg[k])}`); return 0;
   }
   return print(HELP_CONFIG);
 }
@@ -14737,6 +14855,12 @@ function cmdShipDryJson(opts) {
     return { machineTrailer: d.line, machineTrailerDecision: {
       include: d.include, reason: d.reason, visibility: d.visibility, room: d.room, failClosed: d.failClosed } };
   };
+  // #793: who the squash would credit and who it would leave out; absent when there is neither.
+  const coauthorPayload = (squashing) => {
+    if (!squashing) return {};
+    const r = shipCoauthorReport(repoAbs, target, sess.branch, opts);
+    return r.credited.length || r.omitted.length ? { coauthors: r.credited, coauthorsOmitted: r.omitted } : {};
+  };
   const emit = (ok) => {
     const body = {
       ok, dry: true, repo: shortRepo(repoAbs), branch: sess.branch, worktree: sess.name || null,
@@ -14746,6 +14870,7 @@ function cmdShipDryJson(opts) {
       coreReview: coreReviewPayloadVal,
       noChecks: noChecksPayloadVal,
       ...machineTrailerPayload(mode === 'squash' || mode === 'pr-pending'),
+      ...coauthorPayload(mode === 'squash' || mode === 'pr-pending'),
       // #591: the verified hand-off (or its refusal), so `ship --batch` puts this member's
       // Colab-Handoff trailer on its squash and words a refusal exactly as the single door does.
       ...(handoff ? { handoff: handoff.ok
@@ -16598,6 +16723,7 @@ function cmdShip(argv) {
     if (!mode.evidenceClose) {
       print('  Squash subject: ' + subjectLine);
       print('  Machine trailer: ' + machineTrailerSummary(shipMachineTrailerDecision(repoAbs, doc)));
+      printCoauthorReport(shipCoauthorReport(repoAbs, target, sess.branch, opts)); // #793
       for (const c of dryClosingConflicts) {
         print(`  ✗ "${c.keyword} #${c.num}" would close #${c.num} on merge — kept open by --refs; reword the commit before shipping.`);
       }
@@ -16964,7 +17090,9 @@ function cmdShip(argv) {
   }
   const machineLine = trailerDecision.line;
   const answerTrailer = opts._noChecks ? noChecks.answerTrailer(opts._noChecks) : null; // #826
-  const ciTrailerLines = [ciTrailer, answerTrailer, adoptTrailer, shipHandoff.handoffTrailer(sess.handoff), machineLine].filter(Boolean);
+  printCoauthorReport(shipCoauthorReport(repoAbs, target, sess.branch, opts)); // #793
+  const carried = opts.message ? shipCarriedCoauthors(repoAbs, target, sess.branch) : [];
+  const ciTrailerLines = [...carried, ciTrailer, answerTrailer, adoptTrailer, shipHandoff.handoffTrailer(sess.handoff), machineLine].filter(Boolean);
   if (opts.message) {
     // --message overrides the subject/body, but Closes is spliced in as its own paragraph — never
     // concatenated. Appending it welded ` — Closes #N` onto whatever the message ended with, which
@@ -18336,6 +18464,7 @@ function cmdShipBatch(opts) {
     // #591: a hand-off member's squash records the door its issue set came through, as a single ship's does.
     const msg = buildSquashMessage(repoAbs, trunkRef, m.sha, closeIssues, refsIssues, conflicts,
       [shipHandoff.handoffTrailer(m.report.handoff), machineLine, shipBatch.memberTrailer({ ref, branch: m.branch, sha: m.sha })].filter(Boolean));
+    for (const who of m.report.coauthorsOmitted || []) warn(`Co-author left out of ${m.branch}: ${who}`); // #793
     const coverage = msg ? shipguard.closesCoverage({ message: msg, closeIssues, refsIssues, commits: branchCommits(repoAbs, trunkRef, m.sha) }) : { ok: false, missing: [] };
     const inherited = msg && refsIssues.length ? squash.inheritedClosingKeywordConflicts(msg, refsIssues) : [];
     if (!msg || !coverage.ok || inherited.length || noChecks.trailerProblem(msg)) { // #826: a batch writes no answer trailer
@@ -20576,6 +20705,8 @@ Commands:
   holders <path> [--base B] [--json]   who else is holding <path> — refs that touched it and
                                         have not landed on the base (filters the raw git-log
                                         one-liner through \`landed\`'s content classification)
+  coauthor [--repo P]                  the Co-authored-by line for the person who asked, on a shared
+                                        desk (#793); nothing unless this machine configures it
   factory [--json]                     this machine's factory in the repo, from trunk's
                                         .github/factories.yml (#743) — what a claim and a
                                         hand-off marker name
@@ -20676,6 +20807,7 @@ function main(argv) {
     case 'trunk-ci': return cmdTrunkCi(rest);
     case 'ci-wait': return cmdCiWait(rest);
     case 'holders': return cmdHolders(rest);
+    case 'coauthor': return cmdCoauthor(rest);
     case 'factory': return cmdFactory(rest);
     case 'instruction-files': return cmdInstructionFiles(rest);
     case 'promote': return cmdPromote(rest);
