@@ -1,7 +1,8 @@
 # Finished branches are deleted after their repo's wait
 
 Status: Accepted (#848). Ruled by the owner on 2026-12-27. The age rule was amended the same day by
-#855 (*The wait is a repo setting*, below); the rest stands as ruled.
+#855 (*The wait is a repo setting*, below), and the backup by #856 (*The bundle leaves out what the
+default branch holds*, below); the rest stands as ruled.
 
 It replaces "report only, never delete" (#331, which kept #17) **for finished branches only**.
 `colab ship` still keeps the branch by default (the Refs-only exception, #368, is unchanged),
@@ -77,11 +78,10 @@ line, the release branch, the owner's branch, `release/*`, `ship-batch/*`, `depe
 is a pull request, no close reason: each is its own reason to keep. A failed read of a whole list
 deletes nothing in that run.
 
-`--apply` writes a git bundle of **every** remote branch, outside any checkout, and reads it back
-whole, into a repository that first shows it can see none of those commits, before anything is
-deleted. It then works in groups of 25: reads everything again, deletes over
-git with a lease on the commit it backed up, and reads the remote back. The exit code of the push
-decides nothing.
+`--apply` writes a backup of **every** remote branch outside any checkout, and reads it back before
+anything is deleted (what it holds: #856, below). It then works in groups of 25: reads everything
+again, deletes over git with a lease on the commit it backed up, and reads the remote back. The exit
+code of the push decides nothing.
 
 ## The wait is a repo setting (#855)
 
@@ -117,8 +117,39 @@ Rejected: a fixed 3 days as the built-in default (the first version of #855 — 
 adopter's repo without their say); keeping the floor of 7 beside the key (a repo could still not use
 3); reading the key from the checkout (an old clone would delete on a wait the repo no longer states).
 
+## The bundle leaves out what the default branch holds (#856)
+
+As first ruled, each run that deleted something wrote a bundle with the whole history of every remote
+branch. Run daily on several repos that is too much disk: about 500 MB per round over six repos, up to
+45 GB in the 90 days the backups are kept. Without what the default branch already holds it is about
+52 MB per round, about 5 GB in 90 days (on one repo with 230 branches: 27 MB down to 1.8 MB).
+
+**Decision.** The backup is two files that only together cover every branch, with no flag to change it:
+
+- **The list** names every remote branch: commit, name, keep or delete, and `bundle` or `default`.
+  Its first line names the default branch's commit, as read in that run.
+- **The bundle** holds every branch without the commits reachable from that commit. A branch wholly on
+  the default branch is in the list only (git leaves it out). When every branch is, there is no bundle
+  (git refuses an empty one) and the run goes on with the list.
+- **The read-back** fills an empty repository with the default branch at that commit, by a real fetch
+  (a clone of a local path copies every object), shows that it cannot see the commits the bundle
+  should bring, then unpacks the whole bundle (`git bundle verify` passed a damaged small one). Each
+  listed branch must be found at its commit, from the bundle or on the default branch. Anything else
+  stops the run before a delete.
+- **Before each group's delete**, the default branch as just read must still contain that commit.
+  A rewrite during the run would otherwise delete branches a fresh clone cannot restore, which the
+  full bundle did not allow. A rewrite, or a check that cannot be made, stops the run there.
+- **Restoring** needs a full clone that contains the default-branch commit named in the list. For a
+  `bundle` branch, fetch it from the bundle and push it; for a `default` one, push its commit. A shallow
+  clone is not enough. Bundles written before #856 hold every branch and restore as before.
+
 ## What this does not protect against
 
+- **A rewritten default branch.** The smaller backup relies on the default branch keeping its history.
+  If that is rewritten, a fresh clone can no longer restore from it: the bundle lacks the commits it
+  builds on, and a `default` branch has no copy at all. A clone that still has the old commits can.
+  A rewrite seen by a group's re-read stops the run; one made between that re-read and the push
+  stays possible.
 - **A passing mention counts as a naming commit.** "see #N" on the default branch, a completed issue
   and an old enough branch read as finished, even if that branch's work never shipped. The backup is
   the net. Requiring a closing keyword would be stricter than the ruled text.

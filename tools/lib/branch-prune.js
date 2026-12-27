@@ -304,9 +304,14 @@ function shellQuote(s) {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(t) ? t : `'${t.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The command that puts one deleted branch back from the bundle. */
+/**
+ * The command that puts one deleted branch back, run in a full clone that has the default-branch
+ * commit the backup's list names. `bundle` is null for a branch wholly on the default branch (#856):
+ * git left it out of the bundle, so a push of its commit is the whole restore.
+ */
 function restoreCommand(bundle, remote, branch, sha) {
-  return `git fetch ${shellQuote(bundle)} ${shellQuote(`refs/heads/${branch}`)} && git push ${shellQuote(remote)} ${shellQuote(`${sha}:refs/heads/${branch}`)}`;
+  const push = `git push ${shellQuote(remote)} ${shellQuote(`${sha}:refs/heads/${branch}`)}`;
+  return bundle ? `git fetch ${shellQuote(bundle)} ${shellQuote(`refs/heads/${branch}`)} && ${push}` : push;
 }
 
 module.exports = {
