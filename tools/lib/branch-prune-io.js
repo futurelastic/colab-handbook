@@ -261,7 +261,7 @@ const listHead = (list) => `# default branch ${list.defaultBranch} at ${list.hea
  * on it is in the list only (git would leave it out of the bundle), and when every branch is, there is
  * no bundle (git refuses an empty one). The refs are recreated in a scratch repository borrowing this
  * clone's objects, so the bundle holds them as `refs/heads/<name>` — the form the restore command
- * fetches. Never overwrites. `→ { bundle: path | null, listFile, inBundle: Set name }`
+ * fetches. Never overwrites. `→ { bundle: path | null, listFile, inBundle: Set name, base: sha }`
  */
 function writeBackup(repo, dir, list, doomed) {
   const outDir = assertOutsideCheckout(dir);
@@ -290,7 +290,7 @@ function writeBackup(repo, dir, list, doomed) {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return { bundle, listFile, inBundle };
+  return { bundle, listFile, inBundle, base };
 }
 
 /**
@@ -370,12 +370,14 @@ function readHeads(repo, remote) {
 }
 
 /**
- * Delete the branches of the backed-up list, group by group.
+ * Delete the branches of the backed-up list, group by group. `backedUpOn` is the default branch's
+ * commit the backup builds on: a group is deleted only while the default branch still contains it,
+ * because a fresh clone of a rewritten default branch cannot restore from that backup (#856).
  *
  * `→ { deleted: [{name, sha}], kept: [{name, sha, why}], refused: [{name, sha, why}], stopped: why|null }`
  * `refused` are deletes that were pushed and did not happen; `stopped` leaves the rest untouched.
  */
-function deleteInGroups(ctx, doomed, { groupSize = GROUP_SIZE, now = Date.now, progress = () => {} } = {}) {
+function deleteInGroups(ctx, doomed, backedUpOn, { groupSize = GROUP_SIZE, now = Date.now, progress = () => {} } = {}) {
   const out = { deleted: [], kept: [], refused: [], stopped: null };
   for (let at = 0; at < doomed.length; at += groupSize) {
     const group = doomed.slice(at, at + groupSize);
@@ -389,6 +391,14 @@ function deleteInGroups(ctx, doomed, { groupSize = GROUP_SIZE, now = Date.now, p
       return out;
     }
     if (fresh.forgeFailures.length) { stop(`the re-read before deleting failed: ${fresh.forgeFailures[0]}`); return out; }
+    const { defaultBranch, heads } = fresh.facts;
+    const contains = run(ctx.repo, ['merge-base', '--is-ancestor', backedUpOn, heads.get(defaultBranch)]);
+    if (!contains.ok) {
+      stop(contains.code === 1
+        ? `${defaultBranch} no longer contains ${backedUpOn}, the commit the backup builds on, so a fresh clone could not restore from that backup — re-run \`colab branches prune --apply --backup <dir>\` to back up the history it has now`
+        : `whether ${defaultBranch} still contains ${backedUpOn} could not be read (${firstLine(contains)})`);
+      return out;
+    }
 
     const still = [];
     for (const b of group) {

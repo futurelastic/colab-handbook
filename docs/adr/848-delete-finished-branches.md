@@ -136,6 +136,9 @@ branch. Run daily on several repos that is too much disk: about 500 MB per round
   should bring, then unpacks the whole bundle (`git bundle verify` passed a damaged small one). Each
   listed branch must be found at its commit, from the bundle or on the default branch. Anything else
   stops the run before a delete.
+- **Before each group's delete**, the default branch as just read must still contain that commit.
+  A rewrite during the run would otherwise delete branches a fresh clone cannot restore, which the
+  full bundle did not allow. A rewrite, or a check that cannot be made, stops the run there.
 - **Restoring** needs a full clone that contains the default-branch commit named in the list. For a
   `bundle` branch, fetch it from the bundle and push it; for a `default` one, push its commit. A shallow
   clone is not enough. Bundles written before #856 hold every branch and restore as before.
@@ -145,6 +148,8 @@ branch. Run daily on several repos that is too much disk: about 500 MB per round
 - **A rewritten default branch.** The smaller backup relies on the default branch keeping its history.
   If that is rewritten, a fresh clone can no longer restore from it: the bundle lacks the commits it
   builds on, and a `default` branch has no copy at all. A clone that still has the old commits can.
+  A rewrite seen by a group's re-read stops the run; one made between that re-read and the push
+  stays possible.
 - **A passing mention counts as a naming commit.** "see #N" on the default branch, a completed issue
   and an old enough branch read as finished, even if that branch's work never shipped. The backup is
   the net. Requiring a closing keyword would be stricter than the ruled text.

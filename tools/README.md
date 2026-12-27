@@ -473,7 +473,8 @@ colab branches prune --apply --backup ~/branch-backups
   without the commits the default branch already holds: a branch wholly on it is in the list only, and
   when every branch is, there is no bundle. Both are read back. Then, 25 at a time: read everything
   again, delete with `--force-with-lease=<ref>:<backed-up sha>`, read the remote back. A moved,
-  reopened, claimed or refused branch stays and is named.
+  reopened, claimed or refused branch stays and is named. A default branch rewritten since the
+  backup (it no longer contains the commit on the list's first line) stops the run there.
 - **Restore one** in a full clone (not a shallow one) that contains the default-branch commit named in
   the list; the bundle alone is not enough. For a branch marked `bundle`:
   `git fetch <bundle> refs/heads/<branch> && git push origin <sha>:refs/heads/<branch>`. For one marked

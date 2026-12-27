@@ -642,6 +642,52 @@ test('#856: a shallow clone of the default branch restores neither kind and push
   assert.deepStrictEqual(remoteNames(fx), ['main']);
 });
 
+/** A second history of the default branch, under new commit ids, already in the remote's object store. */
+function rewrittenMain(fx) {
+  const next = g(fx.work, ['commit-tree', 'HEAD^{tree}', '-m', 'feat: ship #1 #2, history rewritten'], 30);
+  g(fx.work, ['push', '-q', 'origin', `${next}:refs/tmp/rewritten`]);
+  return next;
+}
+
+test('#856: the default branch rewritten after the backup stops the run', () => {
+  const fx = oneEach();
+  const before = remoteNames(fx);
+  const next = rewrittenMain(fx);
+  shimGit(fx, `if (has('bundle', 'verify')) { const r = spawnSync(REAL, args, { stdio: 'inherit' }); execFileSync(REAL, ['-C', ${JSON.stringify(fx.origin)}, 'update-ref', 'refs/heads/main', '${next}']); process.exit(r.status); }`);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /! stopped: main no longer contains [0-9a-f]{40}, the commit the backup builds on/);
+  assert.deepStrictEqual(remoteNames(fx), before);
+});
+
+test('#856: the default branch rewritten between two groups keeps the second group', () => {
+  const fx = changedBetweenGroups(wait('14d'));
+  const next = rewrittenMain(fx);
+  fs.writeFileSync(path.join(fx.origin, 'hooks', 'post-receive'), `#!/bin/sh\ngit update-ref refs/heads/main ${next}\n`, { mode: 0o755 });
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(Object.keys(section(r.out, 'deleted')).length, 25, r.out);
+  assert.match(r.out, /! stopped: main no longer contains /);
+  assert.strictEqual(remoteNames(fx).length, 2, 'main and the one branch of the second group');
+});
+
+test('#856: an ordinary new commit on the default branch during the run stops nothing', () => {
+  const fx = changedBetweenGroups(wait('14d'));
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+});
+
+test('#856: a failed check of the backed-up commit stops the run and is not read as a rewrite', () => {
+  const fx = twoFinished();
+  const main = shaOf(fx, 'main');
+  shimGit(fx, `if (args[args.indexOf('--is-ancestor') + 1] === '${main}' && has('merge-base', '--is-ancestor')) { process.stderr.write('fatal: boom\\n'); process.exit(128); }`);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /! stopped: whether main still contains [0-9a-f]{40} could not be read \(fatal: boom\)/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
 /* ---- #855: the wait is the repo's setting ---- */
 
 const DESCRIPTOR = '.github/project.yml';
