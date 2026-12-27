@@ -17,7 +17,9 @@
 #   4. green only on a verified running version: the platform's own state (the stack settled, the
 #      commit it deployed, the image its containers run), then release.health-url reporting X.Y.Z;
 #   5. a failure after the platform accepted the call rolls back to what ran before and still fails
-#      the run. ROLLBACK BY HAND = run this workflow (Actions → Run workflow) with the previous tag.
+#      the run — except a refusal that left the containers untouched: nothing is sent, the previous
+#      version keeps running (a second call on a stack in error would remove it), the run fails.
+#      ROLLBACK BY HAND = run this workflow (Actions → Run workflow) with the previous tag.
 # The outcome — "running vX.Y.Z at <time>", or the failure — is written to the run summary and to
 # the release issue when there is one.
 #
