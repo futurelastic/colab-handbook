@@ -122,7 +122,9 @@ function pushEvent(action, fields) {
   // the invocation was about, so the invocation record is attributed correctly even when the state
   // diff carried no repo. Nothing here waits on, or knows about, whether an event was sent.
   try { if (fields && fields.repo) journal.noteRepo(fields.repo); } catch (_) { /* optional */ }
-  try { notify.notify(state.loadConfig(), action, fields); } catch (_) { /* secondary signal */ }
+  try {
+    notify.notify(state.loadConfig(), action, fields, { tokens: () => notifyEndpoint.tokensByUrl(state.COLAB_DIR) }); // #852
+  } catch (_) { /* secondary signal */ }
 }
 
 /**
@@ -7582,6 +7584,9 @@ claims from.
     set — that observer then receives no issue.merged / issue.closed / readiness.marked /
     gate.recorded event (#414). No declared endpoint, no line: unset is the right default there.
 
+  - \`notify-token\` (#852) is reported only when <COLAB_HOME>/notify-token exists: whether a token is
+    sent, and to which receivers — never the token itself.
+
 This exists because claims made without a worktree were never auto-healed before, and a
 real repo accumulated 17 stale same-day claims. Run \`colab doctor\` regularly; \`--prune\`
 in a cleanup cron.
@@ -8109,6 +8114,9 @@ function cmdDoctor(argv) {
   //     the verdict — it is configuration, not state drift. Silent on a machine with no
   //     <COLAB_HOME>/notify-endpoint: unset is the right default where no observer runs.
   report.notify = notifyEndpoint.status(config, state.COLAB_DIR);
+  // #852: whether a token is sent, never the token — a yes/no in --json.
+  const tokenUse = notifyEndpoint.tokenUse(config, state.COLAB_DIR);
+  if (tokenUse) report.notify.tokenInUse = tokenUse.urls.length > 0;
 
   if (opts.json) { print(JSON.stringify(report, null, 2)); return 0; }
 
@@ -8329,6 +8337,12 @@ function cmdDoctor(argv) {
   if (notifyLine) {
     print('');
     print(notifyLine);
+  }
+  if (tokenUse) {
+    print('');
+    print(tokenUse.urls.length
+      ? `notify-token: in use — sent to ${tokenUse.urls.join(', ')}`
+      : `notify-token: not in use — no line of ${tokenUse.file} could be read and matched to a configured, declared receiver`);
   }
   return 0;
 }
@@ -18140,18 +18154,23 @@ function cmdShipBatch(opts) {
   if (step.step === 'land') {
     // #847: the members passed their gates when the batch was built; a hold set while its run was in
     // flight stops it here. A held batch is discarded so the next build leaves that member out.
+    // #850: and so does a question opened in that window — the merge would take the owner's decision.
     const hold = shipBatchHoldCheck(repoAbs, doc, trunkNow, existing);
-    if (hold && !hold.ok) {
-      print(`✗ ship-batch: ${existing.ref} does not land — ${hold.detail}. Read a member's own rows with \`colab ship --branch <member> --dry\`.`);
-      J.step = 'declared-hold';
-      J.reason = hold.detail;
-      if (!hold.holds.length) {
+    const decision = hold && !hold.ok ? null : shipBatchDecisionCheck(repoAbs, existing, opts);
+    const stop = hold && !hold.ok ? { step: 'declared-hold', detail: hold.detail, found: hold.holds.length > 0, which: 'the held one' }
+      : decision && !decision.ok ? { step: 'open-decision', detail: decision.detail, found: decision.findings.length > 0, which: 'the one with the open question' }
+        : null;
+    if (stop) {
+      print(`✗ ship-batch: ${existing.ref} does not land — ${stop.detail}. Read a member's own rows with \`colab ship --branch <member> --dry\`.`);
+      J.step = stop.step;
+      J.reason = stop.detail;
+      if (!stop.found) {
         print(`  Nothing was changed. Run this command again once the tracker answers.`);
         return 3;
       }
-      if (opts.dry) { print(`  [dry] a real run would delete ${remote}/${existing.ref}; the rebuild leaves the held member out.`); return 1; }
+      if (opts.dry) { print(`  [dry] a real run would delete ${remote}/${existing.ref}; the rebuild leaves ${stop.which} out.`); return 1; }
       clearRef(existing.ref, existing.sha);
-      print('  Nothing landed. Run this command again: it rebuilds, and each member passes its own gates, so the held one is left out.');
+      print(`  Nothing landed. Run this command again: it rebuilds, and each member passes its own gates, so ${stop.which} is left out.`);
       return 3;
     }
     return shipBatchLand(repoAbs, doc, trunk, remote, trunkNow, existing, verdict, opts);
@@ -18366,6 +18385,21 @@ function shipBatchHoldCheck(repoAbs, doc, base, existing) {
   const log = git.git(['log', '--format=%B', `${base}..${existing.sha}`], repoAbs);
   if (!log.ok) return { ok: false, holds: [], detail: `the batch's commits could not be read, so a declared hold cannot be ruled out: ${git.gitFailureLine(log.stderr)}` };
   return shipHoldCheck(repoAbs, isGhUsable(repoAbs), squash.closingKeywordNumbers(log.stdout), [], declaredHolds).row;
+}
+
+/**
+ * #850: the open-question row (#695), read again for a staged batch about to land, over every issue
+ * each member carries, closing and Refs alike: its claims, or the branch's own issue numbers when this
+ * machine holds none (a hand-off member). That is the set the member's own gate reads, so a member
+ * stopped here is left out by the rebuild too. No human door: a batch never passes it.
+ */
+function shipBatchDecisionCheck(repoAbs, existing, opts) {
+  const st = state.loadState();
+  const issues = existing.members.flatMap((m) => {
+    const claimed = resolveShipSession(st, repoAbs, { branch: m.branch, session: opts.session, sessionName: opts.sessionName }).issues;
+    return claimed.length ? claimed : shipguard.branchIssueNumbers(m.branch);
+  });
+  return shipDecisionCheck(repoAbs, isGhUsable(repoAbs), [...new Set(issues)]);
 }
 
 /**

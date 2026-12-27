@@ -21,6 +21,10 @@
  *      one-observer case and stays valid. No port is probed and no well-known URL is hard-coded: an
  *      observer's address is the observer's fact, not the handbook's.
  *
+ * A receiver that wants a token (#852) declares it beside its URL, in `<COLAB_HOME>/notify-token`
+ * (mode 0600): one `<url> <token>` line per observer, `#` lines comments. `tokensByUrl` reads it; a
+ * token is only ever paired with a URL `notify-endpoint` declares.
+ *
  * What reads this:
  *   - install.sh ADDS to `notifyUrl` every URL from (1) and (2) that the key lacks, and never
  *     removes or rewrites an entry already there — an existing value is someone's deliberate choice.
@@ -43,6 +47,9 @@ const { configuredUrls, storedNotifyUrl } = require('./notify');
 
 const ENDPOINT_FILE = 'notify-endpoint';
 const HTTP_RE = /^https?:\/\//i;
+const TOKEN_FILE = 'notify-token';
+/** Far above any real token file; a bigger one is not read (it sits on every event's path). */
+const MAX_TOKEN_FILE_BYTES = 64 * 1024;
 
 /** The event kinds a local observer only learns of by push — named in the "unset" line. */
 const PUSH_ONLY_KINDS = Object.freeze(['issue.merged', 'issue.closed', 'readiness.marked', 'gate.recorded']);
@@ -74,6 +81,43 @@ function readDeclared(colabHome) {
     return { file, urls, bad, invalid };
   }
   return { file, urls, bad, url: urls[0] };
+}
+
+/**
+ * url → token for every address that is BOTH declared in `notify-endpoint` and named on a line of the
+ * token file (#852). Never throws and never reports the file's text: missing, unreadable, empty,
+ * oversized or malformed all read as "no token", and the event is sent as it is without one. A token
+ * that is not printable ASCII is skipped, since the request would throw and lose the event.
+ */
+function tokensByUrl(colabHome) {
+  const out = new Map();
+  let raw;
+  try {
+    const file = path.join(colabHome, TOKEN_FILE);
+    const st = fs.statSync(file); // a FIFO here would block the command on read
+    if (!st.isFile() || st.size > MAX_TOKEN_FILE_BYTES) return out;
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (_) { return out; }
+  const declared = readDeclared(colabHome);
+  if (!declared) return out;
+  for (const line of raw.split(/\r?\n/)) {
+    const t = line.trim();
+    if (t.startsWith('#')) continue; // only a whole line is a comment: a token may hold a '#'
+    const m = /^(\S+)[ \t]+([\x21-\x7e]+)$/.exec(t);
+    if (m && declared.urls.includes(m[1]) && !out.has(m[1])) out.set(m[1], m[2]);
+  }
+  return out;
+}
+
+/**
+ * `colab doctor`'s token question (#852), answered without the token: null when there is no token
+ * file, else `{ file, urls }` — the configured receivers that are sent one.
+ */
+function tokenUse(cfg, colabHome) {
+  const file = path.join(colabHome, TOKEN_FILE);
+  if (!fs.existsSync(file)) return null;
+  const tokens = tokensByUrl(colabHome);
+  return { file, urls: configuredUrls(cfg).filter((u) => tokens.has(u)) };
 }
 
 /**
@@ -222,4 +266,4 @@ function main(argv) {
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
 
-module.exports = { ENDPOINT_FILE, PUSH_ONLY_KINDS, endpointFile, readDeclared, status, healthLines, healthLine, plan, merged, main };
+module.exports = { ENDPOINT_FILE, TOKEN_FILE, PUSH_ONLY_KINDS, endpointFile, tokensByUrl, tokenUse, readDeclared, status, healthLines, healthLine, plan, merged, main };

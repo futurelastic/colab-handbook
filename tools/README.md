@@ -808,6 +808,22 @@ so. So an observer announces itself, and colab reads the announcement instead of
   (a remote observer, say) is a deliberate value and reported as nothing. No file, no line: silence
   stays the default for a machine with no observer. Logic: `lib/notify-endpoint.js`.
 
+**A receiver that asks for a token (#852).** The observer writes `<COLAB_HOME>/notify-token`
+(mode 0600), one line per observer: its address exactly as in `notify-endpoint`, one space, the
+token. Lines starting with `#` are comments.
+
+```
+# <address>                        <token>
+http://127.0.0.1:9000/api/events s3cret
+```
+
+colab then sends `Authorization: Bearer <token>` with each event, to that address only, and only
+when the address is in `notifyUrl` **and** declared in `notify-endpoint`; any other receiver gets no
+header. A redirect is not followed. The token is passed to the sending child in its environment,
+never its arguments, and is never printed. A missing, empty, unreadable or malformed file changes
+nothing: the event is sent without the header and the command does not fail. `colab doctor` says
+whether a token is in use, without showing it.
+
 **Two senses of the word "journal", and they are not the same thing.** Whatever a `notifyUrl`
 receiver keeps on its own side is *its* record: remote, someone else's, and possibly empty, since
 delivery here is undependable by design. The `journal` key below is *local*: a file on this machine,

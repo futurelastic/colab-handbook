@@ -18,9 +18,13 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('fs');
 const http = require('http');
+const os = require('os');
+const path = require('path');
 
 const { notify, buildEvent, ACTION_KIND, ACTIONS, SEND_TIMEOUT_MS } = require('./notify.js');
+const { tokensByUrl } = require('./notify-endpoint.js');
 
 /** A spawn stand-in that records calls instead of making them. */
 function recordingSpawn() {
@@ -285,4 +289,116 @@ test('delivery: a name that looks like shell metacharacters is data, never code'
   assert.equal(opts.detached, true);
   assert.equal(opts.stdio, 'ignore');
   assert.ok(args[1].includes(String(SEND_TIMEOUT_MS)), 'the child bounds itself with the timeout');
+});
+
+// ─────────────────────────────────────────────── 3. a receiver's token (#852)
+
+const TOKEN = 's3cret-T0ken#1';
+
+/** A receiver that records the Authorization header of each request; `redirect` answers 307 there. */
+async function receiver(t, redirect) {
+  const seen = [];
+  let onRequest = () => {};
+  const server = http.createServer((req, res) => {
+    seen.push(req.headers.authorization);
+    req.resume();
+    res.writeHead(redirect ? 307 : 201, redirect ? { location: redirect } : {});
+    res.end();
+    onRequest();
+  });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const got = () => new Promise((resolve, reject) => {
+    if (seen.length) return resolve();
+    const timer = setTimeout(() => reject(new Error('no event arrived within 5s')), 5000);
+    onRequest = () => { clearTimeout(timer); resolve(); };
+    return undefined;
+  });
+  return { url: `http://127.0.0.1:${server.address().port}/api/events`, seen, got };
+}
+
+/** A COLAB_HOME declaring `urls`; `token` is the token file's text. */
+function tokenHome(t, urls, token) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-notify-token-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'notify-endpoint'), urls.join('\n') + '\n');
+  if (token !== undefined) fs.writeFileSync(path.join(dir, 'notify-token'), token, { mode: 0o600 });
+  return dir;
+}
+
+const send = (urls, dir, deps = {}) => notify({ notifyUrl: urls }, 'claim', { repo: '/r' }, { tokens: () => tokensByUrl(dir), ...deps });
+
+test('#852 delivery: the header is sent when the token file names the address, and not without the file', async (t) => {
+  const withFile = await receiver(t);
+  send([withFile.url], tokenHome(t, [withFile.url], `# observer\n${withFile.url} ${TOKEN}\n`));
+  await withFile.got();
+  assert.deepEqual(withFile.seen, [`Bearer ${TOKEN}`]);
+
+  const without = await receiver(t);
+  send([without.url], tokenHome(t, [without.url]));
+  await without.got();
+  assert.deepEqual(without.seen, [undefined]);
+});
+
+test('#852 delivery: two receivers, each token to its own address; an undeclared one never gets one', async (t) => {
+  const a = await receiver(t);
+  const b = await receiver(t);
+  const other = await receiver(t);
+  // `other` is in notifyUrl and has a token line, but notify-endpoint does not declare it.
+  const dir = tokenHome(t, [a.url, b.url], `${a.url} token-a\n${other.url} token-other\n`);
+  send([a.url, b.url, other.url], dir);
+  await Promise.all([a.got(), b.got(), other.got()]);
+  assert.deepEqual([a.seen, b.seen, other.seen], [['Bearer token-a'], [undefined], [undefined]]);
+});
+
+test('#852 the token is never in the child argument list', (t) => {
+  const url = 'http://127.0.0.1:1/x';
+  const other = 'http://127.0.0.1:2/x';
+  const spawn = recordingSpawn();
+  send([url, other], tokenHome(t, [url], `${url} ${TOKEN}\n`), { spawn });
+  const [[, args, options], [, otherArgs, otherOptions]] = spawn.calls;
+  assert.ok(!args.join('\n').includes(TOKEN), 'argv carries no token');
+  assert.equal(options.env.COLAB_NOTIFY_TOKEN, TOKEN);
+  assert.deepEqual([otherArgs.length, otherOptions], [5, { detached: true, stdio: 'ignore' }], 'no token: spawned as before');
+});
+
+test('#852 an empty, unreadable, malformed or oversized token file: sent as today, never a throw', async (t) => {
+  const r = await receiver(t);
+  const unreadable = tokenHome(t, [r.url]);
+  fs.mkdirSync(path.join(unreadable, 'notify-token')); // a directory reads as unreadable, root or not
+  const homes = [
+    tokenHome(t, [r.url], ''),
+    unreadable,
+    tokenHome(t, [r.url], `${r.url}\n${r.url} two words\n${r.url} tok\u00e9n\n#${r.url} commented\n`),
+    tokenHome(t, [r.url], `${r.url} ${'x'.repeat(70 * 1024)}\n`),
+  ];
+  for (const dir of homes) assert.equal(tokensByUrl(dir).size, 0);
+  assert.equal(send([r.url], unreadable), 'sent');
+  await r.got();
+  assert.deepEqual(r.seen, [undefined]);
+  // a reader that throws costs the token, never the event
+  const spawn = recordingSpawn();
+  assert.equal(notify({ notifyUrl: r.url }, 'claim', { repo: '/r' }, { spawn, tokens: () => { throw new Error('x'); } }), 'sent');
+  assert.equal(spawn.calls[0][1].length, 5);
+});
+
+test('#852 delivery: a redirect is not followed, so the token reaches no other address', async (t) => {
+  const target = await receiver(t);
+  const first = await receiver(t, target.url);
+  send([first.url], tokenHome(t, [first.url], `${first.url} ${TOKEN}\n`));
+  await first.got();
+  await new Promise((res) => setTimeout(res, 500));
+  assert.deepEqual([first.seen.length, target.seen], [1, []]);
+});
+
+test('#852 delivery: an env proxy is not handed the token', async (t) => {
+  const r = await receiver(t);
+  const proxy = await receiver(t);
+  const before = { ...process.env };
+  t.after(() => { for (const k of ['NODE_USE_ENV_PROXY', 'HTTP_PROXY']) if (k in before) process.env[k] = before[k]; else delete process.env[k]; });
+  process.env.NODE_USE_ENV_PROXY = '1';
+  process.env.HTTP_PROXY = new URL(proxy.url).origin;
+  send([r.url], tokenHome(t, [r.url], `${r.url} ${TOKEN}\n`));
+  await r.got();
+  assert.deepEqual([r.seen, proxy.seen], [[`Bearer ${TOKEN}`], []]);
 });
