@@ -1044,6 +1044,19 @@ How the CLI answers it — its verdicts, and the advisory that asks whether the 
 cut from was green — is documented with the CLI, in
 [`tools/docs/branches.md`](tools/docs/branches.md#has-it-landed--the-clis-check).
 
+### Finished branches — deleted 14 days after the ship (#848)
+
+**A finished remote branch is deleted 14 days after its issues shipped**, by `colab branches
+prune`: a dry run by default, `--apply` only after a verified backup of every remote branch. This
+replaces "report only, never delete" (#331) for finished branches only.
+
+- **Finished** = every trailing issue number closed as completed, the last at least 14 days ago
+  (never below 7); the default branch holds all its commits, or names each issue with no commit of
+  the branch as new as that ship (or its content there); no open pull request, claim or worktree.
+- **Not known means kept.** A failed read is never "no pull request" or "issue closed".
+- **Never deleted:** the default, release and integration branches, claim refs, a name with no issue
+  number. Open, reopened and closed-unshipped are listed for a person. Why: [ADR 848](docs/adr/848-delete-finished-branches.md).
+
 ---
 
 ## 5. Claiming work — how to say "I'm on this"
