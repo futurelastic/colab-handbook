@@ -35,6 +35,9 @@
 #    maintainer, who finalizes by hand. The fleet reconciliation that
 #    scripts/release.sh runs after a final is NOT run here (no fleet clones on a runner); a human
 #    runs it afterwards.
+#
+# 5. NO SPACING WAIT (#849). This repo's route has no release.final-spacing, so this copy has no
+#    `repository_dispatch` trigger, no wait step and no `wait` job.
 
 name: Release (auto)
 

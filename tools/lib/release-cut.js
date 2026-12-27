@@ -53,7 +53,8 @@
  * same closed vocabulary:
  *
  *   spacing              --auto only — finals at least release.final-spacing apart; inside the window
- *                        the run is a NO-OP, and the first run after it tags main's head
+ *                        the run is a NO-OP, and the first run after it tags main's head (`heldUntil` names that
+ *                        moment when nothing else refuses, #849)
  *   already-final        replaces already-candidate — a head already carrying a final is a NO-OP
  *   final-grant          the operator's recorded decision still resolves (release-policy.js
  *                        finalGrantVerdict — the #441 reader, unchanged)
@@ -588,7 +589,7 @@ function migrationHandoff(tracking, version) {
 // ---- #443: the newest candidate names trunk's head -------------------------------------------
 
 /** Events that run DOWNSTREAM of the suite (the release workflow itself) — never part of "head is green". */
-const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_dispatch']);
+const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_dispatch', 'repository_dispatch']); // #849: the spacing wait
 
 /**
  * #443's guarantee, read back: once main's head is green, the newest candidate names it. `colab
@@ -1630,8 +1631,13 @@ function decide(facts) {
   const standing = ok || noop ? [] : refusals
     .filter((c) => STANDING_CONDITIONS.includes(c.condition) && !unreadSet.has(c.condition))
     .map((c) => c.condition);
+  // #849: the moment the spacing ends — set only when the spacing is the ONE thing holding this cut,
+  // so a wait until then ends in a release. Anything else refusing beside it (a brake, red CI, nothing
+  // owed, a head already final) is not something time clears.
+  const heldOnlyBySpacing = !ok && refusals.length === 1 && refusals[0].condition === 'spacing';
+  const heldUntil = heldOnlyBySpacing ? (f.auto.spacing && f.auto.spacing.nextAt) || null : null;
   return {
-    ok, noop: !ok && noop, standing, checks, refusals, version: v.ok ? v.version : null, tag: ok ? tag : null,
+    ok, noop: !ok && noop, standing, heldUntil, checks, refusals, version: v.ok ? v.version : null, tag: ok ? tag : null,
     bump: v.ok ? v.bump : (v.bump || null), overridden: v.ok ? v.overridden : null,
     signals: f.auto ? f.auto.signals || null : null, migration: v.migration || null,
     derivable,

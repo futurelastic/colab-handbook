@@ -1846,7 +1846,9 @@ Route deploy-tag-fast (#446) — a deploy: tag repo with the operator's grant an
   release workflow's deploy job deploys it in the same run. Without --auto it refuses: a final cut by
   hand would reach production with no deploy job behind it. Five more conditions there:
   spacing              release.final-spacing (default and floor 1h) since the newest final — inside
-                       it the run is a NO-OP; the first run after it tags main's head
+                       it the run is a NO-OP; the first run after it tags main's head. When it is the
+                       only condition refusing, --json heldUntil names the moment it ends (else null),
+                       and the release workflow waits it out and cuts again (#849)
   already-final        main's head already carries a final — a NO-OP
   final-grant          release.final-grant's decision still resolves (recorded, trusted, not reopened)
   release-hold         an open issue carries the release-hold label (a human veto)
@@ -2471,6 +2473,8 @@ function releaseCutRun(argv) {
     process.stdout.write(JSON.stringify({
       repo: shortRepo(repoAbs), sha, ...(sha !== head ? { head } : {}), ...(offTrunk ? { trunk } : {}), lastFinal, suggestion, dry: !!opts.dry, auto: !!opts.auto,
       ok: verdict.ok, noop: !!verdict.noop, standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
+      // #849: when the spacing alone holds the cut, the moment it ends — the release workflow waits it out.
+      heldUntil: verdict.heldUntil || null,
       overridden: verdict.overridden, signals: verdict.signals ? verdict.signals.lines : null, checks: verdict.checks,
       // #446: present on every route, so the workflow reads one shape — final on deploy-tag-fast and
       // library-fast (#590); deploy only on deploy-tag-fast, so the workflow deploys nothing a library tags.

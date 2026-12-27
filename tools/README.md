@@ -1364,14 +1364,14 @@ final a human act, and `release-policy` says so by route name.
 Release (`### Release record`), moves `stable` instead of `next`, posts `Released in vX.Y.Z` on every
 issue it carries (#426, the same helper `release finalize` uses) and closes an open tracking issue
 for the version. `--json` adds `final: true`, `deploy: { healthUrl, rollback }`, `grant: { issue,
-ruledBy }` and `handoff`; the keys are present on every route (`final: false`, `deploy: null`
-elsewhere), so the release workflow reads one shape. Without `--auto` it **refuses**: a final cut by
+ruledBy }`, `handoff` and `heldUntil`; the keys are present on every route (`final: false`, `deploy: null`,
+`heldUntil: null` elsewhere), so the release workflow reads one shape. Without `--auto` it **refuses**: a final cut by
 hand would reach production with no deploy job behind it. In place of `already-candidate` and on top
 of every condition above:
 
 | condition | refuses when |
 |---|---|
-| `spacing` | `--auto` only: the newest final (a human's counts) is younger than `release.final-spacing` (default and floor `1h`). A **no-op**: the first run after it tags main's head |
+| `spacing` | `--auto` only: the newest final (a human's counts) is younger than `release.final-spacing` (default and floor `1h`). A **no-op**: the first run after it tags main's head. When it is the **only** condition refusing, `--json` `heldUntil` names that moment (ISO), else `null`; the release workflow waits until then and cuts again (#849) |
 | `already-final` | main's head already carries a final — a **no-op** under `--auto` |
 | `final-grant` | `release.final-grant`'s decision issue does not resolve — the #441 reader, unchanged: recorded, trusted, not reopened |
 | `release-hold` | an open issue carries `release-hold` — repo-wide, since this route has no candidate issue to put it on; an unread issue list refuses |
