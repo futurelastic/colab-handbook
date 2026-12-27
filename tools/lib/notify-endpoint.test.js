@@ -8,7 +8,8 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const http = require('http');
+const { spawn, spawnSync } = require('child_process');
 
 const ne = require('./notify-endpoint');
 const check = require('./install-check');
@@ -199,4 +200,44 @@ test('colab config add-notify-url / rm-notify-url change one entry; one URL stay
   assert.notStrictEqual(c('rm-notify-url', URL_A).status, 0, 'removing an absent entry says so');
   assert.strictEqual(c('rm-notify-url', URL_B).status, 0);
   assert.strictEqual(cfgOf(), undefined, 'removing the last entry unsets the key');
+});
+
+test('#852 the CLI sends the declared observer its token, and prints it nowhere', async (t) => {
+  let got;
+  const arrived = new Promise((resolve) => { got = resolve; });
+  const server = http.createServer((req, res) => { req.resume(); res.end(); got(req.headers.authorization); });
+  await new Promise((res) => server.listen(0, '127.0.0.1', res));
+  t.after(() => server.close());
+  const url = `http://127.0.0.1:${server.address().port}/api/events`;
+  const h = home(t, url);
+  fs.writeFileSync(path.join(h, 'config.json'), JSON.stringify({ notifyUrl: url }));
+  fs.writeFileSync(path.join(h, 'notify-token'), `${url} s3cret-token\n`, { mode: 0o600 });
+  assert.strictEqual(spawnSync('git', ['init', '-q', h]).status, 0);
+  const child = spawn(process.execPath, [COLAB, 'issue-filed', '5', '--repo', h], { env: { ...process.env, COLAB_HOME: h } });
+  let printed = '';
+  child.stdout.on('data', (c) => { printed += c; });
+  child.stderr.on('data', (c) => { printed += c; });
+  const code = await new Promise((res) => child.on('close', res));
+  assert.strictEqual(code, 0, printed);
+  const header = await Promise.race([arrived, new Promise((_, rej) => setTimeout(() => rej(new Error('no event within 5s')), 5000))]);
+  assert.strictEqual(header, 'Bearer s3cret-token');
+  assert.doesNotMatch(printed, /s3cret/);
+});
+
+test('#852 colab doctor says whether a token is in use, never which', (t) => {
+  const none = home(t, URL_A);
+  fs.writeFileSync(path.join(none, 'config.json'), JSON.stringify({ notifyUrl: URL_A }));
+  assert.doesNotMatch(doctor(none).stdout, /notify-token/, 'no file: doctor reads as before');
+
+  fs.writeFileSync(path.join(none, 'notify-token'), `${URL_A} s3cret-token\n`);
+  const used = doctor(none);
+  assert.match(used.stdout, new RegExp(`notify-token: in use — sent to ${URL_A}`));
+  const json = spawnSync(process.execPath, [COLAB, 'doctor', '--json'], { encoding: 'utf8', env: { ...process.env, COLAB_HOME: none }, cwd: none });
+  assert.strictEqual(JSON.parse(json.stdout).notify.tokenInUse, true);
+  assert.doesNotMatch(used.stdout + used.stderr + json.stdout + json.stderr, /s3cret/);
+  // the install check turns every health line into a warning, so a healthy token adds none
+  assert.deepStrictEqual(check.checkNotify({ colabHome: none }).map((r) => r.severity), [check.OK]);
+
+  fs.writeFileSync(path.join(none, 'notify-token'), `${URL_B} s3cret-token\n`);
+  assert.match(doctor(none).stdout, /notify-token: not in use/);
 });

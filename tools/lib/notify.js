@@ -31,6 +31,12 @@
  * best-effort — the push is a latency optimisation, never the system of record — but the cost is
  * "the provider's read-after-write lag", not "one poll", and a receiver must be built for that.
  *
+ * ── A receiver's token (#852) ─────────────────────────────────────────────────────────────────
+ * An observer may ask its callers for a token. The caller of notify() hands in `deps.tokens()`, a
+ * url → token map (lib/notify-endpoint.js `tokensByUrl`: only declared addresses). The child for that
+ * URL, and no other, sends `Authorization: Bearer <token>`. The token travels in the child's
+ * environment, never its argv. Node's plain request follows no redirect, so it goes nowhere else.
+ *
  * ── Why a detached child process, and not just fetch() ────────────────────────────────────────
  * The CLI's process exits as soon as the event loop drains after main() returns — nothing here
  * awaits the parent process, so an in-flight request has no guarantee of surviving to completion.
@@ -158,6 +164,9 @@ function storedNotifyUrl(urls) {
   return urls.length === 1 ? urls[0] : urls.slice();
 }
 
+/** How a token reaches the child (#852). */
+const TOKEN_ENV = 'COLAB_NOTIFY_TOKEN';
+
 /**
  * The script the child runs. Kept as one string, taking url and body from argv rather than being
  * interpolated into source — the body carries branch and worktree names typed by a user, and
@@ -166,13 +175,15 @@ function storedNotifyUrl(urls) {
  */
 const CHILD_SCRIPT = `
 const url = process.argv[1], body = process.argv[2];
+const token = process.argv[3] === 'auth' ? process.env.${TOKEN_ENV} : '';
+delete process.env.${TOKEN_ENV};
 try {
   const lib = require(url.startsWith('https:') ? 'https' : 'http');
-  const req = lib.request(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-    timeout: ${SEND_TIMEOUT_MS},
-  }, (res) => { res.resume(); });
+  const headers = { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) };
+  const opts = { method: 'POST', headers, timeout: ${SEND_TIMEOUT_MS} };
+  // agent: false — never the global agent, which an env proxy can reroute, token and all.
+  if (token) { headers.authorization = 'Bearer ' + token; opts.agent = false; }
+  const req = lib.request(url, opts, (res) => { res.resume(); });
   req.on('error', () => {});
   req.on('timeout', () => req.destroy());
   req.end(body);
@@ -196,7 +207,8 @@ try {
  * @param {object} cfg   loaded config (state.loadConfig())
  * @param {string} action  one of ACTIONS
  * @param {object} fields  { repo, issue, worktree, session, payload }
- * @param {object} [deps]  { spawn } — injectable so tests never open a socket
+ * @param {object} [deps]  { spawn, tokens } — spawn is injectable so tests never open a socket;
+ *                        tokens() returns the url → token Map (#852), read only when something is sent
  */
 function notify(cfg, action, fields, deps) {
   // The unconfigured path must return before anything else can throw, allocate, or resolve a host.
@@ -211,13 +223,19 @@ function notify(cfg, action, fields, deps) {
 
   const spawnFn = (deps && deps.spawn) || spawn;
   const body = JSON.stringify(ev);
+  let tokens = null;
+  try { tokens = deps && deps.tokens ? deps.tokens() : null; } catch (_) { /* send as without one */ }
   let sent = 0;
   for (const url of usable) {
     try {
-      const child = spawnFn(process.execPath, ['-e', CHILD_SCRIPT, '--', url, body], {
-        detached: true,
-        stdio: 'ignore',
-      });
+      const token = tokens && tokens.get(url);
+      const args = ['-e', CHILD_SCRIPT, '--', url, body];
+      const options = { detached: true, stdio: 'ignore' };
+      if (token) {
+        args.push('auth');
+        options.env = { ...process.env, [TOKEN_ENV]: token };
+      }
+      const child = spawnFn(process.execPath, args, options);
       // unref() is what makes this fire-and-forget rather than fire-and-wait: without it the parent's
       // event loop would keep the child in its dependants and the exit would block on a hung receiver.
       if (child && typeof child.unref === 'function') child.unref();
