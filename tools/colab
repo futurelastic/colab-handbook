@@ -13016,23 +13016,41 @@ function resolveCloseRefsSplit(repoAbs, gh, issues, refsFromFlag, declaredHolds 
  * issue carrying the both-labels pair. `gh` unusable → no row (nothing can be read, and the CI row
  * already refuses without gh); one issue unreadable → the row fails closed, self-clearing.
  * `door` / `answeredBy`: the human door and its name (decisionRecord.shipDecisionRow).
+ * #854: `closing` — what the landing message closes (closingKeywordNumbers). A number there that is
+ * not carried is read too: the merge closes it and takes its question just the same. One already
+ * CLOSED is left alone, since this merge closes nothing on it.
  */
-function shipDecisionCheck(repoAbs, gh, issues, door = null, answeredBy = null) {
-  if (!gh || !issues.length) return null;
+function shipDecisionCheck(repoAbs, gh, issues, door = null, answeredBy = null, closing = []) {
+  const carried = new Set(issues.map(Number));
+  const named = closing.filter((n) => !carried.has(Number(n)));
+  if (!gh || !(issues.length || named.length)) return null;
   door = withoutOwnerAnswer(door); // #790
   const trust = decisionTrust(repoAbs);
   const findings = [];
   const unread = [];
-  for (const num of issues) {
-    const info = git.ghIssueView(repoAbs, num, ['url', 'labels', 'comments']);
+  for (const num of [...issues, ...named]) {
+    const info = git.ghIssueView(repoAbs, num, ['url', 'state', 'labels', 'comments']);
     if (!info) { unread.push(num); continue; }
+    if (named.includes(num) && String(info.state || '').toUpperCase() === 'CLOSED') continue;
     const names = (info.labels || []).map((l) => (l && typeof l === 'object' ? l.name : l));
     if (!names.includes(labels.NEEDS_DECISION_LABEL)) continue; // the ordinary case: one read, no events
     const pair = decisionPairFor(repoAbs, num, { labels: info.labels || [], comments: info.comments || [] }, trust);
     const f = decisionRecord.shipOpenQuestion({ issue: num, url: info.url, labels: info.labels, pair });
     if (f) findings.push(f);
   }
-  return decisionRecord.shipDecisionRow({ findings, unread, door, answeredBy });
+  const row = decisionRecord.shipDecisionRow({ findings, unread, door, answeredBy });
+  if (row.class === SELF_CLEARING && unread.some((n) => named.includes(n))) {
+    row.detail += '. A number that is no issue here comes from a closing keyword in a commit message: reword that commit';
+  }
+  return row;
+}
+
+/** Every issue number the message about to land would close, by GitHub's closing keywords (#847, #854). */
+function shipMessageClosers(repoAbs, target, branch, closeIssues, refsIssues, opts) {
+  const message = opts.message
+    ? squash.spliceCloses(opts.message, closeIssues, refsIssues, [])
+    : buildSquashMessage(repoAbs, target, branch, closeIssues, refsIssues);
+  return squash.closingKeywordNumbers(message);
 }
 
 /** `holds:` from a parsed descriptor, as a list of label names — anything malformed reads as none. */
@@ -13070,11 +13088,9 @@ function shipHoldCheck(repoAbs, gh, closing, referenced, declaredHolds) {
  */
 function shipLandingClosers(repoAbs, target, branch, closeIssues, refsIssues, opts, declaredHolds) {
   if (!declaredHolds.length) return closeIssues;
-  const message = opts.message
-    ? squash.spliceCloses(opts.message, closeIssues, refsIssues, [])
-    : buildSquashMessage(repoAbs, target, branch, closeIssues, refsIssues);
   const kept = new Set(refsIssues);
-  return [...new Set([...closeIssues, ...squash.closingKeywordNumbers(message).filter((n) => !kept.has(n))])];
+  const named = shipMessageClosers(repoAbs, target, branch, closeIssues, refsIssues, opts).filter((n) => !kept.has(n));
+  return [...new Set([...closeIssues, ...named])];
 }
 
 /** `--dry --json`'s rows for a hold check: the gate, and the advisory row when there is something to say. */
@@ -14835,7 +14851,8 @@ function cmdShipDryJson(opts) {
   // --direct paths. A batch member passes no human door: the batch has no per-member 🚢 clause to
   // name the person on, so such a member lands serially through the door instead.
   const decisionJson = shipDecisionCheck(repoAbs, gh, sess.issues,
-    opts._batchMember ? null : shipDoor(opts, repoAbs, sess.issues), opts.answeredBy);
+    opts._batchMember ? null : shipDoor(opts, repoAbs, sess.issues), opts.answeredBy,
+    shipMessageClosers(repoAbs, target, sess.branch, closeIssues, refsIssues, opts)); // #854
   if (decisionJson) {
     checks.push({ name: decisionRecord.SHIP_DECISION_ROW, ok: decisionJson.ok, class: decisionJson.class, detail: decisionJson.detail,
       ...(decisionJson.findings.length ? { questions: decisionJson.findings.map((f) => ({ issue: f.issue, url: f.url, verdict: f.verdict, clear: f.clear })) } : {}) });
@@ -16234,7 +16251,8 @@ function cmdShip(argv) {
 
   // #695: an open needs-decision on any carried issue refuses before the push — the same producer as
   // --dry --json, read now, whatever the coordinator read earlier in its pass.
-  const decisionResult = shipDecisionCheck(repoAbs, gh, sess.issues, shipDoor(opts, repoAbs, sess.issues), opts.answeredBy);
+  const decisionResult = shipDecisionCheck(repoAbs, gh, sess.issues, shipDoor(opts, repoAbs, sess.issues), opts.answeredBy,
+    shipMessageClosers(repoAbs, target, sess.branch, closeIssues, refsIssues, opts)); // #854
   const decisionOk = !decisionResult || decisionResult.ok;
   if (decisionResult) {
     checks.push([decisionOk ? '✓' : '✗', decisionRecord.SHIP_DECISION_ROW, decisionResult.detail]);
@@ -18161,7 +18179,7 @@ function cmdShipBatch(opts) {
     // flight stops it here. A held batch is discarded so the next build leaves that member out.
     // #850: and so does a question opened in that window — the merge would take the owner's decision.
     const hold = shipBatchHoldCheck(repoAbs, doc, trunkNow, existing);
-    const decision = hold && !hold.ok ? null : shipBatchDecisionCheck(repoAbs, existing, opts);
+    const decision = hold && !hold.ok ? null : shipBatchDecisionCheck(repoAbs, trunkNow, existing, opts);
     const stop = hold && !hold.ok ? { step: 'declared-hold', detail: hold.detail, found: hold.holds.length > 0, which: 'the held one' }
       : decision && !decision.ok ? { step: 'open-decision', detail: decision.detail, found: decision.findings.length > 0, which: 'the one with the open question' }
         : null;
@@ -18397,14 +18415,18 @@ function shipBatchHoldCheck(repoAbs, doc, base, existing) {
  * each member carries, closing and Refs alike: its claims, or the branch's own issue numbers when this
  * machine holds none (a hand-off member). That is the set the member's own gate reads, so a member
  * stopped here is left out by the rebuild too. No human door: a batch never passes it.
+ * #854: and every issue the batch's commits close — each commit is the message a member's own gate
+ * composed, so both reads see the same set.
  */
-function shipBatchDecisionCheck(repoAbs, existing, opts) {
+function shipBatchDecisionCheck(repoAbs, base, existing, opts) {
   const st = state.loadState();
   const issues = existing.members.flatMap((m) => {
     const claimed = resolveShipSession(st, repoAbs, { branch: m.branch, session: opts.session, sessionName: opts.sessionName }).issues;
     return claimed.length ? claimed : shipguard.branchIssueNumbers(m.branch);
   });
-  return shipDecisionCheck(repoAbs, isGhUsable(repoAbs), [...new Set(issues)]);
+  const log = git.git(['log', '--format=%B', `${base}..${existing.sha}`], repoAbs);
+  if (!log.ok) return { ok: false, findings: [], detail: `the batch's commits could not be read, so an open needs-decision cannot be ruled out: ${git.gitFailureLine(log.stderr)}` };
+  return shipDecisionCheck(repoAbs, isGhUsable(repoAbs), [...new Set(issues)], null, null, squash.closingKeywordNumbers(log.stdout));
 }
 
 /**
