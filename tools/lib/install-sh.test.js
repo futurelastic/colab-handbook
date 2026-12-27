@@ -63,6 +63,7 @@ const NOT_IN_NEXT = {
   'release-notes': 'release-time tool',
   'release-status': 'release-time report across tag-gated repos',
   template: 'optional per-repo copy, pointed to by §9 adoption, not by machine setup',
+  coauthor: 'run by a session before a commit, and only on a desk several people share — needs a desk-specific command, so there is nothing to run at setup (#793)',
   config: 'register writes the one config key a new machine needs',
   factory: 'per-repo read of trunk\'s factories file, used by claims and hand-offs — nothing to set up (#743)',
 };
