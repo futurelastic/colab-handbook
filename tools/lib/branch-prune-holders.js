@@ -227,7 +227,7 @@ function registeredClones() {
   return [...new Set([...repos, ...listed].filter((p) => p.trim()).map((p) => {
     const full = home(p);
     // A relative entry names a different directory from each place the command runs in.
-    if (!path.isAbsolute(full)) throw new UserError(`the registered clone "${p}" is not a full path, so the clones on this machine are not known and nothing is deleted — fix it in ${state.CONFIG_FILE} or ${path.join(state.COLAB_DIR, 'repos.txt')}`);
+    if (!path.isAbsolute(full)) throw new UserError(`the registered clone "${p}" is not a full path, so the clones on this machine are not known and nothing is deleted — fix it in ${state.CONFIG_FILE} or ${path.join(state.COLAB_DIR, 'repos.txt')}, then check with \`colab register --list\``);
     return path.resolve(full);
   }))];
 }
