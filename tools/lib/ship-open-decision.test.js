@@ -9,7 +9,8 @@
  * Pinned here: the dry JSON row fails and a real ship lands nothing; a question answered through
  * `colab decision --record` ships; over the both-labels pair the time-ordered rule decides (a newer
  * ask refuses, an interrupted write ships); `--refs` issues are read too; the human door passes the
- * row only with `--answered-by`, and the 🚢 comment names the person.
+ * row only with `--answered-by`, and the 🚢 comment names the person. #850: a staged `--batch` reads
+ * the label again before it lands.
  *
  * Real CLI, real repo, real bare `origin`; `gh` is a node stub whose issue answers come from a state
  * file each test writes (the ship-github-branch-ci.test.js stub, copied rather than shared, as the
@@ -71,7 +72,7 @@ process.stderr.write('fixture gh: refusing ' + a.join(' ') + '\\n');
 process.exit(1);
 `;
 
-function fixture() {
+function fixture(extra = '') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-ship-open-decision-'));
   TMP.push(root);
   const origin = path.join(root, 'origin.git');
@@ -89,7 +90,7 @@ function fixture() {
   g(work, 'config', 'core.hooksPath', path.join(root, '.nohooks'));
   g(work, 'remote', 'add', 'origin', origin);
   fs.mkdirSync(path.join(work, '.github', 'workflows'), { recursive: true });
-  fs.writeFileSync(path.join(work, '.github', 'project.yml'), YML);
+  fs.writeFileSync(path.join(work, '.github', 'project.yml'), YML + extra);
   fs.writeFileSync(path.join(work, '.github', 'workflows', 'ci.yml'), 'name: CI\non: [push]\njobs: {}\n');
   fs.writeFileSync(path.join(work, 'f.js'), 'base\n');
   g(work, 'add', '-A');
@@ -119,7 +120,7 @@ function branch(fx, name, nums) {
   fx.g(fx.work, 'branch', name);
   assert.strictEqual(colab(fx, ['claim', ...nums.map(String), '--branch', name, '--repo', fx.work]).code, 0);
   fx.g(fx.work, 'checkout', '-q', name);
-  fs.writeFileSync(path.join(fx.work, 'g.js'), `module.exports = ${nums[0]};\n`);
+  fs.writeFileSync(path.join(fx.work, `g${nums[0]}.js`), `module.exports = ${nums[0]};\n`);
   fx.g(fx.work, 'add', '-A');
   fx.g(fx.work, 'commit', '-q', '-m', `fix: change (${nums.map((n) => '#' + n).join(' ')})`);
   fx.g(fx.work, 'push', '-q', 'origin', name);
@@ -224,4 +225,74 @@ test('#695 the human door passes the row only WITH --answered-by, and the 🚢 c
   const comment = fx.ghCalls().find((a) => a[0] === 'issue' && a[1] === 'comment' && a[2] === '89' && /🚢 Shipped/.test(a[4] || ''));
   assert.ok(comment, 'a 🚢 comment was posted on #89');
   assert.match(comment[4], /open needs-decision on #89 passed by the human door \(#695\): decided by Ada/);
+});
+
+/** Two members staged into a batch whose combined run is green; `args` lands it. */
+function stagedBatch(nums = [[92], [93]]) {
+  const fx = fixture('ship-batch: 2\nship-batch-wait: 0\n');
+  const names = nums.map((n) => `fix/batch-${n.join('-')}`);
+  names.forEach((name, i) => branch(fx, name, nums[i]));
+  const args = ['ship', '--batch', names.join(','), '--repo', fx.work];
+  const refs = () => fx.g(fx.origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/ship-batch/');
+  const head = () => fx.g(fx.origin, 'rev-parse', 'main');
+  return { fx, names, args, refs, head, stage: () => {
+    const built = colab(fx, args);
+    assert.notStrictEqual(refs(), '', `a batch is staged: ${built.out}${built.err}`);
+  } };
+}
+
+test('#850 --batch: a question opened after staging stops the landing and discards the batch; --dry changes nothing', () => {
+  const b = stagedBatch();
+  b.stage();
+  b.fx.setIssues({ 93: { labels: ['needs-decision'] } });
+  const before = b.head();
+  const staged = b.refs();
+  const dryLand = colab(b.fx, [...b.args, '--dry']);
+  assert.strictEqual(dryLand.code, 1, dryLand.out + dryLand.err);
+  assert.strictEqual(b.refs(), staged, '--dry deletes nothing');
+  assert.strictEqual(b.head(), before);
+  const land = colab(b.fx, b.args);
+  assert.strictEqual(land.code, 3, land.out + land.err);
+  assert.match(land.out, /does not land — #93 /);
+  assert.strictEqual(b.head(), before, 'nothing landed');
+  assert.strictEqual(b.refs(), '', 'the batch is discarded');
+  // the rebuild leaves that member out
+  const rebuild = colab(b.fx, b.args);
+  assert.match(rebuild.out, /✗ +fix\/batch-93 /, rebuild.out + rebuild.err);
+  assert.match(rebuild.out, /✓ +fix\/batch-92 /, rebuild.out + rebuild.err);
+});
+
+test('#850 --batch: a member that only references the issue (Refs #N) is read too', () => {
+  const b = stagedBatch([[92], [93, 94]]);
+  b.fx.setIssues({ 94: { labels: ['tracking'] } });
+  b.stage();
+  assert.match(b.fx.g(b.fx.origin, 'log', '--format=%B', `main..${b.refs()}`), /Refs #94/, 'fixture: #94 is referenced, not closed');
+  b.fx.setIssues({ 94: { labels: ['tracking', 'needs-decision'] } });
+  const before = b.head();
+  const land = colab(b.fx, b.args);
+  assert.strictEqual(land.code, 3, land.out + land.err);
+  assert.match(land.out, /does not land — #94 /);
+  assert.deepStrictEqual([b.head(), b.refs()], [before, ''], 'nothing landed, batch discarded');
+});
+
+test('#850 --batch: an issue the tracker cannot return refuses and keeps the batch', () => {
+  const b = stagedBatch();
+  b.stage();
+  b.fx.setIssues({ 93: 'fail' });
+  const before = b.head();
+  const staged = b.refs();
+  const land = colab(b.fx, b.args);
+  assert.strictEqual(land.code, 3, land.out + land.err);
+  assert.match(land.out, /could not read #93 /);
+  assert.deepStrictEqual([b.head(), b.refs()], [before, staged], 'nothing landed, batch kept');
+});
+
+test('#850 --batch: with a recorded decision the staged batch lands', () => {
+  const b = stagedBatch();
+  b.stage();
+  b.fx.setIssues({ 93: { labels: ['decision-recorded'], comments: [recorded(T1)] } });
+  const land = colab(b.fx, b.args);
+  assert.strictEqual(land.code, 0, land.out + land.err);
+  assert.match(b.fx.g(b.fx.origin, 'log', '--format=%B', '-2', 'main'), /Closes #93/);
+  assert.strictEqual(b.refs(), '');
 });

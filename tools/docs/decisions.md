@@ -88,7 +88,12 @@ the tracker could not return fails the row `SELF_CLEARING`; with `gh` unusable t
 A person may take the decision at the ship's human door, and only with a name: an open door plus
 `--answered-by <name>` passes the row, and the 🚢 / ✅ comment says the question was passed by the human
 door and names that person. A door with no name does not pass it, and a `--batch` member never passes it
-— land that member serially through the door. Measured: on an `auto-trunk` repo, `--reopen` restored
+— land that member serially through the door.
+
+A staged batch is read again before it lands (#850): the same reading, over every issue each member
+carries, because its combined run leaves time to ask. An open question stops the landing as a declared
+hold does — the batch is discarded, nothing lands, and the rebuild leaves that member out. An issue the
+tracker could not return refuses and keeps the batch. Measured: on an `auto-trunk` repo, `--reopen` restored
 `needs-decision` and the same ship pass landed the branch 22 minutes later, with every row green; the
 coordinator had read the thread before the reopen. The reference reading is `shipOpenQuestion` and
 `shipDecisionRow` in `tools/lib/decision-record.js`, fed by the same `decisionPairFor` that
