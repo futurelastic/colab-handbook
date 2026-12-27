@@ -47,6 +47,12 @@ function parseDays(value) {
  * `branches.prune-after:`, a flow map under another key, `branches_prune_after:`, `prune-after-days:`.
  */
 const PRUNE_KEY = /prune[-_ ]?after[\w-]*["']?\s*:/i;
+/**
+ * #858: the same attempt written without a colon. Only where a key stands — the start of a line, with
+ * an optional `branches` prefix — and only when what follows looks like a setting (`=`, a number, or
+ * nothing), so prose that mentions pruning stays "not set".
+ */
+const PRUNE_NO_COLON = /^\s*(?:-\s+)?["']?(?:branch(?:es)?[-_./\s]?)?(?:prune[-_ ]?after[\w-]*["']?\s*=|prune[-_]?after[\w-]*["']?(?:\s+["']?-?\d|$))/i;
 
 /**
  * `branches: prune-after: <N>d` from the text of one project.yml (#855) → `{ days, problem }`.
@@ -78,9 +84,12 @@ function readPruneAfter(text) {
       continue;
     }
     // a value on the `branches:` line itself keeps its own message, below
-    if (PRUNE_KEY.test(line) && !/^["']?branches["']?\s*:/.test(line)) return bad(at, 'prune-after is read only as an indented key under "branches:"');
+    const listed = inBlock && /^-(\s|$)/.test(line); // has its own message, below
+    if (!listed && (PRUNE_KEY.test(line) || PRUNE_NO_COLON.test(line)) && !/^["']?branches["']?\s*:/.test(line)) {
+      return bad(at, 'prune-after is read only as an indented key under "branches:", written "prune-after: <N>d"');
+    }
     if (/^\s/.test(line)) continue;
-    if (inBlock && /^-(\s|$)/.test(line)) return bad(at, 'branches: is a map, not a list');
+    if (listed) return bad(at, 'branches: is a map, not a list');
     inBlock = false;
     const head = line.match(/^["']?branches["']?\s*:\s*(.*)$/);
     if (!head) continue;
