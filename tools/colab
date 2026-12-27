@@ -19391,7 +19391,7 @@ function cmdBranches(argv) {
   const finished = rows.filter((r) => r.verdict === 'delete');
   const forPerson = rows.filter((r) => r.verdict === 'review');
   const kept = rows.filter((r) => r.verdict === 'keep');
-  const { clones, missing, stateRead } = facts.holders;
+  const { clones, missing, notRead, stateRead } = facts.holders;
   const scope = `Only this machine's worktrees were read, in the ${clones.length} clone(s) of this repository that colab knows: ${clones.join(', ')}. `
     + 'A clone colab does not know is not read — `colab register <path>` it. '
     + (ctx.keepFile !== null
@@ -19408,6 +19408,7 @@ function cmdBranches(argv) {
   if (engine !== 'github') print(`! the ${engine} forge records no close reason, so no branch can be judged finished`);
   if (unmatched.length) print(`! keep file: ${unmatched.length} line(s) match no remote branch, so they hold nothing: ${unmatched.map((e) => `${e.text} (line ${e.line})`).join(', ')}`);
   if (missing.length) print(`! registered, but no git repository there, so no worktree was read: ${missing.join(', ')}`);
+  if (notRead.length) print(`! repos.txt line(s) of the form owner/name are the audit's remote entries, not folders, so no worktree was read for: ${notRead.join(', ')} — if one is a clone on this machine, write its full path`);
   if (!stateRead) print('! this machine has no colab state file, so no claim or worktree record was read');
   if (!opts.apply) list('finished — would delete', finished);
   list('for a person', forPerson);

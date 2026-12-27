@@ -182,6 +182,13 @@ function namingIndex(stdout) {
   return index;
 }
 
+/**
+ * The key a held branch is stored and looked up by: without letter case. A disk that ignores case
+ * lets a worktree be switched to `feat/A-1` when the branch is `feat/a-1`, and git reports the typed
+ * name (#851). Where the disk keeps both apart, one holder keeps both.
+ */
+const heldKey = (branch) => branch.toLowerCase();
+
 const keep = (code, why) => ({ verdict: 'keep', code, why });
 const review = (code, why) => ({ verdict: 'review', code, why });
 
@@ -206,7 +213,8 @@ function localVerdict(name, facts) {
 
   const h = facts.holders;
   if (!h) return keep('holders-unread', 'claims and worktrees were not read');
-  if (h.worktreeBranches.has(name)) return keep('worktree', `checked out or recorded as a worktree on this machine (${h.worktreeBranches.get(name)})`);
+  const held = h.worktreeBranches.get(heldKey(name));
+  if (held !== undefined) return keep('worktree', `checked out or recorded as a worktree on this machine (${held})`);
   if (h.detachedShas.has(facts.heads.get(name))) return keep('worktree', 'a detached worktree on this machine is at its tip');
   for (const n of nums) {
     if (facts.claimLocks.has(n)) return keep('claimed', `claim lock refs/heads/claim/${n} on the remote`);
@@ -223,7 +231,7 @@ function localVerdict(name, facts) {
  * facts: {
  *   defaultBranch, heads: Map name → sha, claimLocks: Set, claimRefs: [name],
  *   protectedNames: Map name → why, keepNames: Set | null,
- *   holders: { worktreeBranches: Map name → where, detachedShas: Set, localClaims: Set },
+ *   holders: { worktreeBranches: Map heldKey(name) → where, detachedShas: Set, localClaims: Set },
  *   issues: { ok, code?, why?, map: Map n → { kind: 'issue'|'pr'|'missing', state, stateReason, closedAt, labels, labelsComplete } },
  *   prs: { ok, why?, heads: Set, bases: Set },
  *   protection: { ok, why?, names: Set },
@@ -316,5 +324,5 @@ function restoreCommand(bundle, remote, branch, sha) {
 
 module.exports = {
   DEFAULT_DAYS, MIN_DAYS, MAX_ISSUE_NUMBER, KEPT_PREFIXES, KEPT_NAMES,
-  parseDays, readPruneAfter, resolveWait, parseKeepFile, parseLsRemote, namingIndex, localVerdict, classify, judgeReadback, shellQuote, restoreCommand,
+  heldKey, parseDays, readPruneAfter, resolveWait, parseKeepFile, parseLsRemote, namingIndex, localVerdict, classify, judgeReadback, shellQuote, restoreCommand,
 };

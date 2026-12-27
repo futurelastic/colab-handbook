@@ -53,6 +53,16 @@ local fact is "holds" or "stop", never "skip":
   clone, from where the path really leads. git walks up past a damaged `.git` and answers for the
   repository around it, so its answer must be for the one found on disk. The checkout is checked
   again before each group's fetch.
+- **Names and paths are read as the disk reads them** (#851):
+  - A held branch name is compared without letter case. A disk that ignores case lets a worktree be
+    on `feat/A-1` when the branch is `feat/a-1`, and git reports the typed name. Where the disk keeps
+    the two apart, one holder keeps both.
+  - A `..` in a registered or recorded path goes up from where the links before it lead.
+  - On macOS a path under `/System/Volumes/Data` is the directory without that prefix.
+  - A `repos.txt` line of the form `owner/name` is not read as a folder, so a relative `folder/clone`
+    is not either. The output names every such line.
+  - A directory with those names and no `.git` still stops the run. The message says which names it
+    holds, since a damaged clone and a plain folder look the same.
 - **Another repository is only what two histories prove**, by sharing no first commit. A different
   address proves nothing (rename, transfer, alias, mirror). A shallow clone or one with no commit
   proves nothing either, so it holds. So does one with the same `owner/name`, or with no remote.
