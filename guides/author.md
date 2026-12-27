@@ -102,9 +102,15 @@ Gate:     <the repo's gate> → <pass | fail> · branch CI <sha7>: <green | none
 Human verify: <row added | none>
 Plan:     <path present | rung 0 because <reason>>
 Claims:   <issues still held>
+Bug-cause: <bug issues only>
+Caused-by: <bug issues only>
+Missed-by: <bug issues only>
 ```
 
 - A box you cannot tick is reported missing, never forced true.
+- **The last three lines are only for a carried issue labelled `bug`,** one set for each such
+  issue; with none, leave all three out. Take the values and the rules for writing them from
+  [A bug fix states its cause](../skills/code-wrap/handoff-last-word.md#a-bug-fix-states-its-cause-860).
 - **Unfinished claimed work is not a hand-off.** "The rest is follow-up" is not a blocker; a
   named outside blocker is.
 - Follow-ups a person asked for in the session are theirs; ones you raised yourself say so and
