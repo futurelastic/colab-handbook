@@ -1914,3 +1914,184 @@ test('#835 concurrency: a run that can never cut does not take the pending place
     assert.strictEqual(group('workflow_dispatch', {}, { ref: 'fix/x' }), '-dry-fix/x', label);
   }
 });
+
+// ---- #849: a head release.final-spacing holds back is waited for ------------------------------------
+
+const SEND = 'Start the wait for the final spacing (#849)';
+const SLEEP = 'Sleep until the spacing ends, then cut again';
+const DECIDE_WORK = 'Decide whether this run has work';
+
+/**
+ * A workflow expression, evaluated. The operators these use (`&&`, `||`, `==`, `!=`) mean the same in
+ * JavaScript on the values they see here; `format` and `startsWith` are handed in.
+ */
+function evalExpr(expr, ctx) {
+  const scope = {
+    github: {}, inputs: {}, env: {}, steps: {}, needs: {}, ...ctx,
+    format: (s, a) => s.replace('{0}', a),
+    startsWith: (a, b) => String(a === undefined ? '' : a).startsWith(b),
+  };
+  return new Function(...Object.keys(scope), `return (${expr});`)(...Object.values(scope));
+}
+/** The `if:` of the step (or job line) that follows `anchor`. */
+function ifAfter(anchor, text = TEXT) {
+  const at = text.indexOf(anchor);
+  assert.ok(at >= 0, `${anchor} not found`);
+  return /^\s+if: (.+)$/m.exec(text.slice(at))[1];
+}
+
+/** Lifted steps sharing one runner temp dir, one clock (`date`, `sleep`) and one call log. */
+function spacingRunner({ now = 1800000000, colab = '', gh = 'exit 0' } = {}) {
+  const dir = tmpdir('release-auto-wait-');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const clock = path.join(dir, 'clock');
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(clock, `${now}\n`);
+  fs.writeFileSync(log, '');
+  const stubs = {
+    gh: `echo "gh $*" >> "$LOG"; ${gh}`,
+    date: '/bin/cat "$CLOCK"',
+    sleep: 'echo "sleep $1" >> "$LOG"; echo $(( $(/bin/cat "$CLOCK") + $1 )) > "$CLOCK"',
+  };
+  for (const [name, body] of Object.entries(stubs)) fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const stub = path.join(dir, 'colab.js');
+  fs.writeFileSync(stub, colab);
+  return {
+    dir,
+    log: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    verdict: (body) => fs.writeFileSync(path.join(dir, 'cut.json'), JSON.stringify(body)),
+    run(step, env = {}) {
+      const out = path.join(dir, 'output');
+      fs.writeFileSync(out, '');
+      const r = spawnSync('bash', ['-c', stepScript(step)], {
+        cwd: dir, encoding: 'utf8',
+        env: { ...process.env, ...RETRY_ENV, PATH: `${bin}:${process.env.PATH}`, CLOCK: clock, LOG: log, COLAB: stub, RUNNER_TEMP: dir,
+          GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_REPOSITORY: 'o/r', DRY_RUN: 'false', SPACING_WAIT_MAX_MINUTES: '330', ...env },
+      });
+      const o = {};
+      for (const line of fs.readFileSync(out, 'utf8').split('\n')) {
+        const eq = line.indexOf('=');
+        if (eq > 0) o[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return { status: r.status, output: o, stdout: r.stdout, stderr: r.stderr };
+    },
+  };
+}
+const WAIT_CALL = (until) => `gh api --silent -X POST repos/o/r/dispatches -f event_type=release-wait -F client_payload[until]=${until}`;
+const RECUT_CALL = 'gh api --silent -X POST repos/o/r/dispatches -f event_type=release-recut';
+
+test('#849 a green head inside the spacing is cut once the spacing ends — no schedule, no new merge', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const now = 1800000000;
+  const end = now + 420;
+  const colab = `const fs = require('fs'); const a = process.argv.slice(2);
+fs.appendFileSync(process.env.LOG, 'colab ' + a.join(' ') + '\\n');
+const held = Number(fs.readFileSync(process.env.CLOCK, 'utf8')) < ${end};
+process.stdout.write(JSON.stringify(held
+  ? { ok: false, noop: true, created: false, tag: null, heldUntil: new Date(${end} * 1000).toISOString(), checks: [] }
+  : { ok: true, noop: false, created: true, tag: 'v1.2.1', final: true, heldUntil: null, deploy: { healthUrl: 'https://app.example/health', rollback: 'auto' }, checks: [] }));`;
+  const r = spacingRunner({ now, colab });
+
+  // The merge's own CI run: held, so it starts the wait.
+  assert.strictEqual(r.run(CUT, { EVENT: 'workflow_run', RUN_SHA: '' }).output.tag, undefined);
+  assert.strictEqual(r.run(SEND).status, 0);
+  assert.ok(r.log().includes(WAIT_CALL(end)), r.log().join('\n'));
+
+  // The `release-wait` run: no release job, the wait job sleeps past the end and asks for the cut.
+  assert.strictEqual(r.run(DECIDE_WORK, { EVENT: 'repository_dispatch', ACTION: 'release-wait' }).output.work, 'false');
+  const slept = r.run(SLEEP, { UNTIL: String(end) });
+  assert.strictEqual(slept.status, 0, slept.stderr);
+  assert.deepStrictEqual(r.log().slice(-2), ['sleep 450', RECUT_CALL]);
+
+  // The `release-recut` run: an ordinary cut of main's head.
+  assert.strictEqual(r.run(DECIDE_WORK, { EVENT: 'repository_dispatch', ACTION: 'release-recut' }).output.work, 'true');
+  const cutRun = r.run(CUT, { EVENT: 'repository_dispatch', RUN_SHA: '' });
+  assert.deepStrictEqual([cutRun.output.tag, cutRun.output.final], ['v1.2.1', 'v1.2.1']);
+  assert.strictEqual(r.log().filter((l) => l.startsWith('colab ')).pop(), 'colab release cut --auto --json', 'no --sha: main\'s head as it is now');
+  const calls = r.log().length;
+  r.run(SEND);
+  assert.strictEqual(r.log().length, calls, 'nothing held, nothing sent');
+});
+
+test('#849 the wait is started only for a heldUntil: older CLI, no verdict, dry run and "0" send nothing', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const until = '2027-01-15T08:00:00.000Z';
+  for (const [label, verdict, env] of [
+    ['no cut.json (the cut step did not run)', null, {}],
+    ['an older CLI names no field', { ok: false, noop: true }, {}],
+    ['not held', { heldUntil: null }, {}],
+    ['dry run', { heldUntil: until }, { DRY_RUN: 'true' }],
+    ['waiting off', { heldUntil: until }, { SPACING_WAIT_MAX_MINUTES: '0' }],
+    ['unreadable time', { heldUntil: 'soon' }, {}],
+  ]) {
+    const r = spacingRunner();
+    if (verdict) r.verdict(verdict);
+    const out = r.run(SEND, env);
+    assert.strictEqual(out.status, 0, `${label}: ${out.stderr}`);
+    assert.deepStrictEqual(r.log(), [], label);
+  }
+  const refused = spacingRunner({ gh: 'echo "HTTP 403: Resource not accessible by integration" >&2; exit 1' });
+  refused.verdict({ heldUntil: until });
+  const out = refused.run(SEND);
+  assert.strictEqual(out.status, 0, 'a refused dispatch never fails the release run');
+  assert.match(out.stdout, /::warning::could not start the wait/);
+});
+
+test('#849 the wait sleeps to the end, never under a minute, never past its cap', () => {
+  const now = 1800000000;
+  for (const [label, until, env, seconds] of [
+    ['an ordinary wait, 30 s past the end', now + 420, {}, 450],
+    ['the end already passed (clock skew)', now - 500, {}, 60],
+    ['a day-long spacing: one hop of the cap', now + 86400, {}, 330 * 60],
+    ['a cap edited above the job timeout', now + 86400, { SPACING_WAIT_MAX_MINUTES: '600' }, 340 * 60],
+  ]) {
+    const r = spacingRunner({ now });
+    const out = r.run(SLEEP, { UNTIL: String(until), ...env });
+    assert.strictEqual(out.status, 0, `${label}: ${out.stderr}`);
+    assert.deepStrictEqual(r.log(), [`sleep ${seconds}`, RECUT_CALL], label);
+  }
+  const bad = spacingRunner();
+  const out = bad.run(SLEEP, { UNTIL: 'a[$(id)]' });
+  assert.deepStrictEqual([out.status, bad.log()], [0, []], 'a payload that is not a number is never evaluated');
+});
+
+test('#849 concurrency: the newer wait replaces the older; a run that cuts shares the old group and is never cancelled', () => {
+  const group = /^ {2}group: release-auto\$\{\{ (.+) \}\}$/m.exec(TEXT)[1];
+  const cancel = /^ {2}cancel-in-progress: \$\{\{ (.+) \}\}$/m.exec(TEXT)[1];
+  const read = (github, inputs = {}) => [evalExpr(group, { github, inputs }), evalExpr(cancel, { github, inputs })];
+  const dispatch = (action) => ({ event_name: 'repository_dispatch', ref_name: 'main', event: { action } });
+  assert.deepStrictEqual(read(dispatch('release-wait')), ['-wait', true]);
+  assert.deepStrictEqual(read(dispatch('release-recut')), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'schedule', ref_name: 'main', event: {} }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_dispatch', ref_name: 'main', event: {} }, { dry_run: false }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_run', ref_name: 'main', event: { action: 'completed', workflow_run: { conclusion: 'success', event: 'push' } } }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_dispatch', ref_name: 'fix-x', event: {} }), ['-dry-fix-x', false]);
+});
+
+test('#849 wiring: the recut run cuts and does nothing else; only a release-wait run sleeps', () => {
+  assert.match(TEXT, /^ {2}repository_dispatch:\n {4}types: \[release-wait, release-recut\]\n/m);
+  assert.match(TEXT, /^ {2}SPACING_WAIT_MAX_MINUTES: "330"$/m);
+  // The two event facts the lifted steps are handed by hand above.
+  assert.match(TEXT, /^ {10}ACTION: \$\{\{ github\.event\.action \}\}$/m);
+  assert.match(TEXT, /^ {6}UNTIL: \$\{\{ github\.event\.client_payload\.until \}\}$/m);
+  const recut = {
+    github: { event_name: 'repository_dispatch', event: { action: 'release-recut' } },
+    env: { RETRY_RUN: 'false', DRY_RUN: 'false' },
+    steps: { gate: { outputs: { cut: 'true' } }, promote: { outputs: {} }, heavy: { outputs: {} } },
+    needs: { decide: { outputs: { retry: '' } } },
+  };
+  assert.strictEqual(evalExpr(ifAfter(`- name: ${CUT}`), recut), true, 'the cut step runs on release-recut');
+  for (const step of ['Promote unattended (colab promote --auto)', 'Heavy lane green at the candidate?', FIN]) {
+    assert.strictEqual(evalExpr(ifAfter(`- name: ${step}`), recut), false, `${step} stays off`);
+  }
+  assert.doesNotMatch(TEXT.slice(TEXT.indexOf(`- name: ${SEND}`), TEXT.indexOf('run: |', TEXT.indexOf(`- name: ${SEND}`))), /\bif:/, 'no if: — ci-cure reads conditional steps by name (#694)');
+  const job = TEXT.slice(TEXT.indexOf('\n  wait:\n'));
+  assert.strictEqual(evalExpr(ifAfter('\n  wait:\n'), recut), false);
+  assert.strictEqual(evalExpr(ifAfter('\n  wait:\n'), { github: { event_name: 'repository_dispatch', event: { action: 'release-wait' } } }), true);
+  assert.doesNotMatch(job, /^ {4}needs:|actions\/checkout|secrets\./m);
+  assert.match(job, /^ {4}timeout-minutes: 350 /m);
+  assert.match(job, /contents: write/);
+  // The own copy is public-tool: no final spacing, so no wait.
+  assert.doesNotMatch(OWN, /repository_dispatch:|release-wait/);
+  assert.doesNotMatch(TEXT, /a cron more frequent than daily/, 'the hourly run never cut a held head');
+  assert.match(TEXT, /GitHub starts scheduled runs late and drops many under load/);
+});

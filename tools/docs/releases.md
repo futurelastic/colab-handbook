@@ -133,7 +133,8 @@ current-release read skips them.
 `decide`, has a one-commit checkout and a tag list, and no toolchain. It skips the `release`
 job (and with it npm, deploy and the downloads jobs) on three kinds of run: a CI-fired run at a
 sha that CI failed, a CI-fired run at a sha that already carries a release tag (the cut there is a
-no-op, #443), and an hourly run with nothing to retry (#547). The daily run and every dispatch
+no-op, #443), and an hourly run with nothing to retry (#547). A spacing wait's own run (#849)
+runs `decide` and the `wait` job only. The daily run and every dispatch
 always run the full job, because finalize, promotion and the npm and downloads sweeps are the
 CLI's to rule on, and a dry run proves a fix only by running it (#474). `decide` skips only where
 the full job is provably a no-op: a read it cannot make counts as work. It always concludes
@@ -277,6 +278,21 @@ every gate that does not depend on one:
 - **A minimum spacing between finals.** `release.final-spacing` (default and floor `1h`; longer
   narrows) — a burst of merges deploys at most once per window. Inside it a run is a no-op, and
   the first run after it tags the head, never an older commit.
+  **The release workflow makes that run happen (#849).** When the spacing is the only condition
+  refusing, `release cut --auto --json` names its end (`heldUntil`), and
+  [`templates/release-auto.yml`](../../templates/release-auto.yml) sends itself a
+  `repository_dispatch`: a `wait` job sleeps until then and asks for one more cut of `main`'s head,
+  where CI, spacing, `release-hold` and both grants are read again. A newer wait replaces the older
+  one, so two merges inside one spacing end in one final. A head that is red or still running at
+  that moment is cut by its own CI's completion or the next green merge. A brake beside the spacing
+  starts no wait: after lifting it, start the workflow by hand or wait for the next merge or the
+  daily run. The wait holds a runner; `SPACING_WAIT_MAX_MINUTES: "0"` turns it off. Why:
+  [ADR 849](../../docs/adr/849-wait-out-the-final-spacing.md).
+- **A scheduled run can be hours late, or not run at all.** GitHub starts `schedule` runs late and
+  drops many under load, and promises no upper bound: on one repo an hourly cron started 8 times in
+  about 30 hours, 1 to 6.5 hours apart. So no rule here counts on a schedule to release promptly.
+  The hourly run re-tries only a refused cut (#547) and does **not** cut a head the spacing holds,
+  even when it starts on time; the daily run is the last fallback.
 - **[Hard — gate: colab release cut refuses]** **Deployed in the same run, never by a tag-push workflow.** A tag pushed with `GITHUB_TOKEN`
   starts no `push: tags` run, so a separate deploy-on-tag workflow would never fire for this
   final. [`templates/release-auto.yml`](../../templates/release-auto.yml)'s `deploy` job deploys it

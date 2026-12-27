@@ -905,6 +905,31 @@ test('#446 spacing and an already-final head are no-ops, not refusals', () => {
   assert.strictEqual(refusal(done, 'already-final').ok, false);
 });
 
+test('#849 heldUntil: the end of the spacing, only when the spacing is the one thing refusing', () => {
+  const spacing = rc.spacingVerdict({ finals: [{ name: 'v1.2.0', date: '2026-10-03T11:30:00Z' }], spacingHours: 1, now: NOW });
+  assert.strictEqual(rc.decide(fastFacts({ spacing })).heldUntil, '2026-10-03T12:30:00.000Z');
+  assert.strictEqual(rc.decide(fastFacts()).heldUntil, null, 'not held');
+  for (const [label, over] of [
+    ['head already final', { tagsAtSha: ['v1.2.0'] }],
+    ['red CI', { ci: { ok: false, detail: 'red' } }],
+    ['release-hold', { holds: rc.holdsVerdict([{ number: 12, state: 'OPEN', labels: [{ name: 'release-hold' }] }]) }],
+    ['no grant', { finalGrant: { ok: false, detail: 'reopened' } }],
+    ['ungranted migration', { migrations: { ok: false, paths: ['db/1.sql'], detail: '1 migration file' } }],
+    ['heavy lane pending', { heavy: { ok: false, pending: true, detail: 'running' } }],
+  ]) {
+    const v = rc.decide(fastFacts({ spacing, ...over }));
+    assert.strictEqual(v.ok, false, label);
+    assert.strictEqual(v.heldUntil, null, label);
+  }
+});
+
+test('#849 release-status: a spacing wait run is downstream of the suite, never part of "head is green"', () => {
+  const green = { status: 'completed', conclusion: 'success', event: 'push', createdAt: '2026-10-03T10:00:00Z', updatedAt: '2026-10-03T10:05:00Z' };
+  const wait = { status: 'in_progress', conclusion: null, event: 'repository_dispatch', createdAt: '2026-10-03T10:06:00Z', updatedAt: '2026-10-03T10:06:00Z' };
+  const v = rc.headCandidateVerdict({ candidatesAuto: true, sha: 'abc1234', tagsAtSha: [], owed: 1, runs: [green, wait], promotion: null, now: NOW });
+  assert.strictEqual(v.state, 'untagged', v.detail);
+});
+
 test('#446 the candidate gates still apply: red CI and a destructive migration refuse', () => {
   assert.strictEqual(refusal(rc.decide(fastFacts({ ci: { ok: false, detail: 'red' } })), 'ci-green').ok, false);
   assert.strictEqual(refusal(rc.decide(fastFacts({ schema: { ok: false, detail: 'DROP TABLE' } })), 'schema-additive').ok, false);

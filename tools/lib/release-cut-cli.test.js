@@ -1102,6 +1102,63 @@ test('#446 deploy-tag-fast: inside final-spacing the run is a no-op (exit 0, not
   assert.deepStrictEqual(originTags(fx), ['v1.2.0']);
 });
 
+// ---- #849: a head the spacing holds back names the moment it may be cut ----------------------------
+
+/** Re-date the fixture's only final: `minutes` ago, so a 1h spacing has 60 - minutes left (or none). */
+function ageFinal(fx, minutes) {
+  const at = fx.g('rev-parse', 'v1.2.0^{commit}');
+  const date = new Date(Date.now() - minutes * 60000).toISOString().replace(/\.\d+Z$/, 'Z');
+  fx.g('tag', '-d', 'v1.2.0');
+  execFileSync('git', ['-C', fx.work, 'tag', '-a', 'v1.2.0', at, '-m', 'v1.2.0'], { env: { ...process.env, GIT_COMMITTER_DATE: date } });
+  fx.g('push', '-q', '-f', 'origin', 'refs/tags/v1.2.0');
+  return new Date(Date.parse(date) + 3600000).toISOString();
+}
+
+test('#849 two merges inside one spacing lead to one final, on the newest head, at the moment heldUntil names', () => {
+  const fx = fastFixture();
+  const until = ageFinal(fx, 53);
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.noop, true, JSON.stringify(first.body.checks, null, 2));
+  assert.strictEqual(first.body.heldUntil, until);
+
+  commit(fx, 'b.txt', 'fix: another bug');
+  const second = cut(fx, ['--auto']);
+  assert.strictEqual(second.body.heldUntil, until, 'the second merge waits for the same moment');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'nothing is tagged inside the spacing');
+
+  ageFinal(fx, 61); // the spacing ends
+  const after = cut(fx, ['--auto']);
+  assert.strictEqual(after.code, 0, after.out + after.err);
+  assert.strictEqual(after.body.tag, 'v1.2.1', JSON.stringify(after.body.checks, null, 2));
+  assert.strictEqual(after.body.heldUntil, null);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+  assert.strictEqual(fx.g('rev-parse', 'v1.2.1^{commit}'), fx.g('rev-parse', 'HEAD'), 'the newest head, not the one that was first held');
+  const again = cut(fx, ['--auto']);
+  assert.deepStrictEqual([again.body.noop, again.body.heldUntil], [true, null], 'a late second wait starts no third');
+});
+
+test('#849 the brakes are read at the cut: a release-hold or a reopened grant added during the wait refuses', () => {
+  const HOLD = JSON.stringify([{ number: 12, state: 'OPEN', body: '', title: 'x', labels: [{ name: 'release-hold' }] }]);
+  const REOPENED = JSON.stringify({ ...GRANT_RECORD, comments: [...GRANT_RECORD.comments, { body: '↩ Decision reopened — ruled-by `Operator` · host `box` · 2026-10-03T00:00:00Z', createdAt: '2026-10-03T00:00:00Z', authorAssociation: 'OWNER', author: { login: 'op' } }] });
+  for (const [condition, pull] of [
+    ['release-hold', (fx) => fs.writeFileSync(fx.issuesFile, HOLD)],
+    ['final-grant', (fx) => fs.writeFileSync(path.join(fx.root, 'view-7.json'), REOPENED)],
+  ]) {
+    const fx = fastFixture();
+    ageFinal(fx, 53);
+    assert.ok(cut(fx, ['--auto']).body.heldUntil, `${condition}: the wait begins`);
+    pull(fx);
+    // Still inside the spacing, with the brake: nothing to wait for.
+    assert.strictEqual(cut(fx, ['--auto']).body.heldUntil, null, `${condition}: a brake beside the spacing starts no wait`);
+    ageFinal(fx, 61);
+    const r = cut(fx, ['--auto']);
+    assertRefused(fx, r, condition);
+    assert.strictEqual(r.body.heldUntil, null);
+    assert.deepStrictEqual(originTags(fx), ['v1.2.0'], `${condition}: nothing tagged`);
+  }
+});
+
 // ---- #590: library-fast — the cut is the final, nothing deploys ----------------------------------
 
 const LIB_YML = 'trunk: main\nexposure: released\nproduction: null\ndeploy: none\nstack: node\n' +
