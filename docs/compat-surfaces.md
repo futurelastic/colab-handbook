@@ -174,6 +174,7 @@ gate-hermetic
 solo
 place
 places
+coauthor
 readiness
 blocked
 migration-grant

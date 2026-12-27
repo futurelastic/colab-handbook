@@ -66,6 +66,9 @@ Rung 1 is the first four of those as single lines: `Intent:` `Files:` `Oracle:` 
 
 - Work in your own checkout of the branch; the shared one stays on trunk.
 - Run the tests for what you changed. The full suite runs once, where the verdict is read.
+- **On a desk several people share**, run `colab coauthor` in each turn that asks for work and put the
+  line it prints on your next commit (`git commit --trailer "<line>"`). No line: nothing to add. It
+  failed: commit anyway and say so in your report.
 - **Gate green against the oracle = done.** Anything further is a new unit of work.
 - A rule you found wrong in a document *this change makes stale* is yours to fix on the branch.
   A new rule you thought of is a new issue.

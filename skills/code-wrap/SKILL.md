@@ -272,7 +272,7 @@ reviewing is never yours. **Stop:** label absent after the add ⇒ never create 
 ```sh
 git add <specific deliverable paths>   # NOT git add -A
 git status                             # confirm no local/preview/config files sneak in
-git commit                             # Conventional Commits: type(scope): summary
+git commit                             # type(scope): summary · shared desk: add `colab coauthor`'s line as --trailer
 ```
 
 Conventional-Commit prefix is mandatory — release notes group on it, so an
