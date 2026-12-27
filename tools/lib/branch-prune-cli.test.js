@@ -18,6 +18,8 @@ const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
+const rule = require('./branch-prune.js');
+
 const COLAB = path.resolve(__dirname, '..', 'colab');
 const REAL_GIT = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
 const URL = 'https://github.com/acme/fixture.git';
@@ -328,22 +330,43 @@ test('#848: a dry run names every kind and deletes nothing; --apply then deletes
   assert.deepStrictEqual(Object.keys(section(done.out, 'deleted')).sort(), [...DELETABLE].sort(), done.out);
   assert.deepStrictEqual(remoteHeads(fx), before.filter((l) => !DELETABLE.includes(l.split(' ')[0])), 'only the finished ones are gone');
 
-  // the backup holds EVERY remote branch, the kept ones included
+  // the backup covers EVERY remote branch, the kept ones included: the bundle, or the default branch
   const files = fs.readdirSync(fx.backup).sort();
   const bundle = path.join(fx.backup, files.find((f) => f.endsWith('.bundle')));
   const listFile = path.join(fx.backup, files.find((f) => f.endsWith('.refs.tsv')));
   const inBundle = g(fx.work, ['bundle', 'list-heads', bundle]).split('\n').filter((l) => / refs\/heads\//.test(l)).map((l) => l.replace(' refs/heads/', ' ')).sort();
-  assert.deepStrictEqual(inBundle.map((l) => l.split(' ')[1]).sort(), before.map((l) => l.split(' ')[0]).sort());
-  assert.strictEqual(fs.readFileSync(listFile, 'utf8').trim().split('\n').length, before.length);
+  const rows = listRows(listFile);
+  assert.deepStrictEqual(rows.map((r) => r.name).sort(), before.map((l) => l.split(' ')[0]).sort());
+  assert.deepStrictEqual(rows.filter((r) => r.held === 'bundle').map((r) => r.name).sort(), inBundle.map((l) => l.split(' ')[1]).sort());
+  assert.deepStrictEqual(rows.filter((r) => r.held === 'default').map((r) => r.name).sort(), ['feat/merged-1', 'main']);
 
   // a deleted branch comes back at the same commit, by the printed command, in a fresh clone
   const printed = done.out.split('\n').find((l) => l.trim().startsWith('git fetch ')).trim();
   const restored = /refs\/heads\/(\S+) &&/.exec(printed)[1];
-  const fresh = path.join(fx.root, 'fresh');
-  g(fx.root, ['clone', '-q', fx.origin, fresh]);
-  execFileSync('sh', ['-c', printed], { cwd: fresh, stdio: 'pipe', env: { ...process.env, ...CLEAN_ENV } });
+  const fresh = cloneMain(fx);
+  restore(fresh, printed);
   assert.strictEqual(shaOf(fx, restored), shas[restored]);
 });
+
+/**
+ * A fresh clone of the default branch only, over `file://`: a clone of a local path copies every
+ * object, so it would hold the branch commits without any backup.
+ */
+function cloneMain(fx, name = 'fresh', extra = []) {
+  const dir = path.join(fx.root, name);
+  g(fx.root, ['clone', '-q', '--single-branch', '--branch', 'main', ...extra, `file://${fx.origin}`, dir]);
+  return dir;
+}
+const restore = (cwd, command) => execFileSync('sh', ['-c', command], { cwd, stdio: 'pipe', env: { ...process.env, ...CLEAN_ENV } });
+
+/** The backup the run wrote: `{ bundle: path | undefined, listFile }`. */
+function backupFiles(fx) {
+  const files = fs.readdirSync(fx.backup);
+  const at = (end) => { const f = files.find((x) => x.endsWith(end)); return f && path.join(fx.backup, f); };
+  return { bundle: at('.bundle'), listFile: at('.refs.tsv') };
+}
+const listRows = (listFile) => fs.readFileSync(listFile, 'utf8').split('\n').filter((l) => l && !l.startsWith('#'))
+  .map((l) => { const [sha, name, fate, held] = l.split('\t'); return { sha, name, fate, held }; });
 
 /** Two finished branches, the common base of the failure tests. */
 function twoFinished() {
@@ -498,6 +521,125 @@ test('#848 point 2: a missing, unreadable or empty keep file stops the run', () 
     assert.match(r.err, /keep file .* nothing is deleted/, file);
     assert.deepStrictEqual(remoteNames(fx), BOTH, file);
   }
+});
+
+/* ---- #856: the bundle leaves out what the default branch holds ---- */
+
+/** `feat/a-1` merged without a squash (wholly on main), `feat/b-2` squashed; main has moved past both. */
+function oneEach() {
+  const fx = fixture();
+  pushBranch(fx, 'feat/a-1');
+  g(fx.work, ['merge', '-q', '--ff-only', 'feat/a-1']);
+  issues(fx, { 1: closed() });
+  commit(fx, 'chore: main moves on', 35);
+  g(fx.work, ['push', '-q', 'origin', 'main']);
+  finished(fx, 'feat/b-2', [2]);
+  return fx;
+}
+const printedCommand = (out) => out.split('\n').find((l) => /^ {2}git (fetch|push) /.test(l)).trim();
+
+test('#856: the bundle holds only what main does not; each deleted branch restores in a fresh clone of main', () => {
+  const fx = oneEach();
+  const shas = { 'feat/a-1': shaOf(fx, 'feat/a-1'), 'feat/b-2': shaOf(fx, 'feat/b-2') };
+  const main = shaOf(fx, 'main');
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+  assert.match(r.out, /all 3 branches: .*\.bundle \(1 in the bundle, 2 on main\)/);
+
+  const { bundle, listFile } = backupFiles(fx);
+  assert.strictEqual(fs.readFileSync(listFile, 'utf8').split('\n')[0], `# default branch main at ${main}`);
+  assert.deepStrictEqual(listRows(listFile).map((x) => [x.name, x.fate, x.held]).sort(), [
+    ['feat/a-1', 'delete', 'default'], ['feat/b-2', 'delete', 'bundle'], ['main', 'keep', 'default']]);
+  assert.deepStrictEqual(g(fx.work, ['bundle', 'list-heads', bundle]).split('\n').map((l) => l.split(' ')[1]).filter((n) => n.startsWith('refs/')), ['refs/heads/feat/b-2']);
+
+  // the first deleted branch is wholly on main, so the printed command is the push alone
+  const printed = printedCommand(r.out);
+  assert.match(printed, /^git push origin [0-9a-f]{40}:refs\/heads\/feat\/a-1$/);
+  assert.match(r.out, new RegExp(`wholly on main \\(this one is feat/a-1\\), in a full clone that contains ${main}`));
+
+  const fresh = cloneMain(fx);
+  assert.throws(() => g(fresh, ['cat-file', '-e', shas['feat/b-2']]), 'the clone of main does not have the branch commits');
+  restore(fresh, printed);
+  restore(fresh, rule.restoreCommand(bundle, 'origin', 'feat/b-2', shas['feat/b-2']));
+  assert.strictEqual(shaOf(fx, 'feat/a-1'), shas['feat/a-1']);
+  assert.strictEqual(shaOf(fx, 'feat/b-2'), shas['feat/b-2']);
+});
+
+test('#856: the printed command of a branch that is in the bundle fetches from it', () => {
+  const fx = twoFinished();
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(printedCommand(r.out), /^git fetch \S+\.bundle refs\/heads\/feat\/a-1 && git push origin [0-9a-f]{40}:refs\/heads\/feat\/a-1$/);
+  assert.match(r.out, /Restore one branch from the bundle/);
+});
+
+test('#856: every branch on the default branch — no bundle, the run completes and the list restores', () => {
+  const fx = fixture();
+  pushBranch(fx, 'feat/a-1');
+  g(fx.work, ['merge', '-q', '--ff-only', 'feat/a-1']);
+  g(fx.work, ['push', '-q', 'origin', 'main']);
+  issues(fx, { 1: closed() });
+  const sha = shaOf(fx, 'feat/a-1');
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /backup verified — all 2 branches are on main, so there is no bundle/);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+  assert.strictEqual(backupFiles(fx).bundle, undefined);
+  assert.deepStrictEqual(listRows(backupFiles(fx).listFile).map((x) => x.held), ['default', 'default']);
+  restore(cloneMain(fx), printedCommand(r.out));
+  assert.strictEqual(shaOf(fx, 'feat/a-1'), sha);
+});
+
+test('#856: a damaged bundle stops the run, also where `git bundle verify` passes it', () => {
+  const fx = twoFinished();
+  // one byte changed inside the pack: the header, which is all `verify` reads, stays whole
+  shimGit(fx, `if (has('bundle', 'create')) { spawnSync(REAL, args, { stdio: 'inherit' }); const f = args[args.indexOf('create') + 1]; const b = fs.readFileSync(f); b[b.length - 30] ^= 0xff; fs.writeFileSync(f, b); process.exit(0); }`);
+  stops(fx, /did not verify \(unpacking it/, 'a damaged pack');
+  const { bundle } = backupFiles(fx);
+  g(fx.work, ['bundle', 'verify', bundle]); // passes: the unpack is what found it
+});
+
+test('#856: the scratch repository is filled by a real fetch of the default branch, which may fail', () => {
+  const fx = twoFinished();
+  shimGit(fx, "if (args.includes('fetch') && args.includes('protocol.version=2')) { process.stderr.write('fatal: boom\\n'); process.exit(128); }");
+  stops(fx, /reading main into the scratch repository: fatal: boom/, 'the fetch failed');
+});
+
+test('#856: after the default branch is rewritten, a fresh clone restores neither kind and pushes nothing', () => {
+  const fx = oneEach();
+  const shas = { 'feat/a-1': shaOf(fx, 'feat/a-1'), 'feat/b-2': shaOf(fx, 'feat/b-2') };
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  const { bundle } = backupFiles(fx);
+  const commands = [
+    rule.restoreCommand(null, 'origin', 'feat/a-1', shas['feat/a-1']),
+    rule.restoreCommand(bundle, 'origin', 'feat/b-2', shas['feat/b-2']),
+  ];
+  const rewritten = g(fx.work, ['commit-tree', 'HEAD^{tree}', '-m', 'chore: history rewritten']);
+  g(fx.work, ['push', '-q', '--force', 'origin', `${rewritten}:refs/heads/main`]);
+  const fresh = cloneMain(fx);
+  for (const command of commands) assert.throws(() => restore(fresh, command), command);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+
+  // a clone that still has the old commits can
+  for (const command of commands) restore(fx.work, command);
+  assert.deepStrictEqual(remoteNames(fx), ['feat/a-1', 'feat/b-2', 'main']);
+});
+
+test('#856: a shallow clone of the default branch restores neither kind and pushes nothing', () => {
+  const fx = oneEach();
+  const shas = { 'feat/a-1': shaOf(fx, 'feat/a-1'), 'feat/b-2': shaOf(fx, 'feat/b-2') };
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  const { bundle } = backupFiles(fx);
+  const shallow = cloneMain(fx, 'shallow', ['--depth', '1']);
+  assert.strictEqual(g(shallow, ['rev-parse', '--is-shallow-repository']), 'true');
+  for (const command of [
+    rule.restoreCommand(null, 'origin', 'feat/a-1', shas['feat/a-1']),
+    rule.restoreCommand(bundle, 'origin', 'feat/b-2', shas['feat/b-2']),
+  ]) assert.throws(() => restore(shallow, command), command);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
 });
 
 /* ---- #855: the wait is the repo's setting ---- */
@@ -1435,8 +1577,11 @@ test('#848: no descriptor on the default branch or in the checkout stops the run
 test('#848 point 3: a list of name and commit that was changed or removed after it was written fails the verify', () => {
   for (const [what, edit, message] of [
     ['removed', 'fs.rmSync(f)', /the list could not be read/],
-    ['a line short', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').split('\\n').slice(1).join('\\n'))", /the list names 2 of 3 branches/],
-    ['another commit', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^[0-9a-f]{40}/, '0'.repeat(40)))", /the list does not name/],
+    ['a line short', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').trimEnd().split('\\n').slice(0, -1).join('\\n'))", /the list names 2 of 3 branches/],
+    ['another commit', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/^[0-9a-f]{40}/m, '0'.repeat(40)))", /the list does not name/],
+    ['another default commit', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/at [0-9a-f]{40}/, 'at ' + '0'.repeat(40)))", /the list does not name the commit of main/],
+    ['no mark', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\\tbundle$/m, ''))", /the list does not say where feat\/a-1 is held/],
+    ['in neither: marked as on the default branch', "fs.writeFileSync(f, fs.readFileSync(f, 'utf8').replace(/\\tbundle$/m, '\\tdefault'))", /feat\/a-1 at [0-9a-f]{40} is listed as on main and is not there/],
   ]) {
     const fx = twoFinished();
     // the second scratch repository is the one that reads the backup back
@@ -1489,13 +1634,13 @@ test('#848 point 3: the backup goes to the resolved directory; a path that loops
 test('#848 point 3: a bundle that is already there is never written over', () => {
   const fx = twoFinished();
   const io = require('./branch-prune-io');
-  const list = { heads: new Map([['main', shaOf(fx, 'main')]]) };
+  const list = { defaultBranch: 'main', heads: new Map([['main', shaOf(fx, 'main')], ['feat/b-2', shaOf(fx, 'feat/b-2')]]) };
   const iso = Date.prototype.toISOString;
   Date.prototype.toISOString = () => '2026-01-01T00:00:00.000Z';
   try {
     const { bundle } = io.writeBackup(fx.work, fx.backup, list, new Set());
     const first = fs.statSync(bundle).mtimeMs;
-    const other = { heads: new Map([['other', shaOf(fx, 'feat/a-1')]]) };
+    const other = { defaultBranch: 'main', heads: new Map([['main', shaOf(fx, 'main')], ['other', shaOf(fx, 'feat/a-1')]]) };
     assert.throws(() => io.writeBackup(fx.work, fx.backup, other, new Set()), /already exists — pass --backup with another directory/);
     assert.strictEqual(fs.statSync(bundle).mtimeMs, first, 'the first bundle was not touched');
   } finally { Date.prototype.toISOString = iso; }

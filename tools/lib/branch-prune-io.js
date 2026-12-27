@@ -250,64 +250,105 @@ function scratchRepo(format) {
 
 const objectFormat = (repo) => must(repo, ['rev-parse', '--show-object-format'], 'reading the object format');
 
+const commonDirOf = (repo) => path.resolve(repo, must(repo, ['rev-parse', '--git-common-dir'], 'finding the object store'));
+
+/** The list's first line: the commit a branch must be on to be left out of the bundle. */
+const listHead = (list) => `# default branch ${list.defaultBranch} at ${list.heads.get(list.defaultBranch)}`;
+
 /**
- * Write the bundle of EVERY remote branch at the sha the list gave, plus the name/commit list. The
- * refs are recreated in a scratch repository borrowing this clone's objects, so the bundle holds them
- * as `refs/heads/<name>` — the form the restore command fetches. Never overwrites.
+ * Write the backup of EVERY remote branch at the sha the list gave: the name/commit list, and a bundle
+ * without the commits the default branch holds at the commit read in this run (#856). A branch wholly
+ * on it is in the list only (git would leave it out of the bundle), and when every branch is, there is
+ * no bundle (git refuses an empty one). The refs are recreated in a scratch repository borrowing this
+ * clone's objects, so the bundle holds them as `refs/heads/<name>` — the form the restore command
+ * fetches. Never overwrites. `→ { bundle: path | null, listFile, inBundle: Set name }`
  */
 function writeBackup(repo, dir, list, doomed) {
   const outDir = assertOutsideCheckout(dir);
   fs.mkdirSync(outDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[-:.]/g, '');
   const stem = path.join(outDir, `${path.basename(repo)}-branches-${stamp}-${process.pid}`);
-  const bundle = `${stem}.bundle`;
   const listFile = `${stem}.refs.tsv`;
-  if (holders.lookup(bundle)) throw new UserError(`${bundle} already exists — pass --backup with another directory`);
+  let bundle = `${stem}.bundle`;
+  for (const file of [bundle, listFile]) {
+    if (holders.lookup(file)) throw new UserError(`${file} already exists — pass --backup with another directory`);
+  }
+  const base = list.heads.get(list.defaultBranch);
   const format = objectFormat(repo);
   const { dir: tmp, store } = scratchRepo(format);
+  let inBundle;
   try {
-    const common = path.resolve(repo, must(repo, ['rev-parse', '--git-common-dir'], 'finding the object store'));
-    fs.writeFileSync(path.join(store, 'objects', 'info', 'alternates'), `${path.join(common, 'objects')}\n`);
+    fs.writeFileSync(path.join(store, 'objects', 'info', 'alternates'), `${path.join(commonDirOf(repo), 'objects')}\n`);
     const refs = [...list.heads].map(([name, sha]) => `create refs/heads/${name} ${sha}\n`).join('');
     must(store, ['update-ref', '--stdin'], 'recreating the branches for the backup', { input: refs });
-    must(store, ['bundle', 'create', bundle, '--all'], 'writing the backup bundle');
-    const rows = [...list.heads].map(([name, sha]) => `${sha}\t${name}\t${doomed.has(name) ? 'delete' : 'keep'}`);
-    fs.writeFileSync(listFile, `${rows.join('\n')}\n`, { flag: 'wx' });
+    inBundle = new Set(must(store, ['for-each-ref', `--no-merged=${base}`, '--format=%(refname)', 'refs/heads/'], 'finding the branches with commits of their own')
+      .split('\n').filter(Boolean).map((ref) => ref.slice('refs/heads/'.length)));
+    if (inBundle.size) must(store, ['bundle', 'create', bundle, '--all', '--not', base], 'writing the backup bundle');
+    else bundle = null;
+    const rows = [...list.heads].map(([name, sha]) => `${sha}\t${name}\t${doomed.has(name) ? 'delete' : 'keep'}\t${inBundle.has(name) ? 'bundle' : 'default'}`);
+    fs.writeFileSync(listFile, `${[listHead(list), ...rows].join('\n')}\n`, { flag: 'wx' });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
-  return { bundle, listFile };
+  return { bundle, listFile, inBundle };
 }
 
 /**
- * Read the backup back: `git bundle verify`, then unpack the WHOLE bundle into an empty repository
- * (`verify` alone does not read the pack), then every branch and commit of the list — read from disk
- * — must be in it, and the list must name every branch it was meant to. THROWS otherwise.
- *
- * The repository must SHOW it is empty first: one that can already see the commits (an alternate
- * object store, by any route) never unpacks the pack, so a damaged bundle passes.
+ * Read the backup back, in an empty repository that is given ONLY the default branch at the commit
+ * read in this run, by a real fetch (a clone of a local path copies every object, so it would already
+ * see the branch commits). It must then SHOW it cannot see the commits the bundle should bring: one
+ * that can (an alternate object store, by any route) never unpacks the pack, so a damaged bundle
+ * passes. Then `git bundle verify`, and the WHOLE bundle is unpacked (`verify` alone does not read the
+ * pack). Every branch of the list — read from disk — must be at its commit, from the bundle or on the
+ * default branch, and the list must name every branch it was meant to. THROWS otherwise.
  */
 function verifyBackup(repo, { bundle, listFile }, list) {
-  const bad = (why) => new UserError(`the backup did not verify (${why}) — nothing was deleted; check the disk holding ${bundle}, then re-run \`colab branches prune --apply --backup <dir>\``);
+  const bad = (why) => new UserError(`the backup did not verify (${why}) — nothing was deleted; check the disk holding ${bundle || listFile}, then re-run \`colab branches prune --apply --backup <dir>\``);
+  const base = list.heads.get(list.defaultBranch);
   const { dir: tmp, store } = scratchRepo(objectFormat(repo));
   try {
+    let lines;
+    try { lines = fs.readFileSync(listFile, 'utf8').split('\n').filter(Boolean); } catch (e) { throw bad(`the list could not be read: ${e.message}`); }
+    const rows = new Map(lines.filter((l) => !l.startsWith('#')).map((l) => { const [sha, name, , held] = l.split('\t'); return [name, { sha, held }]; }));
+    if (rows.size !== list.heads.size) throw bad(`the list names ${rows.size} of ${list.heads.size} branches`);
+    if (lines[0] !== listHead(list)) throw bad(`the list does not name the commit of ${list.defaultBranch}`);
+    const inBundle = [];
+    const onDefault = [];
+    for (const [name, sha] of list.heads) {
+      const row = rows.get(name);
+      if (!row || row.sha !== sha) throw bad(`the list does not name ${name} at ${sha}`);
+      if (row.held === 'bundle') inBundle.push({ name, sha });
+      else if (row.held === 'default') onDefault.push({ name, sha });
+      else throw bad(`the list does not say where ${name} is held`);
+    }
+
+    const filled = run(store, ['-c', 'protocol.version=2', '-c', 'protocol.file.allow=always',
+      'fetch', '--quiet', '--no-tags', commonDirOf(repo), `${base}:refs/heads/${list.defaultBranch}`]);
+    if (!filled.ok) throw bad(`reading ${list.defaultBranch} into the scratch repository: ${firstLine(filled)}`);
     const shas = [...new Set(list.heads.values())];
-    const seen = must(store, ['cat-file', '--batch-check'], 'checking the scratch repository', { input: `${shas.join('\n')}\n` }).split('\n');
-    if (seen.filter((l) => l.endsWith(' missing')).length !== shas.length) throw bad('the scratch repository already sees these commits, so reading the bundle back would prove nothing');
+    const missing = new Set(must(store, ['cat-file', '--batch-check'], 'checking the scratch repository', { input: `${shas.join('\n')}\n` })
+      .split('\n').filter((l) => l.endsWith(' missing')).map((l) => l.split(' ')[0]));
+
+    const notThere = (b) => bad(`${b.name} at ${b.sha} is listed as on ${list.defaultBranch} and is not there`);
+    const absent = onDefault.find((b) => missing.has(b.sha));
+    if (absent) throw notThere(absent);
+    must(store, ['update-ref', '--stdin'], 'recreating the branches on the default branch',
+      { input: onDefault.map((b, i) => `create refs/on-default/${i} ${b.sha}\n`).join('') });
+    const off = must(store, ['for-each-ref', `--no-merged=${base}`, '--format=%(refname)', 'refs/on-default/'], 'comparing them with the default branch')
+      .split('\n').filter(Boolean);
+    if (off.length) throw notThere(onDefault[Number(off[0].slice('refs/on-default/'.length))]);
+
+    if (!inBundle.length) return;
+    if (inBundle.some((b) => !missing.has(b.sha))) throw bad('the scratch repository already sees these commits, so reading the bundle back would prove nothing');
+    if (!bundle) throw bad('the list puts branches in a bundle and none was written');
     const verify = run(store, ['bundle', 'verify', bundle]);
     if (!verify.ok) throw bad(`git bundle verify: ${firstLine(verify)}`);
     const fetch = run(store, ['fetch', '--quiet', '--no-tags', bundle, '+refs/heads/*:refs/heads/*']);
     if (!fetch.ok) throw bad(`unpacking it: ${firstLine(fetch)}`);
     const found = new Map(must(store, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/heads/'], 'reading the backup back')
       .split('\n').filter(Boolean).map((l) => { const [ref, sha] = l.split(' '); return [ref.slice('refs/heads/'.length), sha]; }));
-    let rows;
-    try {
-      rows = new Map(fs.readFileSync(listFile, 'utf8').split('\n').filter(Boolean).map((l) => { const [sha, name] = l.split('\t'); return [name, sha]; }));
-    } catch (e) { throw bad(`the list could not be read: ${e.message}`); }
-    if (rows.size !== list.heads.size) throw bad(`the list names ${rows.size} of ${list.heads.size} branches`);
-    for (const [name, sha] of list.heads) {
-      if (rows.get(name) !== sha) throw bad(`the list does not name ${name} at ${sha}`);
-      if (found.get(name) !== sha) throw bad(`the bundle does not hold ${name} at ${sha}`);
+    for (const b of inBundle) {
+      if (found.get(b.name) !== b.sha) throw bad(`the bundle does not hold ${b.name} at ${b.sha}`);
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

@@ -467,12 +467,18 @@ colab branches prune --apply --backup ~/branch-backups
 - **`held.txt`** is one branch name per line. Only this machine's worktrees can be read, so collect
   the list on the others (`git worktree list --porcelain | sed -n 's#^branch refs/heads/##p'`). A line
   matching no remote branch is named in the output.
-- **`--apply`** writes `<repo>-branches-<time>.bundle` and `.refs.tsv` (commit, name, keep or delete)
-  for **every** remote branch into `--backup`, which must be outside every git checkout, and reads the
-  bundle back. Then, 25 at a time: read everything again, delete with
-  `--force-with-lease=<ref>:<backed-up sha>`, read the remote back. A moved, reopened, claimed or
-  refused branch stays and is named.
-- **Restore one:** `git fetch <bundle> refs/heads/<branch> && git push origin <sha>:refs/heads/<branch>`.
+- **`--apply`** writes `<repo>-branches-<time>.refs.tsv` and `.bundle` into `--backup`, which must be
+  outside every git checkout. The list names **every** remote branch (commit, name, keep or delete,
+  `bundle` or `default`) after a first line naming the default branch's commit. The bundle holds them
+  without the commits the default branch already holds: a branch wholly on it is in the list only, and
+  when every branch is, there is no bundle. Both are read back. Then, 25 at a time: read everything
+  again, delete with `--force-with-lease=<ref>:<backed-up sha>`, read the remote back. A moved,
+  reopened, claimed or refused branch stays and is named.
+- **Restore one** in a full clone (not a shallow one) that contains the default-branch commit named in
+  the list; the bundle alone is not enough. For a branch marked `bundle`:
+  `git fetch <bundle> refs/heads/<branch> && git push origin <sha>:refs/heads/<branch>`. For one marked
+  `default`: `git push origin <sha>:refs/heads/<branch>`. A backup written before #856 holds every
+  branch in its bundle, so the first form restores any of them.
 - **Forgejo** records no close reason, so it lists and deletes nothing.
 - **Exit:** 0 for a completed dry run or every delete confirmed; 1 for a refusal, a failed forge
   read, or a branch pushed for deletion that is still there.

@@ -19154,8 +19154,10 @@ ALWAYS KEPT: the default branch, trunk, main, production, the integration:, rele
 lines, release/*, ship-batch/*, dependabot/*, claim/*, protected branches, a name with no issue number,
 an open or reopened issue, an issue closed without shipping. Anything that could not be read is kept.
 
-  --apply             delete. First writes a bundle of EVERY remote branch plus a name/commit list to
-                      --backup, reads the bundle back, and refuses to go on unless it holds them all.
+  --apply             delete. First writes to --backup a name/commit list of EVERY remote branch and a
+                      bundle of them WITHOUT the commits the default branch holds (a branch wholly on
+                      it is in the list only; if all are, there is no bundle). Reads both back, and
+                      refuses to go on unless every branch is in the bundle or on the default branch.
                       Then, in groups of 25, reads everything again and deletes with a lease on the
                       commit it backed up, and reads the remote back.
   --backup <dir>      where the bundle and list go; must be outside every git checkout
@@ -19164,6 +19166,11 @@ an open or reopened issue, an issue closed without shipping. Anything that could
                       only this machine's worktrees can be read. Missing, unreadable or empty stops, and so
                       does a flag given with an empty value.
   --repo <path>       the repository (default: the one you are in)
+
+RESTORE needs a full clone (not a shallow one) that contains the default-branch commit named on the
+list's first line; the bundle alone is not enough. For a branch the list marks \`bundle\`:
+  git fetch <bundle> refs/heads/<branch> && git push <remote> <commit>:refs/heads/<branch>
+For one it marks \`default\`, only the push.
 
 A forge that records no close reason (Forgejo) gets the listing and deletes nothing.
 Exit 0: a completed dry run, or every delete confirmed. Exit 1: a refusal, a failed forge read, or a
@@ -19286,7 +19293,10 @@ function cmdBranches(argv) {
 
   const backup = pruneIo.writeBackup(repoAbs, opts.backup, facts, new Set(finished.map((r) => r.name)));
   pruneIo.verifyBackup(repoAbs, backup, facts);
-  print(`backup verified — all ${facts.heads.size} branches: ${backup.bundle}`);
+  const onDefault = facts.heads.size - backup.inBundle.size;
+  print(backup.bundle
+    ? `backup verified — all ${facts.heads.size} branches: ${backup.bundle} (${backup.inBundle.size} in the bundle, ${onDefault} on ${facts.defaultBranch})`
+    : `backup verified — all ${facts.heads.size} branches are on ${facts.defaultBranch}, so there is no bundle`);
   print(`list of name and commit: ${backup.listFile}`);
 
   const res = pruneIo.deleteInGroups(ctx, finished);
@@ -19296,9 +19306,13 @@ function cmdBranches(argv) {
   if (res.stopped) print(`! stopped: ${res.stopped}`);
   if (res.deleted.length) {
     const first = res.deleted[0];
-    print(`Restore one branch from the bundle (this one is ${first.name}):`);
-    print(`  ${prune.restoreCommand(backup.bundle, remote, first.name, first.sha)}`);
-    print('  for another, use its name and commit from the list above.');
+    const from = backup.inBundle.has(first.name) ? backup.bundle : null;
+    const where = from ? 'from the bundle' : `wholly on ${facts.defaultBranch}`;
+    print(`Restore one branch ${where} (this one is ${first.name}), in a full clone that contains ${facts.heads.get(facts.defaultBranch)}:`);
+    print(`  ${prune.restoreCommand(from, remote, first.name, first.sha)}`);
+    print(backup.bundle
+      ? '  for another, use its name and commit from the list file: `bundle` takes both commands, `default` only the push.'
+      : '  for another, use its name and commit from the list above.');
   }
   print(scope);
   print(`forge calls: ${forgeCalls}`);
