@@ -73,7 +73,7 @@ who-may-touch-a-branch--the-coordinator-never-edits-implementer-work-409
 batch-landing--one-combined-run-then-a-fast-forward-373
 is-a-shipped-half-actually-shippable--the-mechanical-gate-is-not-the-judgement-call-263
 has-it-landed--the-one-rule-because-the-obvious-one-is-wrong
-finished-branches--deleted-14-days-after-the-ship-848
+finished-branches--deleted-after-the-ship-848
 5-claiming-work--how-to-say-im-on-this
 who-holds-this
 record-of-a-claim--the-branch-on-the-remote
@@ -234,6 +234,7 @@ trust-humans
 data
 room
 branchPrefix
+branches
 holds
 exposure
 channels
@@ -382,4 +383,5 @@ templates/repo-CLAUDE-block.md
 
 ```compat retired
 # <kind> <name> — vX.Y.0 — <evidence>
+heading finished-branches--deleted-14-days-after-the-ship-848 — v1.30.0 — #855: the wait in the heading became a repo setting; on 2026-12-27 a git grep of the 29 readable adopter clones colab knows on one machine, and of the agent instruction and skill trees there, found no link to it
 ```

@@ -19,7 +19,7 @@ it matters.
 |---|---|---|
 | **fact** | something true of the repo, which a reader can check against the repo | `tier`, `trunk`, `production`, `deploy`, `runbook`, `stack`, `integration`, `releaseBranch`, `owner`, `migrations`, `data`, `room`, `exposure`, `channels`, `distribution`, `ceremony`, `writes`, `contention`, `release`, `downloads`, `live-env`, `tree-reuse`, `ci-docs-skip`, `docs-only-paths`, `instruction-files`, `integration-profile`, `gate`, `node`, `php`, `python` |
 | **owner's grant** | who may take a consequential action here without a person's word each time | `autonomy`, `promotion`, `migration-grant`, `ci-grant`, `release-only-checks`, and `release`'s `final-grant` |
-| **tool tuning** | how a tool behaves here; every valid value is safe to choose | `ports`, `worktreePorts`, `ship-batch`, `ship-batch-wait`, `ship-batch-steps`, `ci-wait-factor`, `thresholds`, `holds`, `generated`, `branchPrefix`, `ship-gate-workflows`, `ship-ignore-workflows`, `heavy-workflow` |
+| **tool tuning** | how a tool behaves here; every valid value is safe to choose | `ports`, `worktreePorts`, `ship-batch`, `ship-batch-wait`, `ship-batch-steps`, `ci-wait-factor`, `thresholds`, `holds`, `generated`, `branchPrefix`, `branches`, `ship-gate-workflows`, `ship-ignore-workflows`, `heavy-workflow` |
 
 `trust-humans` is identity, not a grant: it says who counts as a person, which every grant
 relies on, so the grant rule covers it too. `data` is a fact, but adding `data: none` lowers a
@@ -764,6 +764,23 @@ Readers never need this field: both shapes parse everywhere, because the issue n
 the trailing `-<N>` run and the prefix is at the other end. The machine label is a **label**, not
 an identity — two hosts with the same short name share it; claim comparisons stay on the
 per-machine identity `colab` already records. The audit enum-checks the value, nothing more.
+
+### `branches` — optional
+
+```yaml
+branches:
+  prune-after: 3d   # <N>d, a whole number of days of at least 1; absent = 14 days
+```
+
+How long a [finished branch](CONVENTIONS.md#finished-branches--deleted-after-the-ship-848) stays,
+counted from the close of its last issue, before `colab branches prune` deletes it. `--days` on the
+command line wins over it; a repo that states nothing waits **14 days**.
+
+**[Hard — gate: colab branches prune refuses]** The command reads it from the default branch on the
+remote, never from the checkout. Not set and not readable are two answers: no `project.yml` there, or
+no such key, is 14 days; a failed read, or anything that tries to set it and cannot be read (a value
+that is not `<N>d`, `0d`, another key under `branches:`, `prune-after` outside it), stops the run and
+nothing is deleted. The audit fails the same values.
 
 ### `holds` — optional
 
@@ -1854,6 +1871,7 @@ the shape that shows it. One writer at a time says nothing about who reads the r
 | declared `trunk` branch actually exists | docs describing a repo that doesn't exist |
 | every `integration` entry exists, and is not `trunk` / `main` / the word `trunk` | a dev-side line acquiring a path to production |
 | declared `releaseBranch` exists, and is not `trunk` / `main` / the word `trunk` | `colab doctor` misreading a live deploy target as a spent branch and advising its deletion |
+| `branches`, when set, holds only `prune-after: <N>d` with N ≥ 1, and `prune-after` appears nowhere else | a wait the prune command cannot read, or a typo that reads as "not set" |
 | declared `owner` has a `branch`, only `branch`/`remote` sub-keys, and its branch is not trunk, an `integration` line or the `releaseBranch` | a colab command reaching the branch only the owner merges into (#394) |
 | toolchain pin vs manifest agreement | building on one version, deploying on another |
 | `ceremony` ∈ {`standard`, `light`} when set | a misspelled value silently read as `standard` |

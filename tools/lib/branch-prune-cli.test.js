@@ -500,18 +500,171 @@ test('#848 point 2: a missing, unreadable or empty keep file stops the run', () 
   }
 });
 
-test('#848 point 7: --days below 7 is refused, not raised; 7 is accepted and 13 days is too young by default', () => {
-  const fx = fixture();
-  finished(fx, 'feat/a-1', [1]);
-  issues(fx, { 1: closed(13) });
-  for (const days of ['6', '0', 'abc', '7.5', '-14']) {
+/* ---- #855: the wait is the repo's setting ---- */
+
+const DESCRIPTOR = '.github/project.yml';
+const wait = (value) => `${PROJECT_YML}branches:\n  prune-after: ${value}\n`;
+
+/** Commit `text` (null = remove the file) as the descriptor on main and push it. */
+function pushDescriptor(fx, text) {
+  if (text === null) g(fx.work, ['rm', '-q', DESCRIPTOR]);
+  else {
+    fs.writeFileSync(path.join(fx.work, DESCRIPTOR), text);
+    g(fx.work, ['add', DESCRIPTOR]);
+  }
+  g(fx.work, ['commit', '-q', '-m', 'chore: descriptor'], 0);
+  g(fx.work, ['push', '-q', 'origin', 'main']);
+}
+
+/** The commit that would make `text` main's descriptor, sent to the remote but not onto main. */
+function stagedDescriptor(fx, text) {
+  const before = g(fx.work, ['rev-parse', 'HEAD']);
+  fs.writeFileSync(path.join(fx.work, DESCRIPTOR), text);
+  g(fx.work, ['add', DESCRIPTOR]);
+  g(fx.work, ['commit', '-q', '-m', 'chore: descriptor'], 0);
+  const sha = g(fx.work, ['rev-parse', 'HEAD']);
+  g(fx.work, ['push', '-q', 'origin', `${sha}:refs/staged/descriptor`]);
+  g(fx.work, ['reset', '-q', '--hard', before]);
+  return sha;
+}
+
+/** `feat/a-1` closed just over `days` ago, `feat/b-2` just under — two shipped branches. */
+function eitherSide(days) {
+  const fx = twoFinished();
+  issues(fx, { 1: closed(days + 0.01), 2: closed(days - 0.01) });
+  return fx;
+}
+
+function edge(fx, args, days, source) {
+  const dry = colab(fx, args);
+  assert.strictEqual(dry.code, 0, dry.out + dry.err);
+  assert.ok(dry.out.includes(`wait ${days} day(s) (${source})`), dry.out);
+  assert.deepStrictEqual(Object.keys(section(dry.out, 'finished — would delete')), ['feat/a-1'], dry.out);
+  assert.match(section(dry.out, 'kept')['feat/b-2'], new RegExp(`under ${days}$`));
+  const done = apply(fx, args);
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.deepStrictEqual(remoteNames(fx), ['feat/b-2', 'main']);
+}
+
+test('#855: with prune-after and no flag, just over the wait is finished and just under is kept', () => {
+  const fx = eitherSide(3);
+  pushDescriptor(fx, wait('3d'));
+  edge(fx, [], 3, 'branches.prune-after on main');
+});
+
+test('#855: a repo that states nothing waits 14 days', () => {
+  edge(eitherSide(14), [], 14, 'the default: main states no branches.prune-after');
+});
+
+test('#855: no project.yml on the default branch is also 14 days', () => {
+  const fx = eitherSide(14);
+  pushDescriptor(fx, null);
+  fs.mkdirSync(path.join(fx.work, '.github'), { recursive: true });
+  fs.writeFileSync(path.join(fx.work, DESCRIPTOR), wait('1d')); // the checkout states one; it is not asked
+  edge(fx, [], 14, 'the default: main states no branches.prune-after');
+});
+
+test('#855: --days has the same edge, and 1 is accepted', () => {
+  edge(eitherSide(5), ['--days', '5'], 5, '--days');
+  edge(eitherSide(1), ['--days', '1'], 1, '--days');
+});
+
+test('#855: --days wins over the key, longer or shorter', () => {
+  for (const [key, days, finished10] of [['3d', '30', false], ['30d', '3', true]]) {
+    const fx = twoFinished();
+    issues(fx, { 1: closed(10), 2: closed(10) });
+    pushDescriptor(fx, wait(key));
+    const r = colab(fx, ['--days', days]);
+    assert.strictEqual(r.code, 0, r.out + r.err);
+    assert.ok(r.out.includes(`wait ${days} day(s) (--days)`), r.out);
+    assert.strictEqual(Object.keys(section(r.out, 'finished — would delete')).length, finished10 ? 2 : 0, r.out);
+  }
+});
+
+test('#855: the key is read from the remote default branch, not from the checkout', () => {
+  const fx = twoFinished();
+  issues(fx, { 1: closed(10), 2: closed(10) });
+  pushDescriptor(fx, wait('30d'));
+  fs.writeFileSync(path.join(fx.work, DESCRIPTOR), wait('1d'));
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(section(r.out, 'kept')['feat/a-1'], /under 30$/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#855: --days 0 and a key that cannot be read are refused, and nothing is deleted', () => {
+  const fx = twoFinished();
+  for (const days of ['0', 'abc', '7.5', '-14', '3d']) {
     const r = apply(fx, [`--days=${days}`]);
     assert.strictEqual(r.code, 1, `${days}: ${r.out}${r.err}`);
-    assert.match(r.err, /--days must be a whole number of at least 7/, days);
+    assert.match(r.err, /--days must be a whole number of at least 1/, days);
   }
-  assert.match(section(colab(fx, []).out, 'kept')['feat/a-1'], /13 day/);
-  assert.ok(section(colab(fx, ['--days', '7']).out, 'finished — would delete')['feat/a-1']);
-  assert.deepStrictEqual(remoteNames(fx), ['feat/a-1', 'main']);
+  assert.deepStrictEqual(forgeCalls(fx), [], '--days is judged before anything is read');
+  for (const text of [wait('0d'), wait('3'), wait('3w'), wait(''), `${PROJECT_YML}branches:\n  prune_after: 30d\n`, `${PROJECT_YML}prune-after: 30d\n`]) {
+    pushDescriptor(fx, text);
+    for (const r of [colab(fx, []), apply(fx)]) {
+      assert.strictEqual(r.code, 1, `${text}: ${r.out}${r.err}`);
+      assert.match(r.err, /on the remote's main, line \d+: .*nothing is deleted/, text);
+    }
+    assert.deepStrictEqual(remoteNames(fx), BOTH, text);
+    assert.ok(!fs.existsSync(fx.backup), text);
+  }
+  // the flag states the wait, so a broken key does not block it
+  const r = apply(fx, ['--days', '14']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.deepStrictEqual(remoteNames(fx), ['main']);
+});
+
+test('#855: a read of the key that fails stops the run', () => {
+  const fx = twoFinished();
+  const count = path.join(fx.root, 'shows');
+  // the first read of the descriptor is for the protected names, the second for the wait
+  shimGit(fx, `if (args.includes('show') && args.some((a) => a.endsWith(':.github/project.yml'))) {
+    fs.appendFileSync(${JSON.stringify(count)}, 'x');
+    if (fs.readFileSync(${JSON.stringify(count)}, 'utf8').length === 2) { process.stderr.write('fatal: boom\\n'); process.exit(128); }
+  }`);
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /reading \.github\/project\.yml failed \(fatal: boom\)/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#855: a wait raised before the re-read keeps the branch', () => {
+  const fx = twoFinished();
+  const sha = stagedDescriptor(fx, wait('60d'));
+  gh(fx, { meanwhile: [['-C', fx.origin, 'update-ref', 'refs/heads/main', sha]] });
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(section(r.out, 'kept at the second read')['feat/a-1'], /under 60$/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+/** 26 finished branches (two groups), and `text` becomes main's descriptor when the first group is deleted. */
+function changedBetweenGroups(text) {
+  const fx = fixture();
+  finished(fx, 'feat/a-1', [1]);
+  const copies = Array.from({ length: 25 }, (_, i) => `feat/c${String(i).padStart(2, '0')}-1`);
+  g(fx.work, ['push', '-q', 'origin', ...copies.map((b) => `feat/a-1:refs/heads/${b}`)]);
+  const sha = stagedDescriptor(fx, text);
+  fs.writeFileSync(path.join(fx.origin, 'hooks', 'post-receive'), `#!/bin/sh\ngit update-ref refs/heads/main ${sha}\n`, { mode: 0o755 });
+  return fx;
+}
+
+test('#855: a wait raised between two groups keeps the second group', () => {
+  const fx = changedBetweenGroups(wait('60d'));
+  const r = apply(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(Object.keys(section(r.out, 'deleted')).length, 25, r.out);
+  assert.match(Object.values(section(r.out, 'kept at the second read'))[0], /under 60$/);
+  assert.strictEqual(remoteNames(fx).length, 2, 'main and the one branch of the second group');
+});
+
+test('#855: a key broken between two groups stops the run there', () => {
+  const fx = changedBetweenGroups(wait('soon'));
+  const r = apply(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /! stopped: the re-read before deleting failed: .*"soon"/);
+  assert.strictEqual(remoteNames(fx).length, 2, r.out);
 });
 
 test('#848 point 7: a delete the server refuses is reported from the read-back; the others go; exit 1', () => {
