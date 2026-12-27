@@ -136,11 +136,70 @@ test('#848: a grouped branch needs every issue', () => {
   assert.strictEqual(judge(young, name).code, 'too-young', 'the LAST close counts');
 });
 
-test('#848: --days', () => {
-  assert.strictEqual(prune.parseDays(undefined), 14);
-  assert.strictEqual(prune.parseDays('7'), 7);
+test('#848/#855: --days — at least 1, and null when the flag is not given', () => {
+  assert.strictEqual(prune.parseDays(undefined), null);
+  assert.strictEqual(prune.parseDays('1'), 1);
   assert.strictEqual(prune.parseDays('90'), 90);
-  for (const bad of ['6', '0', '-14', '7.5', 'abc', '', '1e3']) assert.throws(() => prune.parseDays(bad), /at least 7/, bad);
+  for (const bad of ['0', '-14', '7.5', 'abc', '', '1e3', '3d']) assert.throws(() => prune.parseDays(bad), /at least 1/, bad);
+});
+
+test('#855: branches.prune-after — the values that state a wait', () => {
+  const read = (text) => prune.readPruneAfter(text);
+  for (const [text, days] of [
+    ['branches:\n  prune-after: 3d\n', 3], ['branches:\n  prune-after: 1d\n', 1], ['trunk: main\nbranches:   # why\n    prune-after: "30d" # why\nstack: x\n', 30],
+    ['branches:\n\n  # prune-after: 1d\n  prune-after: \'7d\'\n', 7], ['\uFEFFbranches:\r\n  prune-after: 5d\r\n', 5], ['branches:\n  prune-after : 4d\n', 4],
+  ]) assert.deepStrictEqual(read(text), { days, problem: null }, JSON.stringify(text));
+});
+
+test('#855: not set is its own answer', () => {
+  for (const text of [null, undefined, '', 'trunk: main\n', 'branches:\ntrunk: main\n', 'branches: null\n', 'branches: ~\n',
+    'branches:\n  # prune-after: 3d\n', '# branches:\n#   prune-after: 3d\n', 'stack: prune-after the branches\n', 'branchPrefix: machine\n']) {
+    assert.deepStrictEqual(prune.readPruneAfter(text), { days: null, problem: null }, JSON.stringify(text));
+  }
+});
+
+test('#855: anything that tries to set the wait and cannot be read is a problem, never "not set"', () => {
+  const under = /takes one key, "prune-after: <N>d"/;
+  const value = /expected a whole number of days of at least 1/;
+  const outside = /only as an indented key under "branches:"/;
+  for (const [text, why] of [
+    ['branches:\n  prune-after: 0d\n', value], ['branches:\n  prune-after: 3\n', value], ['branches:\n  prune-after: 3w\n', value],
+    ['branches:\n  prune-after:\n', value], ['branches:\n  prune-after: ""\n', value], ['branches:\n  prune-after: -3d\n', value],
+    ['branches:\n  prune-after: 1.5d\n', value], ['branches:\n  prune-after: "3d\n', value], ['branches:\n  prune-after:\n    3d\n', value],
+    ['branches:\n  prune_after: 30d\n', under], ['branches:\n  pruneAfter: 30d\n', under], ['branches:\n  prune-after-days: 30\n', under],
+    ['branches:\n  prune-after: 30d\n  other: 1\n', under], ['branches:\n  old:\n    prune-after: 3d\n', under],
+    ['branches:\n  - prune-after: 3d\n', under], ['branches:\n- prune-after\n', /a map, not a list/],
+    ['branches:\n  prune-after: 30d\n  prune-after: 3d\n', /stated twice/], ['branches:\n  prune-after: 3d\nbranches:\n', /stated twice/],
+    ['branches: 3d\n', /takes an indented/], ['branches: {prune-after: 30d}\n', /takes an indented/],
+    ['prune-after: 30d\n', outside], ['prune_after: 30d\n', outside], ['branches:\nprune-after: 30d\n', outside],
+    ['release:\n  prune-after: 30d\n', outside], ['branch:\n  prune-after: 30d\n', outside], ['  branches:\n    prune-after: 30d\n', outside],
+    ['branches: null\n  prune-after: 30d\n', outside],
+    ['branches.prune-after: 30d\n', outside], ['branch: {prune-after: 30d}\n', outside], ['release: {prune-after: 30d}\n', outside],
+    ['release: {a: 1,prune-after: 30d}\n', outside], ['"branches.prune-after": 30d\n', outside],
+    ['branches-prune-after: 30d\n', outside], ['branches_prune_after: 30d\n', outside], ['branchesPruneAfter: 30d\n', outside],
+    ['branches/prune-after: 30d\n', outside], ['prune-after-days: 30\n', outside], ['  branches: {prune-after: 30d}\n', outside],
+  ]) {
+    const r = prune.readPruneAfter(text);
+    assert.strictEqual(r.days, null, JSON.stringify(text));
+    assert.match(r.problem || '(none)', why, JSON.stringify(text));
+  }
+});
+
+test('#855: the flag, then the key, then 14 days', () => {
+  assert.deepStrictEqual(prune.resolveWait(30, 3, 'main'), { days: 30, source: '--days' });
+  assert.deepStrictEqual(prune.resolveWait(1, 30, 'main'), { days: 1, source: '--days' });
+  assert.deepStrictEqual(prune.resolveWait(null, 3, 'dev'), { days: 3, source: 'branches.prune-after on dev' });
+  assert.deepStrictEqual(prune.resolveWait(null, null, 'main'), { days: 14, source: 'the default: main states no branches.prune-after' });
+});
+
+test('#855: the edge of the wait, to the second', () => {
+  const name = 'feat/x-7';
+  for (const days of [1, 3, 14]) {
+    const at = (age) => prune.classify(name, withIssue({ closedAt: new Date(NOW - age).toISOString() }), { now: NOW, days }).code;
+    assert.strictEqual(at(days * DAY + 1000), 'shipped', `just over ${days}`);
+    assert.strictEqual(at(days * DAY), 'shipped', `exactly ${days}`);
+    assert.strictEqual(at(days * DAY - 1000), 'too-young', `just under ${days}`);
+  }
 });
 
 test('#848: the keep file', () => {

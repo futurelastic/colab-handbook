@@ -129,6 +129,7 @@ const shipBatch = require("../tools/lib/ship-batch.js");
 const integrationProfile = require("../tools/lib/integration-profile.js"); // #610
 const ciProfile = require("../tools/lib/ci-profile.js"); // #559
 const thresholdsLib = require("../tools/lib/thresholds.js"); // #560
+const branchPrune = require("../tools/lib/branch-prune.js"); // #855
 const batchHistory = require("../tools/lib/batch-history.js"); // #556
 // #593: every GitHub REST read goes through one on-disk, per-repo cache (ETag + TTL) — see the module.
 const auditCache = require("../tools/lib/audit-cache.js");
@@ -274,7 +275,7 @@ function parseScalarValue(raw) {
   return val;
 }
 
-const NESTED_MAP_KEYS = new Set(["release", "owner", "gate", "thresholds", "contention", "release-only-checks"]); // owner: #394 · gate: #410 · thresholds: #560 · contention: #630 · release-only-checks: #736
+const NESTED_MAP_KEYS = new Set(["release", "owner", "gate", "thresholds", "contention", "release-only-checks", "branches"]); // owner: #394 · gate: #410 · thresholds: #560 · contention: #630 · release-only-checks: #736 · branches: #855
 // #736: the one map whose KEYS are free text — a check's display name ("Install smoke", "CI / install (*)"),
 // optionally quoted, never containing ":" — and whose every value is an INLINE list of paths. Still one
 // level, still no block list: any other line under it is a finding.
@@ -1253,6 +1254,10 @@ function auditRepoInner(target, ctx) {
     problems.forEach((p) => fail(`project.yml: ${p}`));
     cfg = data;
     th = thresholdsLib.parseThresholds(cfg);
+    // #855: `branches: prune-after` — read by the same function `colab branches prune` uses, from the
+    // text, so a near miss (`prune_after`, the key outside its block) fails here and is not passed over.
+    const pruneAfter = branchPrune.readPruneAfter(rawCfg);
+    if (pruneAfter.problem) fail(`project.yml ${pruneAfter.problem} — see project.schema.md, branches`);
     // `tier` is deliberately NOT in this list as of #144: it used to be the sole axis of
     // record and therefore unconditionally required, but a descriptor may now answer the
     // gate-count question with `exposure` instead — see the "axis of record" check below,

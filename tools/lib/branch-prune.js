@@ -11,7 +11,8 @@
  * was read partly, or was not in the answer is its own reason to keep — never "no".
  *
  * Verdicts:
- *   delete — finished: shipped `--days` ago or more, nobody holds it, the default branch has its work;
+ *   delete — finished: shipped the repo's wait ago or more, nobody holds it, the default branch has its
+ *            work;
  *   review — kept, and listed for a person (open or reopened issue, closed without shipping, or the
  *            default branch does not prove the last commits landed);
  *   keep   — kept, with the reason.
@@ -19,8 +20,10 @@
 
 const branchName = require('./branch-name.js');
 
+/** The wait of a repo that states none (#855). */
 const DEFAULT_DAYS = 14;
-const MIN_DAYS = 7;
+/** The one limit on a stated wait, for the flag and the key alike. */
+const MIN_DAYS = 1;
 const DAY_MS = 86_400_000;
 /** GraphQL `Int` is 32-bit; a larger number in one branch name would fail the whole issue query. */
 const MAX_ISSUE_NUMBER = 2147483647;
@@ -29,14 +32,71 @@ const KEPT_PREFIXES = ['release/', 'ship-batch/', 'claim/', ...branchName.BOT_BR
 /** Kept by exact name in every repo; the descriptor's own lines are added by the caller. */
 const KEPT_NAMES = ['main', 'production'];
 
-/** `--days` → an integer of at least 7. THROWS on anything else: a low value is refused, never raised. */
+/** `--days` → an integer of at least MIN_DAYS, or null when the flag was not given. THROWS on anything else. */
 function parseDays(value) {
-  if (value === undefined || value === null) return DEFAULT_DAYS;
+  if (value === undefined || value === null) return null;
   const s = String(value).trim();
   if (!/^\d{1,6}$/.test(s) || Number(s) < MIN_DAYS) {
-    throw new Error(`--days must be a whole number of at least ${MIN_DAYS} (got "${value}") — pass --days ${DEFAULT_DAYS}, or leave the flag off`);
+    throw new Error(`--days must be a whole number of at least ${MIN_DAYS} (got "${value}") — pass e.g. --days ${DEFAULT_DAYS}, or leave the flag off`);
   }
   return Number(s);
+}
+
+/**
+ * Any spelling of the key, anywhere on a line, so a near miss is named and never read as "not set":
+ * `branches.prune-after:`, a flow map under another key, `branches_prune_after:`, `prune-after-days:`.
+ */
+const PRUNE_KEY = /prune[-_ ]?after[\w-]*["']?\s*:/i;
+
+/**
+ * `branches: prune-after: <N>d` from the text of one project.yml (#855) → `{ days, problem }`.
+ * Not set (no file, or no such key) is `{ days: null, problem: null }`. Anything that looks like an
+ * attempt to set it and cannot be read is a `problem`, never "not set": the lenient YAML reader skips
+ * what it does not know, so the block is read line by line here.
+ */
+function readPruneAfter(text) {
+  const bad = (line, why) => ({ days: null, problem: `line ${line}: ${why}` });
+  const lines = String(text === null || text === undefined ? '' : text).replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
+  let days = null;
+  let stated = false; // a `branches:` key was seen
+  let inBlock = false;
+  let children = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/(^|\s)#.*$/, '$1').replace(/\s+$/, '');
+    if (!line) continue;
+    const at = i + 1;
+    if (inBlock && /^\s/.test(line)) {
+      const m = line.match(/^\s+([^:]+?)\s*:\s*(.*)$/);
+      if (!m || m[1] !== 'prune-after') return bad(at, `branches: takes one key, "prune-after: <N>d" (got "${line.trim()}")`);
+      if (children++) return bad(at, 'branches.prune-after is stated twice');
+      const value = m[2].replace(/^(["'])(.*)\1$/, '$2');
+      const d = /^(\d{1,6})d$/.exec(value);
+      if (!d || Number(d[1]) < MIN_DAYS) {
+        return bad(at, `branches.prune-after is "${value}", expected a whole number of days of at least ${MIN_DAYS}, written <N>d (e.g. 3d)`);
+      }
+      days = Number(d[1]);
+      continue;
+    }
+    // a value on the `branches:` line itself keeps its own message, below
+    if (PRUNE_KEY.test(line) && !/^["']?branches["']?\s*:/.test(line)) return bad(at, 'prune-after is read only as an indented key under "branches:"');
+    if (/^\s/.test(line)) continue;
+    if (inBlock && /^-(\s|$)/.test(line)) return bad(at, 'branches: is a map, not a list');
+    inBlock = false;
+    const head = line.match(/^["']?branches["']?\s*:\s*(.*)$/);
+    if (!head) continue;
+    if (stated) return bad(at, 'branches: is stated twice');
+    stated = true;
+    if (!head[1]) inBlock = true;
+    else if (!/^(null|~)$/.test(head[1])) return bad(at, `branches: takes an indented "prune-after: <N>d" under it (got "${head[1]}")`);
+  }
+  return { days, problem: null };
+}
+
+/** Which wait a run uses and where it came from: the flag, else the key, else the default. */
+function resolveWait(flagDays, keyDays, defaultBranch) {
+  if (flagDays !== null) return { days: flagDays, source: '--days' };
+  if (keyDays !== null) return { days: keyDays, source: `branches.prune-after on ${defaultBranch}` };
+  return { days: DEFAULT_DAYS, source: `the default: ${defaultBranch} states no branches.prune-after` };
 }
 
 /**
@@ -242,5 +302,5 @@ function restoreCommand(bundle, remote, branch, sha) {
 
 module.exports = {
   DEFAULT_DAYS, MIN_DAYS, MAX_ISSUE_NUMBER, KEPT_PREFIXES, KEPT_NAMES,
-  parseDays, parseKeepFile, parseLsRemote, namingIndex, localVerdict, classify, judgeReadback, shellQuote, restoreCommand,
+  parseDays, readPruneAfter, resolveWait, parseKeepFile, parseLsRemote, namingIndex, localVerdict, classify, judgeReadback, shellQuote, restoreCommand,
 };

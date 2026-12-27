@@ -37,6 +37,7 @@ const groupLabels = require('./lib/group-labels');
 const containerClose = require('./lib/container-close');
 const shipguard = require('./lib/shipguard');
 const branchName = require('./lib/branch-name');
+const { DEFAULT_DAYS: PRUNE_DEFAULT_DAYS, MIN_DAYS: PRUNE_MIN_DAYS } = require('./lib/branch-prune'); // #848, for the help texts
 const machineTrailer = require('./lib/machine-trailer');
 const migrationGrant = require('./lib/migration-grant');
 const migrationPaths = require('./lib/migration-paths');
@@ -12519,7 +12520,7 @@ does unasked, however certain it is that the content landed: reporting is safe a
 deleting is neither. The accepted cost is that shipped branches accumulate — and because a squash
 leaves no ancestry, \`git branch --merged\` can never list them, so \`colab doctor\` is where you
 find them. Treat that list as routine maintenance, not as an alarm. \`colab branches prune\` deletes
-the finished ones 14 days after their issues shipped, after a backup (#848).
+the finished ones after the repo's wait (\`branches: prune-after\`, ${PRUNE_DEFAULT_DAYS} days if not set), after a backup (#848).
 
 \`--delete-branch\` opts in: local + remote, only AFTER trunk is pushed, with \`branch -D\` (a
 squashed branch is not "merged" as far as git is concerned). Best-effort — a failure warns rather
@@ -19106,11 +19107,15 @@ function cmdCiWait(argv) {
 
 const HELP_BRANCHES = `colab branches prune [--apply --backup <dir>] [--days N] [--keep-file <file>] [--repo <path>]
 
-Delete the remote branches whose work shipped --days ago (default 14, never below 7). WITHOUT
---apply it only reads: every branch is named with what would happen to it and why.
+Delete the remote branches whose work shipped longer ago than the repo's wait. WITHOUT --apply it
+only reads: every branch is named with what would happen to it and why.
+
+THE WAIT, in days since the last issue closed: --days; else \`branches: prune-after: <N>d\` in
+.github/project.yml, read from the remote's default branch (not the checkout); else ${PRUNE_DEFAULT_DAYS}. At least
+${PRUNE_MIN_DAYS}. The output says which was used. A key that cannot be read stops the run; with --days it is not read.
 
 FINISHED means all of: every issue number at the end of the name is closed as completed, the last one
-at least --days ago; the default branch holds all its commits, or a commit there names each issue and
+at least the wait ago; the default branch holds all its commits, or a commit there names each issue and
 no commit of the branch is as new as that ship (or its content is already there); no open pull request
 from it or into it; no claim lock, claim ref, in-progress label or local claim; no worktree here, in
 this clone or another one colab knows (a stopped rebase or bisect counts).
@@ -19127,7 +19132,7 @@ an open or reopened issue, an issue closed without shipping. Anything that could
                       Then, in groups of 25, reads everything again and deletes with a lease on the
                       commit it backed up, and reads the remote back.
   --backup <dir>      where the bundle and list go; must be outside every git checkout
-  --days <N>          days since the last issue closed (default 14; below 7 is refused)
+  --days <N>          the wait for this run, wins over branches.prune-after (below ${PRUNE_MIN_DAYS} is refused)
   --keep-file <file>  branch names to keep, one per line — list what OTHER machines have checked out:
                       only this machine's worktrees can be read. Missing, unreadable or empty stops, and so
                       does a flag given with an empty value.
@@ -19179,8 +19184,8 @@ function cmdBranches(argv) {
 
   const prune = require('./lib/branch-prune');
   const pruneIo = require('./lib/branch-prune-io');
-  let days;
-  try { days = prune.parseDays(opts.days); } catch (e) { throw new UserError(`${e.message}`); }
+  let flagDays;
+  try { flagDays = prune.parseDays(opts.days); } catch (e) { throw new UserError(`${e.message}`); }
   if (opts.apply && !opts.backup) throw new UserError('--apply needs somewhere to back the branches up — pass --backup <dir>, a directory outside every git checkout');
 
   // Not `resolveRepo`: its `existsSync` calls a path that may not be read "not there". The path is
@@ -19213,10 +19218,11 @@ function cmdBranches(argv) {
     forgeCalls++;
     return trackerGithub.exec(args, { cwd: repoAbs, timeoutMs: 120_000, maxBuffer: 256 * 1024 * 1024 });
   };
-  const ctx = { repo: repoAbs, common, remote, slug, engine, call, keepFile: opts.keepFile === undefined ? null : path.resolve(opts.keepFile) };
+  const ctx = { repo: repoAbs, common, remote, slug, engine, call, flagDays, keepFile: opts.keepFile === undefined ? null : path.resolve(opts.keepFile) };
 
   const { facts, names, forgeFailures } = pruneIo.gather(ctx);
   const now = Date.now();
+  const { days, source } = facts.wait;
   const rows = names.map((name) => ({ name, sha: facts.heads.get(name), ...prune.classify(name, facts, { now, days }) }));
   const finished = rows.filter((r) => r.verdict === 'delete');
   const forPerson = rows.filter((r) => r.verdict === 'review');
@@ -19233,7 +19239,7 @@ function cmdBranches(argv) {
     for (const r of items) print(`  ${r.name}  ${r.sha.slice(0, 7)}  ${extra ? extra(r) : r.why}`);
   };
 
-  print(`branches prune ${shortRepo(repoAbs)} — ${remote}, default branch ${facts.defaultBranch}, ${days} days, ${names.length} branches${opts.apply ? '' : ' — dry run, nothing is deleted'}`);
+  print(`branches prune ${shortRepo(repoAbs)} — ${remote}, default branch ${facts.defaultBranch}, wait ${days} day(s) (${source}), ${names.length} branches${opts.apply ? '' : ' — dry run, nothing is deleted'}`);
   for (const why of forgeFailures) print(`! ${why} — every branch that needed it is kept`);
   if (engine !== 'github') print(`! the ${engine} forge records no close reason, so no branch can be judged finished`);
   if (unmatched.length) print(`! keep file: ${unmatched.length} line(s) match no remote branch, so they hold nothing: ${unmatched.map((e) => `${e.text} (line ${e.line})`).join(', ')}`);
@@ -19256,7 +19262,7 @@ function cmdBranches(argv) {
   print(`backup verified — all ${facts.heads.size} branches: ${backup.bundle}`);
   print(`list of name and commit: ${backup.listFile}`);
 
-  const res = pruneIo.deleteInGroups(ctx, finished, { days });
+  const res = pruneIo.deleteInGroups(ctx, finished);
   list('deleted', res.deleted, (r) => r.why);
   if (res.kept.length) list('kept at the second read', res.kept);
   if (res.refused.length) list('NOT deleted — still on the remote, or unconfirmed', res.refused);
@@ -20516,7 +20522,8 @@ Commands:
                                         (the shared rule behind code-sweep's buckets — correct
                                         across squash merges, where "commits ahead" is not)
   branches prune [--apply --backup D] [--days N] [--keep-file F]   list, or delete, remote branches
-                                        whose work shipped 14 days ago; backup first (#848)
+                                        whose work shipped longer ago than the repo's wait
+                                        (branches: prune-after, ${PRUNE_DEFAULT_DAYS} days if not set); backup first (#848)
   batch-stats [--since 30d] [--json]   how batch landing performs here, from git + CI history —
                                         fill, first-attempt green, drops, missed partners, queue
                                         wait; how a repo tunes ship-batch / ship-batch-wait (#554)

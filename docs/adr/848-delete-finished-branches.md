@@ -1,6 +1,7 @@
-# Finished branches are deleted 14 days after their issue ships
+# Finished branches are deleted after their repo's wait
 
-Status: Accepted (#848). Ruled by the owner on 2026-12-27.
+Status: Accepted (#848). Ruled by the owner on 2026-12-27. The age rule was amended the same day by
+#855 (*The wait is a repo setting*, below); the rest stands as ruled.
 
 It replaces "report only, never delete" (#331, which kept #17) **for finished branches only**.
 `colab ship` still keeps the branch by default (the Refs-only exception, #368, is unchanged),
@@ -23,7 +24,7 @@ with `--apply`.
 Finished means all of these:
 
 - every issue number at the end of the name is closed as completed, and the last one closed at least
-  14 days ago (`--days`, never below 7 — a lower value is refused, not raised);
+  the repo's wait ago (`branches: prune-after`, 14 days if not set; #855);
 - the default branch holds all the branch's commits, or a commit there names each of those issues and
   no commit of the branch is as new as that ship — unless its content is already on the default
   branch (`tools/lib/landed.js`, a content answer only);
@@ -81,6 +82,40 @@ whole, into a repository that first shows it can see none of those commits, befo
 deleted. It then works in groups of 25: reads everything again, deletes over
 git with a lease on the commit it backed up, and reads the remote back. The exit code of the push
 decides nothing.
+
+## The wait is a repo setting (#855)
+
+As first ruled, the wait was 14 days, `--days` changed it for one run, and a value below 7 was
+refused. The first cleanup showed why one number does not fit: a repo shipping about 15 branches a
+day then always keeps about 200 finished ones (measured: 227 left, 208 of them shipped less than 14
+days before), and it could neither state its own wait nor use 3 days at all.
+
+**Decision (the owner, 2026-12-27).** Each repo states its wait in `.github/project.yml`, written
+like `release: test-period`:
+
+```yaml
+branches:
+  prune-after: 3d
+```
+
+- Order: `--days`, then `prune-after`, then 14 days. A repo that states nothing sees no change.
+- The floor of 7 is gone. The one limit is a whole number of days of at least 1, for flag and key.
+- The key is read from the default branch on the remote, not from the checkout, which may be old.
+- **Not set and not readable are two answers.** No file, or no key: 14 days. A failed read, a value
+  that is not `<N>d`, another key under `branches:`, or `prune-after` anywhere else: the run stops and
+  nothing is deleted. The lenient descriptor reader skips what it does not know, so a typo such as
+  `prune_after: 30d` would otherwise delete at 14 days; the block is read line by line instead, by one
+  function the command and the audit share.
+- With `--days` the key is not read: the flag states the wait, and a broken key does not block it.
+- **`--apply` reads the key again for each group of 25**, with everything else. A wait raised while
+  the run is going keeps every branch of the groups not yet deleted that the new value forbids; a key
+  broken meanwhile stops the run there. Branches already deleted stay deleted, and are in the backup.
+  A change made between a group's read and its push is not seen, like a claim made then.
+- The output names the wait and where it came from.
+
+Rejected: a fixed 3 days as the built-in default (the first version of #855 — it would change every
+adopter's repo without their say); keeping the floor of 7 beside the key (a repo could still not use
+3); reading the key from the checkout (an old clone would delete on a wait the repo no longer states).
 
 ## What this does not protect against
 

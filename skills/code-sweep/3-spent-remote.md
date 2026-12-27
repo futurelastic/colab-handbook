@@ -8,7 +8,8 @@ behind them — moved here verbatim (#524).
 
 **The sweep reports and never deletes it, not even with every issue closed and `colab landed`
 reading `landed`.** Finished branches are deleted by one command, `colab branches prune` (#848),
-14 days after their issues shipped — dry run by default, `--apply` only after a verified backup.
+after the repo's wait (`branches: prune-after`, 14 days if not set) — dry run by default, `--apply`
+only after a verified backup.
 That replaces "never delete" (#17, #331) for finished branches; it does not make the sweep a
 deleter. Name the count and point at the command:
 

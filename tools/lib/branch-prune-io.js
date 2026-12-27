@@ -137,6 +137,18 @@ function protectedNames(repo, list) {
   return names;
 }
 
+/**
+ * `branches.prune-after` as the remote's default branch states it now (#855) — never the checkout,
+ * which may be old. A value that cannot be read stops the run: it is not "not set".
+ */
+function pruneAfter(repo, list) {
+  const read = rule.readPruneAfter(descriptorAt(repo, list.heads.get(list.defaultBranch)));
+  if (read.problem) {
+    throw new UserError(`${DESCRIPTOR} on the remote's ${list.defaultBranch}, ${read.problem}, so how long a finished branch stays is not known and nothing is deleted — fix it on ${list.defaultBranch}, or pass --days <N>`);
+  }
+  return read.days;
+}
+
 function readKeepFile(file, remote) {
   // Only "no flag" is "no file". An empty path is a failed read, like any other.
   if (file === null || file === undefined) return null;
@@ -171,9 +183,9 @@ function evidence(repo, list) {
 
 /**
  * Read every fact once. `only` narrows the branches (and so the issues asked) to one group, for the
- * re-read before a delete. `→ { facts, names, forgeFailures: [why] }`.
+ * re-read before a delete. `flagDays` is `--days`, or null. `→ { facts, names, forgeFailures: [why] }`.
  */
-function gather({ repo, common, remote, slug, engine, call, keepFile, only = null }) {
+function gather({ repo, common, remote, slug, engine, call, keepFile, flagDays = null, only = null }) {
   // Before the fetch: in a checkout damaged since the run began, git answers for the one around it.
   if (holders.commonDir(run, repo) !== common) {
     throw new UserError(`${repo} is no longer the repository this run started on — nothing more is deleted; check it with \`git -C ${repo} status\``);
@@ -184,6 +196,8 @@ function gather({ repo, common, remote, slug, engine, call, keepFile, only = nul
   const facts = {
     ...list,
     protectedNames: protectedNames(repo, list),
+    // With the flag given the key is not read: the flag states the wait.
+    wait: rule.resolveWait(flagDays, flagDays === null ? pruneAfter(repo, list) : null, list.defaultBranch),
     keepNames: keepList && keepList.names,
     keepEntries: keepList && keepList.entries,
     holders: holders.read(repo, remote, { run, must }),
@@ -320,7 +334,7 @@ function readHeads(repo, remote) {
  * `→ { deleted: [{name, sha}], kept: [{name, sha, why}], refused: [{name, sha, why}], stopped: why|null }`
  * `refused` are deletes that were pushed and did not happen; `stopped` leaves the rest untouched.
  */
-function deleteInGroups(ctx, doomed, { days, groupSize = GROUP_SIZE, now = Date.now, progress = () => {} }) {
+function deleteInGroups(ctx, doomed, { groupSize = GROUP_SIZE, now = Date.now, progress = () => {} } = {}) {
   const out = { deleted: [], kept: [], refused: [], stopped: null };
   for (let at = 0; at < doomed.length; at += groupSize) {
     const group = doomed.slice(at, at + groupSize);
@@ -340,7 +354,8 @@ function deleteInGroups(ctx, doomed, { days, groupSize = GROUP_SIZE, now = Date.
       const sha = fresh.facts.heads.get(b.name);
       if (sha === undefined) { out.kept.push({ ...b, why: 'it is no longer on the remote — somebody else removed it' }); continue; }
       if (sha !== b.sha) { out.kept.push({ ...b, why: 'it moved since the backup' }); continue; }
-      const v = rule.classify(b.name, fresh.facts, { now: now(), days });
+      // The wait is the one read just now, not the one the run started with.
+      const v = rule.classify(b.name, fresh.facts, { now: now(), days: fresh.facts.wait.days });
       if (v.verdict !== 'delete') { out.kept.push({ ...b, why: `changed since the first read: ${v.why}` }); continue; }
       still.push(b);
     }
