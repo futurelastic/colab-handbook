@@ -19126,7 +19126,9 @@ function cmdBranches(argv) {
   }
   // No git variable of the caller's reaches this command: inside a hook, or with an object directory
   // exported, git would answer for another repository. The list is git's own.
-  const vars = git.git(['rev-parse', '--local-env-vars']);
+  // Asking for that list runs with none set: git 2.39 refuses the call itself over some of them.
+  const noGitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
+  const vars = git.git(['rev-parse', '--local-env-vars'], undefined, { env: noGitEnv });
   const gitVars = vars.ok ? vars.stdout.split('\n').filter(Boolean) : [];
   if (!gitVars.includes('GIT_DIR')) throw new UserError('git did not list its repository variables, so the environment cannot be cleared and nothing was read or deleted — check `git rev-parse --local-env-vars`');
   for (const k of [...gitVars, 'GIT_NAMESPACE']) delete process.env[k];
@@ -19147,10 +19149,19 @@ function cmdBranches(argv) {
   try { days = prune.parseDays(opts.days); } catch (e) { throw new UserError(`${e.message}`); }
   if (opts.apply && !opts.backup) throw new UserError('--apply needs somewhere to back the branches up — pass --backup <dir>, a directory outside every git checkout');
 
-  // Not `resolveRepo`: its `existsSync` calls a path that may not be read "not there".
-  const start = path.resolve(opts.repo === undefined ? process.cwd() : opts.repo);
+  // Not `resolveRepo`: its `existsSync` calls a path that may not be read "not there". The path is
+  // taken as `git -C` takes it (`native`: a `..` after a link goes up from the link's target).
+  const given = opts.repo === undefined ? '.' : opts.repo;
+  const unreadable = () => new UserError(`${path.resolve(given)} is not a git repo that can be read — pass --repo <path>`);
+  let start;
+  try { start = fs.realpathSync.native(given); } catch (_) { throw unreadable(); }
   const repoAbs = git.mainRepoRoot(start);
-  if (!repoAbs) throw new UserError(`${start} is not a git repo that can be read — pass --repo <path>`);
+  if (!repoAbs) throw unreadable();
+  // git walks up past a damaged `.git` and would answer for the repository around the one named.
+  const common = pruneIo.commonDir(start);
+  if (!common || pruneIo.commonDir(repoAbs) !== common) {
+    throw new UserError(`${start} and ${repoAbs} are not one repository by what is on disk, so nothing was read or deleted — pass --repo with the path of the clone itself`);
+  }
   pruneIo.assertWholeClone(repoAbs);
   if (opts.apply) pruneIo.assertOutsideCheckout(opts.backup);
   const remote = pruneIo.remoteOf(repoAbs);
@@ -19168,7 +19179,7 @@ function cmdBranches(argv) {
     forgeCalls++;
     return trackerGithub.exec(args, { cwd: repoAbs, timeoutMs: 120_000, maxBuffer: 256 * 1024 * 1024 });
   };
-  const ctx = { repo: repoAbs, remote, slug, engine, call, keepFile: opts.keepFile === undefined ? null : path.resolve(opts.keepFile) };
+  const ctx = { repo: repoAbs, common, remote, slug, engine, call, keepFile: opts.keepFile === undefined ? null : path.resolve(opts.keepFile) };
 
   const { facts, names, forgeFailures } = pruneIo.gather(ctx);
   const now = Date.now();

@@ -43,6 +43,14 @@ local fact is "holds" or "stop", never "skip":
   and names the path. git's worktree list is checked against the clone's own `worktrees/` directory:
   git leaves out an entry whose `gitdir` it cannot read, and lists one whose `HEAD` it cannot read
   with nothing on it, both with exit 0.
+- **A trace of a repository is a repository.** Besides a `.git` entry, a directory holding two of
+  `HEAD`, `objects`, `refs`, `packed-refs`, `config` (not a folder) and `worktrees` is one, whole or
+  damaged; a part that is a link to nothing counts. A link that leads nowhere on the way to a known
+  clone or to `--backup` stops the run, and so does a registered clone that is not a full path.
+- **Every path is checked against the disk**, `--repo` and the current directory like any known
+  clone, from where the path really leads. git walks up past a damaged `.git` and answers for the
+  repository around it, so its answer must be for the one found on disk. The checkout is checked
+  again before each group's fetch.
 - **Another repository is only what two histories prove**, by sharing no first commit. A different
   address proves nothing (rename, transfer, alias, mirror). A shallow clone or one with no commit
   proves nothing either, so it holds. So does one with the same `owner/name`, or with no remote.
@@ -87,6 +95,11 @@ decides nothing.
 - **A clone colab does not know is not read** (not in `config.json` `repos` or `repos.txt`, named by
   no record, and not the one the command runs in or on). Nor is a detached worktree holding commits
   on top of a branch's tip: its commits are local, so deleting the remote branch does not lose them.
+  The same for a worktree on a local branch with another name and no upstream (`--no-track`), even at
+  the branch's tip.
+- **A directory left with one of those names, or none, is not seen as a repository**, since any folder
+  may hold `objects` or `refs`. A bare clone that bare keeps no record of a linked worktree. And a
+  clone whose whole `.git` is gone is a plain folder: inside another checkout it is part of that one.
 - **A worktree record git has already pruned is gone** (any other fetch or `git gc` on the machine can
   do that once the worktree is unreadable or has been missing for `gc.worktreePruneExpire`). colab's
   own record, where there is one, still holds.

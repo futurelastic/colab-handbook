@@ -1334,3 +1334,188 @@ test('#848 rule A: the command\'s own fetch prunes no worktree record before it 
   stops(fx, /so one could not be read/, 'auto maintenance');
   assert.ok(fs.existsSync(admin), 'the record is still there');
 });
+
+/* ---- every path this command turns into a repository: it stops or holds, never skips ---- */
+
+/** A bare clone with `feat/a-1` checked out in a linked worktree that colab has no record of. */
+function bareWithWorktree(fx, name = 'project.git') {
+  const bare = path.join(fx.root, name);
+  git(fx.root, 'clone', '-q', '--bare', fx.origin, bare);
+  git(bare, 'worktree', 'add', '-q', path.join(fx.root, 'from-bare'), 'feat/a-1');
+  return bare;
+}
+const KNOWN_BY = [['registered', (fx, d) => registered(fx, d)], ['recorded', (fx, d) => stateOf(fx, elsewhereRecord(d))]];
+const drop = (p) => fs.rmSync(p, { recursive: true, force: true });
+
+test('#848 audit: a bare clone that lost any part of itself is still a repository, and stops the run', () => {
+  const losses = [['HEAD'], ['refs'], ['objects'], ['HEAD', 'refs'], ['HEAD', 'objects'], ['HEAD', 'refs', 'objects']];
+  for (const gone of losses) {
+    for (const [what, arrange] of KNOWN_BY) {
+      const fx = twoFinished();
+      const bare = bareWithWorktree(fx);
+      arrange(fx, bare);
+      for (const f of gone) drop(path.join(bare, f));
+      stops(fx, /project\.git is a git repository that git cannot read/, `${what}, without ${gone.join(' and ')}`);
+    }
+  }
+});
+
+/** A clone of another repository inside the checkout `work`, whose `.git` git cannot use. */
+function innerClone(fx) {
+  const c = path.join(fx.work, 'c');
+  git(fx.root, 'init', '-q', '-b', 'main', c);
+  firstCommit(c);
+  git(c, 'remote', 'add', 'origin', 'https://github.com/acme/other.git');
+  fs.mkdirSync(path.join(c, 'sub'));
+  return c;
+}
+
+test('#848 audit: --repo and the current directory never fall through to the repository around them', () => {
+  const link = (fx, c) => { const l = path.join(fx.root, 'link'); fs.symlinkSync(path.join(c, 'sub'), l); return l; };
+  const forms = [
+    ['--repo', (fx, c) => ({ repo: ['--repo', c], cwd: fx.root })],
+    ['--repo, a folder in it', (fx, c) => ({ repo: ['--repo', path.join(c, 'sub')], cwd: fx.root })],
+    ['--repo, a link into it', (fx, c) => ({ repo: ['--repo', link(fx, c)], cwd: fx.root })],
+    ['--repo, `..` after a link', (fx, c) => ({ repo: ['--repo', `${link(fx, c)}${path.sep}..`], cwd: fx.root })],
+    ['the current directory', (fx, c) => ({ repo: [], cwd: c })],
+  ];
+  for (const [what, where] of forms) {
+    const fx = twoFinished();
+    const c = innerClone(fx);
+    fs.rmSync(path.join(c, '.git', 'HEAD'));
+    const r = colab(fx, ['--apply', '--backup', fx.backup], {}, where(fx, c));
+    assert.strictEqual(r.code, 1, `${what}: ${r.out}${r.err}`);
+    assert.match(r.err, /work\/c is a git repository that git cannot read/, what);
+    assert.deepStrictEqual(remoteNames(fx), BOTH, what);
+  }
+});
+
+test('#848 audit: --repo on a .git that may not be read stops too', { skip: asRoot }, () => {
+  const fx = twoFinished();
+  const c = innerClone(fx);
+  locked(path.join(c, '.git'), () => {
+    const r = colab(fx, ['--apply', '--backup', fx.backup], {}, { repo: ['--repo', c], cwd: fx.root });
+    assert.strictEqual(r.code, 1, r.out + r.err);
+    assert.match(r.err, /could not be read .*EACCES|work\/c is a git repository that git cannot read/);
+  });
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848 audit: a registry entry that links into a damaged clone, or nowhere, is not skipped', () => {
+  const into = twoFinished();
+  const d = path.join(strangerRepo(into), 'c');
+  fs.renameSync(otherClone(into), d);
+  fs.mkdirSync(path.join(d, 'sub'));
+  fs.rmSync(path.join(d, '.git', 'HEAD'));
+  fs.symlinkSync(path.join(d, 'sub'), path.join(into.root, 'link'));
+  registered(into, path.join(into.root, 'link'));
+  stops(into, /stranger\/c is a git repository that git cannot read/, 'a link into a damaged clone');
+
+  for (const [what, entry] of [['the link itself', 'gone-link'], ['a path under it', path.join('gone-link', 'clone')]]) {
+    const fx = twoFinished();
+    fs.symlinkSync(path.join(fx.root, 'unmounted'), path.join(fx.root, 'gone-link'));
+    registered(fx, path.join(fx.root, entry));
+    stops(fx, /gone-link could not be read \(it is a link that leads nowhere\)/, what);
+  }
+
+  const trace = twoFinished();
+  const bare = bareWithWorktree(trace);
+  drop(path.join(bare, 'HEAD'));
+  fs.renameSync(path.join(bare, 'objects'), path.join(trace.root, 'objects-elsewhere'));
+  fs.symlinkSync(path.join(trace.root, 'unmounted'), path.join(bare, 'objects'));
+  drop(path.join(bare, 'config'));
+  drop(path.join(bare, 'worktrees'));
+  drop(path.join(bare, 'packed-refs'));
+  registered(trace, bare);
+  stops(trace, /project\.git is a git repository that git cannot read/, 'a part that is a link to nothing');
+});
+
+test('#848 audit: a registry entry that is not a full path stops the run — it means a different place from each directory', () => {
+  for (const [what, arrange] of [
+    ['config', (fx) => registered(fx, 'some/where/else')],
+    ['repos.txt', (fx) => home(fx, 'repos.txt', './clone2\n')],
+  ]) {
+    const fx = twoFinished();
+    arrange(fx);
+    stops(fx, /is not a full path/, what);
+  }
+});
+
+test('#848 audit: the backup is not written into a damaged repository, or through a link to nothing', () => {
+  const fx = twoFinished();
+  const bare = bareWithWorktree(fx, 'other.git');
+  git(bare, 'worktree', 'remove', '--force', path.join(fx.root, 'from-bare'));
+  drop(path.join(bare, 'HEAD'));
+  const dir = path.join(bare, 'backups');
+  const r = colab(fx, ['--apply', '--backup', dir]);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /is inside a git repository/);
+  assert.ok(!fs.existsSync(dir));
+
+  fs.symlinkSync(path.join(fx.root, 'unmounted'), path.join(fx.root, 'gone-link'));
+  const l = colab(fx, ['--apply', '--backup', path.join(fx.root, 'gone-link')]);
+  assert.strictEqual(l.code, 1, l.out + l.err);
+  assert.match(l.err, /leads nowhere/);
+  assert.deepStrictEqual(forgeCalls(fx), [], 'refused before anything was asked');
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848 audit: a checkout that stops being a repository mid-run is not replaced by the one around it', () => {
+  const fx = twoFinished();
+  // the folder around the checkout is itself a clone of the same remote
+  git(fx.root, 'init', '-q', '-b', 'main');
+  git(fx.root, 'remote', 'add', 'origin', URL);
+  git(fx.root, 'config', `url.${fx.origin}.insteadOf`, URL);
+  const backup = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'colab-prune-backup-')));
+  TMP.push(backup);
+  shimGit(fx, `if (has('bundle', 'verify')) fs.rmSync(${JSON.stringify(path.join(fx.work, '.git'))}, { recursive: true, force: true });`);
+  const r = colab(fx, ['--apply', '--backup', backup]);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.out, /! stopped: .*is no longer the repository this run started on/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848 audit: one name of a git directory, or a `config/` folder, does not make a repository', () => {
+  const lone = twoFinished();
+  const d = path.join(lone.root, 'hollow');
+  fs.mkdirSync(path.join(d, 'refs'), { recursive: true });
+  fs.mkdirSync(path.join(d, 'config'));
+  registered(lone, d);
+  const r = colab(lone, []);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /! registered, but no git repository there, so no worktree was read: .*hollow$/m);
+
+  const inner = twoFinished();
+  const clone = otherClone(inner);
+  for (const f of ['src/objects', 'src/config']) fs.mkdirSync(path.join(clone, f), { recursive: true });
+  registered(inner, path.join(clone, 'src'));
+  assert.match(verdictOf(inner), /clone2/);
+});
+
+test('#848 audit: a clone whose settings point its checkout somewhere else stops the run', () => {
+  const fx = twoFinished();
+  const d = path.join(fx.root, 'separate');
+  git(fx.root, 'clone', '-q', '--separate-git-dir', path.join(fx.root, 'separate.git'), fx.origin, d);
+  git(d, 'config', 'core.worktree', otherClone(fx));
+  const r = colab(fx, ['--apply', '--backup', fx.backup], {}, { repo: ['--repo', d], cwd: fx.root });
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /are not one repository by what is on disk/);
+  assert.deepStrictEqual(remoteNames(fx), BOTH);
+});
+
+test('#848: the list of git variables is asked for with none of them set', () => {
+  const fx = twoFinished();
+  // stands in for git 2.39, which refuses the call itself over GIT_INTERNAL_SUPER_PREFIX
+  shimGit(fx, `if (has('rev-parse', '--local-env-vars') && Object.keys(process.env).some((k) => k.startsWith('GIT_'))) process.exit(128);`);
+  const r = colab(fx, [], { GIT_INTERNAL_SUPER_PREFIX: 'x/' });
+  assert.strictEqual(r.code, 0, r.out + r.err);
+});
+
+const foldsCase = (() => { try { return fs.statSync(__filename.toUpperCase()).isFile(); } catch (_) { return false; } })();
+
+test('#848: a clone registered in another letter case is read, not refused', { skip: !foldsCase }, () => {
+  const fx = twoFinished();
+  const d = otherClone(fx);
+  registered(fx, path.join(path.dirname(d), path.basename(d).toUpperCase()));
+  assert.match(verdictOf(fx), /clone2/);
+});

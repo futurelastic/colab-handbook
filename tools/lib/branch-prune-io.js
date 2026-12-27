@@ -173,7 +173,11 @@ function evidence(repo, list) {
  * Read every fact once. `only` narrows the branches (and so the issues asked) to one group, for the
  * re-read before a delete. `→ { facts, names, forgeFailures: [why] }`.
  */
-function gather({ repo, remote, slug, engine, call, keepFile, only = null }) {
+function gather({ repo, common, remote, slug, engine, call, keepFile, only = null }) {
+  // Before the fetch: in a checkout damaged since the run began, git answers for the one around it.
+  if (holders.commonDir(run, repo) !== common) {
+    throw new UserError(`${repo} is no longer the repository this run started on — nothing more is deleted; check it with \`git -C ${repo} status\``);
+  }
   const list = fetchAndList(repo, remote);
   const names = (only || [...list.heads.keys()]).filter((n) => list.heads.has(n)).sort();
   const keepList = readKeepFile(keepFile, remote);
@@ -211,12 +215,12 @@ function gather({ repo, remote, slug, engine, call, keepFile, only = null }) {
 function assertOutsideCheckout(dir) {
   const target = path.resolve(dir);
   let existing = target;
-  while (!holders.lookup(existing) && existing !== path.dirname(existing)) existing = path.dirname(existing);
+  while (holders.absent(existing) && existing !== path.dirname(existing)) existing = path.dirname(existing);
   const real = fs.realpathSync(existing);
   const refuse = (at) => new UserError(`--backup ${dir} is inside a git repository (${at}) — pass --backup <dir> outside every checkout, e.g. --backup ~/branch-backups`);
   for (let d = real; ; d = path.dirname(d)) {
     if (holders.lookup(path.join(d, '.git'), fs.lstatSync)) throw refuse(d);
-    if (['HEAD', 'objects', 'refs'].every((f) => holders.lookup(path.join(d, f)))) throw refuse(d);
+    if (holders.bareAt(d)) throw refuse(d);
     if (d === path.dirname(d)) break;
   }
   return path.join(real, path.relative(existing, target));
@@ -371,4 +375,5 @@ function pushReason(push, name) {
 module.exports = {
   GROUP_SIZE, assertWholeClone, remoteOf, gather, assertOutsideCheckout, writeBackup, verifyBackup,
   pushDelete, readHeads, deleteInGroups, protectedFrom,
+  commonDir: (dir) => holders.commonDir(run, dir),
 };

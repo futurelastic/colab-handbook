@@ -39,6 +39,21 @@ function lookup(p, stat = fs.statSync) {
   }
 }
 
+/**
+ * Is there nothing at `p`? A link that leads nowhere — `p` itself or a directory above it — is a
+ * trace of something there, not an absence, so it stops.
+ */
+function absent(p) {
+  if (lookup(p)) return false;
+  for (let d = p; d !== path.dirname(d); d = path.dirname(d)) {
+    const at = lookup(d, fs.lstatSync);
+    if (!at) continue;
+    if (at.isSymbolicLink() && !lookup(d)) throw unread(d, 'it is a link that leads nowhere');
+    break;
+  }
+  return true;
+}
+
 /** A file's text, or null when it is not there. Any other failure stops: an unread holder is not none. */
 function readIfThere(file, what = file) {
   try { return fs.readFileSync(file, 'utf8'); } catch (e) {
@@ -47,8 +62,11 @@ function readIfThere(file, what = file) {
   }
 }
 
-/** Every path this is asked of is there; one that cannot be resolved throws, and the run stops. */
-const real = (p) => fs.realpathSync(p);
+/**
+ * Every path this is asked of is there; one that cannot be resolved throws, and the run stops.
+ * `native`: a case-insensitive disk then answers in the case on disk, which is what git says.
+ */
+const real = (p) => fs.realpathSync.native(p);
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -142,15 +160,29 @@ function firstCommits(must, dir) {
   return out ? out.split('\n') : null;
 }
 
+/** The names a git directory holds. */
+const GIT_PARTS = ['HEAD', 'objects', 'refs', 'packed-refs', 'config', 'worktrees'];
+
+/**
+ * Is `d` itself a git directory, whole OR damaged? Two of the names make it one; one alone is a name
+ * any folder may use. A link counts whether or not it leads anywhere.
+ */
+function bareAt(d) {
+  return GIT_PARTS.filter((name) => {
+    const at = lookup(path.join(d, name), fs.lstatSync);
+    return at && !(name === 'config' && at.isDirectory()); // a `config/` folder is in many projects
+  }).length >= 2;
+}
+
 /**
  * The nearest directory at or above `dir` that is a git repository by what is ON DISK — a `.git`
- * entry, or HEAD, objects and refs — or null when every lookup on the way up said "no such file".
+ * entry, or `bareAt` — or null when every lookup on the way up said "no such file".
  */
 function repoAt(dir) {
   for (let d = dir; ; d = path.dirname(d)) {
     const dotGit = path.join(d, '.git');
     if (lookup(dotGit, fs.lstatSync)) return { top: d, dotGit };
-    if (['HEAD', 'objects', 'refs'].every((f) => lookup(path.join(d, f)))) return { top: d, dotGit: null };
+    if (bareAt(d)) return { top: d, dotGit: null };
     if (d === path.dirname(d)) return null;
   }
 }
@@ -169,7 +201,7 @@ function gitDirNamedBy({ top, dotGit }) {
  * answers for the one outside.
  */
 function commonDir(run, dir) {
-  const at = repoAt(dir);
+  const at = repoAt(real(dir)); // from where git itself stands: a link's parents are not its target's
   if (!at) return null;
   const expected = at.dotGit ? gitDirNamedBy(at) : at.top;
   const r = run(at.top, ['rev-parse', '--absolute-git-dir', '--git-common-dir']);
@@ -192,7 +224,12 @@ function registeredClones() {
     // `owner/name` entries are for the audit's remote reads; they are no directory here.
     .filter((l) => l && !/^[^/~.][^/]*\/[^/]+$/.test(l));
   const home = (p) => (p === '~' || p.startsWith('~/') ? path.join(require('os').homedir(), p.slice(1)) : p);
-  return [...new Set([...repos, ...listed].filter((p) => p.trim()).map((p) => path.resolve(home(p))))];
+  return [...new Set([...repos, ...listed].filter((p) => p.trim()).map((p) => {
+    const full = home(p);
+    // A relative entry names a different directory from each place the command runs in.
+    if (!path.isAbsolute(full)) throw new UserError(`the registered clone "${p}" is not a full path, so the clones on this machine are not known and nothing is deleted — fix it in ${state.CONFIG_FILE} or ${path.join(state.COLAB_DIR, 'repos.txt')}`);
+    return path.resolve(full);
+  }))];
 }
 
 /**
@@ -297,7 +334,7 @@ function read(repo, remote, { run, must }) {
   const missing = [];
   const done = new Set();
   for (const dir of new Set(known)) {
-    const common = lookup(dir) ? commonDir(run, dir) : null;
+    const common = absent(dir) ? null : commonDir(run, dir);
     if (!common) { if (registered.includes(dir)) missing.push(dir); continue; }
     if (done.has(common)) continue;
     done.add(common);
@@ -330,4 +367,4 @@ function read(repo, remote, { run, must }) {
   return { worktreeBranches, detachedShas, localClaims, clones, missing, stateRead: st.read };
 }
 
-module.exports = { read, lookup, readIfThere, repoKey, stoppedIn };
+module.exports = { read, lookup, absent, bareAt, commonDir, readIfThere, repoKey, stoppedIn };
