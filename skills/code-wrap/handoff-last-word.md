@@ -40,6 +40,7 @@ to look past such comments; the skill still makes the hand-off unambiguous on it
   form. `colab ship --handoff` accepts any 7–40 hex prefix of the remote head, but a full sha
   can never be ambiguous and reads the same on every tool that parses the thread.
 - A1's distill: what was done, decided and left open.
+- For a bug fix, the three cause lines ([below](#a-bug-fix-states-its-cause-860)).
 - A5's branch-CI class at that head, with the run id where there is one
   (`branch-ci <sha7> run <databaseId>`), and the gate / hermetic verdict word (A3).
 - The migration-grant request's evidence, when A3b filed one on this issue
@@ -48,6 +49,35 @@ to look past such comments; the skill still makes the hand-off unambiguous on it
 That is why it is posted at *Hand off*, after A5, and not at A1: at A1 the deliverable is not
 committed yet (A4), so the head the comment would name does not exist, and neither does its CI
 class.
+
+### A bug fix states its cause (#860)
+
+When the branch carries an issue labelled `bug` (`gh issue view <N> --json labels`), the hand-off
+holds three plain lines for each such issue, below the `colab:handoff` marker. The coder knows the
+cause at the moment of the fix, and fixed words can be counted by a script, so nobody has to read
+every issue again to learn which mistakes repeat. A branch with no `bug` issue adds nothing.
+
+| Line | Values |
+|---|---|
+| `Bug-cause:` | `twins` a rule in several places, some not changed · `guess` an outside program assumed wrong · `stale` acted on an old copy · `unknown` a failed read taken as an answer · `late` late work treated as failed · `stuck` a state nothing clears · `identity` matched by name, not id · `limit` size or time not bounded · `permission` · `platform` · `test` the test is wrong · `other` with a few words |
+| `Caused-by:` | `#N`, `owner/repo#N`, `old-code`, `not-known`, `elsewhere` |
+| `Missed-by:` | `no-test`, `copied-guess` (a test repeated the coder's guess), `review`, `not-reviewed`, `not-known` |
+
+- **In a public repo, `Caused-by:` never names a private repo:** write `elsewhere`.
+- `not-known` is a valid answer. The lines are a record, never a reason to hold work.
+- Several `bug` issues on the branch: each set stands under a line that names its issue (`For #88:`).
+- A new hand-off for a new head repeats the lines.
+
+Example:
+
+```md
+<!-- colab:handoff branch=fix/retry-loses-the-claim-88 head=<full sha> gate=passed -->
+Bug-cause: twins
+Caused-by: #71
+Missed-by: no-test
+
+**<YYYY-MM-DD>** — wrapped on `fix/retry-loses-the-claim-88` (head <full sha>): …
+```
 
 ### After the hand-off
 

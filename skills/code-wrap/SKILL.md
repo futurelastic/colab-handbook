@@ -71,6 +71,8 @@ gh issue edit $N --body-file <tmpfile>   # tick the checklist, add Decisions/Got
 
 - Record **reusable knowledge** — a decision and *why*, a gotcha, a dead end —
   not a copy of the diff. Name branch + **full** head sha: it is the hand-off (#578, #586).
+- **Carried issue labelled `bug`** ⇒ the hand-off holds `Bug-cause:` · `Caused-by:` · `Missed-by:`
+  lines for it, below the marker (#860, [handoff-last-word.md](handoff-last-word.md)). No such label ⇒ none.
 - No GitHub remote? Write the same into the session notes file from code-start.
 - **`ceremony: light` repo** — distill real gotchas only; skip the progress-commentary
   comment (the `**<YYYY-MM-DD>** — did X…` line above). A tick of the checklist and a
@@ -311,16 +313,15 @@ Full text: [a5-reading-the-class.md](a5-reading-the-class.md).
 **Do not merge. Do not open a PR. Do not push trunk.** Wait for an explicit human
 go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start was not one.
 
-The reason the two phases used to be one skill is that the seam between them is
-where things get lost. Replace implicit continuity — "Phase A ended, so Phase B has
-what it needs" — with an explicit checklist this skill **asserts** and
-[`code-ship`](../code-ship/SKILL.md) **verifies** independently, from git and GitHub,
-never by trusting this session's word for it:
+The seam between the two phases is where things get lost, so Phase A ends on an explicit checklist
+this skill **asserts** and [`code-ship`](../code-ship/SKILL.md) **verifies** independently, from
+git and GitHub, never by trusting this session's word for it:
 
 - [ ] session branch pushed (A5), **and** its branch-CI class recorded for the pushed
       sha — `green` · `none` · `red:infra` · `red:finding`, naming the sha (A5). A red
       class does not fail this box; an unrecorded one does
 - [ ] hand-off comment (A1's distill) posted on each carried issue, last for its head (#586)
+- [ ] `Bug-cause:` · `Caused-by:` · `Missed-by:` in it per `bug`-labelled issue (#860) — or N/A, none
 - [ ] **`ci` mode (#410):** smoke green (A3) **and** the branch-CI run id + class at the
       pushed head (`branch-ci <sha7> run <databaseId>`, A5) — `code-ship` reads that run
       and never re-runs tests locally. **`local` mode:** as below
@@ -350,10 +351,9 @@ never by trusting this session's word for it:
 and A5's class — the **last** comment for that head. Later news, same head ⇒ **edit** it or post a
 complete new hand-off, never a follow-up; a new head ⇒ a new hand-off naming it. Full text: [handoff-last-word.md](handoff-last-word.md).
 
-State this checklist, filled in, as the last thing you report. A box you cannot
-check is not a reason to force it true — say what is missing and why, and let
-whoever picks up `code-ship` decide, rather than asserting a contract you did not
-actually meet.
+State this checklist, filled in, as the last thing you report. A box you cannot check is not a
+reason to force it true — say what is missing and why, and let whoever picks up `code-ship`
+decide, rather than asserting a contract you did not actually meet.
 
 ### A missing plan file — say so, never report "hand-off complete" over it (#486)
 
