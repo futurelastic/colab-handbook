@@ -183,7 +183,9 @@ The rule: [CONVENTIONS.md, *Rules*](../../CONVENTIONS.md#rules), items 1–2.
   another). `rework` is a reject whose
   recommended fix needs no authority the coordinator lacks, posted as a direction the author
   follows unless a human overrules (#328, #406). It is emitted only at `round=1`, and it is
-  held, never cleared. Attributes are read by name, never position; an optional
+  held, never cleared. A ship pass that finds a landing breaks **another** wrapped branch posts
+  the same reject on that branch's issue, under this marker, and changes none of its labels, claims
+  or branch (#865). Attributes are read by name, never position; an optional
   `reviewer=<lane>` names which review produced the verdict, and absent means the ship grade. Read by equality, never by
   prefix or heading text; an unrecognised token or a missing marker both mean "not
   cleared", never a silent default to the safe-looking value — the same *degrade, never

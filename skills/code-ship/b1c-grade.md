@@ -42,3 +42,7 @@ ask) as a whole:
   grammar and reading rule as B2b's `pass` marker (*The grade verdict is a marker, not
   a sentence to parse*). Every claim in the harvested set stays held; this is never an
   automatic revert of the branch and never a silent merge-anyway.
+
+A break you find in **another** wrapped branch is not part of this verdict: it goes on that
+branch's issue, under the same markers ([b1c-reject-classes.md](b1c-reject-classes.md), *A
+landing breaks another wrapped branch*, #865).

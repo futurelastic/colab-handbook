@@ -129,3 +129,46 @@ past B1c executes on this pass. What differs is what happens next. A
 next. A `rework` waits on the rework its direction names, unless a human overrules
 first. An `escalate` waits on the one bounded automatic retry the marker
 records, and falls back to waiting on a human the moment that retry rejects too.
+
+### A landing breaks another wrapped branch — the same reject, on that branch's issue (#865)
+
+A pass can find that a landing, its own or one already on `<base>`, breaks a **different**
+wrapped branch: one whose work is handed off and waits for a ship. git may merge the two
+with no conflict, so nothing else says it. A plain comment routes to nobody: a rework
+router reads the marker, and in one measured case the finished branch waited about 16
+hours, unassigned.
+
+When the fix needs no new authority (the list in *A reject that already carries its
+answer*), post the finding on **that branch's issue** as a normal `rework` reject:
+
+- **Same shape.** `<!-- colab:grade verdict=rework round=1 -->`, what breaks and the
+  direction with `file:line`, and the alternative you declined.
+- **Same bound, read on that branch.** No `verdict=reject-*` or `verdict=rework` marker,
+  and no legacy `colab:reject escalate=1`, on any issue the branch carries. One is there ⇒
+  it is a `reject-decision`, as for your own candidate.
+- **A finding that needs a new ruling is a `reject-decision`** too. It is never
+  `reject-escalate`: you graded no attempt of that branch's.
+- **Name the cause.** The `<base>` commit that breaks it, and whether the two were **run
+  together** (say what you ran, on a throwaway merge you never commit to that branch or
+  push) or **only read**. Post once that commit is on `<base>`; if your own candidate does
+  not land, nothing broke.
+- **Change nothing of theirs.** No label, claim or branch of that issue. A hold on it
+  stays: the comment names the hold and its owner.
+- **Once.** The same break already posted under a marker, with the branch head unmoved
+  since, gets no second comment.
+- **Your own candidate is not affected.** This reject ends nothing for your issue set.
+  The other branch does not land while its head has not moved since the comment, unless a
+  human overrules on its issue.
+
+```sh
+gh issue comment 91 -b "<!-- colab:grade verdict=rework round=1 -->
+Rejected: \`3f2c1ab\` (#88) on \`main\` styles only direct children (\`ui/panel.css:14\`,
+\`.panel > .row\`). This branch wraps each row (\`ui/Panel.jsx:27\`), so merging it would
+silently undo #88. git merges the two with no conflict.
+Checked: only read, not run together.
+Direction: put the new wrapper inside \`.row\` (\`ui/Panel.jsx:27\`), so the row stays a direct
+child. Applies the structure #88 shipped; no new ruling.
+Declined: rewrite #88's selectors, which changes shipped work, a human act. Overrule here to
+take it instead.
+Hold: \`blocked:needs-human\` is on this issue (owner: the maintainer). Left as it is."
+```
