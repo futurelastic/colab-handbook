@@ -1126,6 +1126,7 @@ Keys shortened because the sentence that followed them was moved whole (the rule
 | C5a.rules.14 | default |  | Simultaneous claims break ties deterministically: re-read after claiming; the earliest live claim comment wins and the loser posts Released (yielded). | Simultaneous claims break ties deterministically | tools/docs/claims.md | — |
 | C5a.rules.15 | default |  | Release the claim even if you did not finish; a stale claim silently blocks others. | Release the claim even if you did not finish | tools/docs/claims.md | — |
 | C5a.rules.16 | default |  | For long-running work, comment progress onto the Issue. | For long-running work, comment progress onto the Issue | tools/docs/claims.md | — |
+| C5a.rules.17 | default |  | A ship pass that finds a landing breaks another wrapped branch posts the same grade-marked reject on that branch's issue and changes none of its labels, claims or branch. | posts the same reject on that branch's issue, under this marker | tools/docs/claims.md | #865 |
 
 ### §5 Tracking issues — claimed but referenced, not closed
 
