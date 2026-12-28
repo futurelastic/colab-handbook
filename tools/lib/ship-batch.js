@@ -264,13 +264,42 @@ function memberTrailer({ ref, branch, sha }) {
   return `${TRAILER_KEY}: ${ref} ${branch}@${sha}`;
 }
 
-/** Every `Ship-Batch:` trailer across commit messages, in order → [{ ref, branch, sha }]. */
+/**
+ * #864: the issues the `--batch` call ASKED this member to reference (`<branch>#refs=…`), on its own
+ * line beside memberTrailer so an older CLI still reads the member. The commit's own `Refs #N` lines
+ * cannot answer it — a tracking label writes those too — and a later call must compare what was
+ * asked before it lands a staged commit.
+ */
+const REFS_TRAILER_KEY = 'Ship-Batch-Refs';
+
+function refsTrailer({ ref, branch, refs }) {
+  return `${REFS_TRAILER_KEY}: ${ref} ${branch} ${refs.join('+')}`;
+}
+
+/** Two asked-refs lists name the same issues (absent = none). */
+function sameRefs(a, b) {
+  const key = (list) => [...new Set((list || []).map(Number))].sort((x, y) => x - y).join('+');
+  return key(a) === key(b);
+}
+
+/**
+ * Every `Ship-Batch:` trailer across commit messages, in order → [{ ref, branch, sha[, refs] }] —
+ * `refs` only where the same message carries that member's `Ship-Batch-Refs:` line (#864).
+ */
 function parseMemberTrailers(messages) {
   const out = [];
   for (const msg of messages || []) {
-    for (const line of String(msg || '').split('\n')) {
-      const m = new RegExp(`^${TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)@([0-9a-f]{7,40})\\s*$`).exec(line.trim());
-      if (m) out.push({ ref: m[1], branch: m[2], sha: m[3] });
+    const lines = String(msg || '').split('\n').map((l) => l.trim());
+    const asked = new Map();
+    for (const line of lines) {
+      const r = new RegExp(`^${REFS_TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)\\s+(\\d+(?:\\+\\d+)*)$`).exec(line);
+      if (r) asked.set(`${r[1]} ${r[2]}`, r[3].split('+').map(Number));
+    }
+    for (const line of lines) {
+      const m = new RegExp(`^${TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)@([0-9a-f]{7,40})\\s*$`).exec(line);
+      if (!m) continue;
+      const refs = asked.get(`${m[1]} ${m[2]}`);
+      out.push({ ref: m[1], branch: m[2], sha: m[3], ...(refs ? { refs } : {}) });
     }
   }
   return out;
@@ -884,10 +913,15 @@ function evidenceSuffix({ n, ref, headSha, runIds, keptFrom = null, gained = nul
   return `${base}; trunk moved to ${String(keptFrom).slice(0, 7)} after it gained only docs${paths} — kept, not rebuilt (#830)`;
 }
 
-/** The line every declined batch ends on — the members, handed back one at a time. */
-function serialLine(branches) {
+/**
+ * The line every declined batch ends on — the members, handed back one at a time. `refs`
+ * ({ [branch]: [N…] }, #864) keeps each member's --refs on its command: copied without it, the
+ * serial ship would close the issue the batch was asked to keep open.
+ */
+function serialLine(branches, refs = {}) {
   const list = (branches || []).filter(Boolean);
-  return `→ SERIAL: ${list.map((b) => `colab ship --branch ${b}`).join(' · ') || '(no members)'}`;
+  const cmd = (b) => `colab ship --branch ${b}${refs[b] && refs[b].length ? ` --refs ${refs[b].join(',')}` : ''}`;
+  return `→ SERIAL: ${list.map(cmd).join(' · ') || '(no members)'}`;
 }
 
 /**
@@ -928,6 +962,6 @@ module.exports = {
   droppedTrailer, parseDroppedTrailers, appendTrailers,
   branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, trunkMovedStep, onlyGainedDocs, foreignBatchStep, givenUpRefs,
   batchPushArgs, batchDeleteArgs, pushRefusal,
-  batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure,
+  batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure, refsTrailer, sameRefs,
   LANE_GRACE_SEC, laneHold, settledAt, MAX_CHAIN_DEPTH, batchChains, chainedLandStep,
 };

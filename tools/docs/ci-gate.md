@@ -583,6 +583,11 @@ the heavy lane must also be green at the batch head; a heavy red re-runs or spli
    `.github/workflows/**` (it would change what grades the batch). File-disjoint members
    are preferred — only as a pre-filter that lowers eviction odds. **Disjointness is never
    the correctness gate**: semantic conflicts need no shared file. The combined run is.
+   A member that delivers only part of an issue still joins (#864): `<branch>#refs=12+13`
+   on the list is that member's `--refs`, so its squash says `Refs #N` for those. The single
+   door's `--refs` checks refuse that member only — an issue it does not carry (refused here,
+   only warned there), a closing keyword against one — and a staged batch is compared on each
+   member's asked refs as well as its head.
 2. **[Hard — gate: combined-head build fails on staged conflict markers]** **Building.** Trunk's current head — green exactly as the trunk gate requires — plus
    one squash commit per member, **each its own commit with its own `Closes #N`**, so
    per-issue evidence and revert stay one-to-one. A member that conflicts with those

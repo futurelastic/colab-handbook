@@ -12240,7 +12240,7 @@ function ciCureTrailerLine(cureVerdict, branch, trunk) {
 }
 
 const HELP_SHIP = `colab ship [--repo <path>] [--worktree <name> | --branch <br> | --direct] [--message "<msg>"] [--refs <N[,M]>] [--keep-worktree] [--delete-branch | --keep-branch] [--adopt | --handoff <ref>] [--answered-by <name>] [--owner-answer] [--session <id>] [--session-name <s>] [--dry] [--json]
-       colab ship --batch <b1,b2[@<handoff-ref>][,…]> [--split] [--onto ship-batch/<sha7>] [--repo <path>] [--keep-worktree] [--delete-branch | --keep-branch] [--session <id>] [--session-name <s>] [--dry [--json]]
+       colab ship --batch <b1[#refs=N[+M]][@<handoff-ref>][,…]> [--split] [--onto ship-batch/<sha7>] [--repo <path>] [--keep-worktree] [--delete-branch | --keep-branch] [--session <id>] [--session-name <s>] [--dry [--json]]
 
 The ONE sanctioned door for code-wrap Phase B: squash-merge a session branch into the BASE IT WAS
 CUT FROM — trunk for an ordinary session, or the declared integration line recorded on its worktree
@@ -12394,6 +12394,14 @@ the batch while the rest build — then joins the combined run with no sync of i
 carries the Colab-Handoff trailer, and the land reads the door back from that commit. Repeat the
 same list, @ included, on every call: a rebuild re-verifies its members from the command line.
 A bare --handoff beside --batch names no member and refuses.
+
+A REFERENCED ISSUE rides its member too (#864): \`--batch <branch>#refs=12+13,b2\` is that member's
+--refs 12,13 (numbers joined with +; with a hand-off, \`<branch>#refs=12@<ref>\`). Its squash says
+Refs #N for those and Closes #M for the rest, the issue stays open and its claim is released. The
+--refs checks apply to the member: an issue the branch does not carry, or a closing keyword against
+it, refuses that member only (the single door only warns for the former); so does another member's
+commit that would close it. Repeat the same list on every call: a staged batch built with a
+different #refs is rebuilt, never landed. A global --refs beside --batch still refuses.
 
 A remote-built branch that fell BEHIND its base (#579) is synced by the lander as usual (B0: merge
 the base in, push) — and the hand-off still verifies, because the commits between the handed-off
@@ -15171,7 +15179,7 @@ function cmdShipDryJson(opts) {
       : buildSquashMessage(repoAbs, target, sess.branch, closeIssues, refsIssues);
     const inheritedJson = builtForJson ? squash.inheritedClosingKeywordConflicts(builtForJson, refsIssues) : [];
     checks.push({
-      name: 'no inherited closing keyword against --refs', ok: inheritedJson.length === 0,
+      name: SHIP_REFS_CLOSING_ROW, ok: inheritedJson.length === 0,
       class: inheritedJson.length === 0 ? null : HUMAN_GATED,
       detail: inheritedJson.length === 0
         ? `${refsIssues.length} ref'd issue(s), no closing keyword found against them in the composed message`
@@ -16116,6 +16124,9 @@ function applyShipHandoff(repoAbs, sess, opts, trunk) {
   if (ex && (ex.session || ex.sessionName)) sess.holder = { session: ex.session || '', sessionName: ex.sessionName || '' };
   return v;
 }
+
+/** #149's row name in `ship --dry --json`; `ship --batch` reads it back to name a member's refusal (#864). */
+const SHIP_REFS_CLOSING_ROW = 'no inherited closing keyword against --refs';
 
 /** The `--refs` value as issue numbers (`12,#13` → [12, 13]). */
 function refsFlagNumbers(refs) {
@@ -17798,7 +17809,8 @@ function cmdShipBatchJson(opts) {
 
 function cmdShipBatch(opts) {
   for (const [key, flag] of [['direct', '--direct'], ['worktree', '--worktree'], ['branch', '--branch'], ['message', '--message'], ['refs', '--refs'], ['adopt', '--adopt'], ...(opts._json ? [] : [['json', '--json']])]) {
-    if (opts[key]) throw new UserError(`--batch does not combine with ${flag} — each member ships with its own recorded claims and composed message (#373)`);
+    if (opts[key]) throw new UserError(`--batch does not combine with ${flag} — each member ships with its own recorded claims and composed message (#373)` +
+      (key === 'refs' ? '; to keep an issue open, name it on its member: --batch <branch>#refs=12+13,… (#864)' : ''));
   }
   const repoAbs = resolveRepo(opts);
   if (!git.repoRoot(repoAbs)) throw new UserError(`${repoAbs} is not a git repo`);
@@ -17809,11 +17821,16 @@ function cmdShipBatch(opts) {
   const batchRead = (ref) => ({ verifying: verifyingPolicy(repoAbs, ref) });
   const trunk = resolveTrunk(repoAbs, doc);
   if (!trunk) throw new UserError('Could not determine trunk branch (set project.yml trunk:)');
-  // #591: a member built on another machine names its hand-off inline — `<branch>@<hand-off-ref>` (#740).
+  // #591: a member built on another machine names its hand-off inline — `<branch>@<hand-off-ref>` (#740);
+  // #864: and the issues it only references — `<branch>#refs=12+13`, the single door's --refs.
   const entries = shipHandoff.parseBatchEntries(opts.batch === true ? '' : opts.batch);
   if (entries.errors.length) throw new UserError(`--batch: ${entries.errors.join('; ')}`);
   const members = entries.members;
   const handoffs = entries.handoffs;
+  const asked = entries.refs; // #864: branch → the issues this call asks it to reference
+  // #864: what a printed serial command must --refs — this call's asks, plus a staged member's that
+  // this call does not name (read off its commit, carriedBy below).
+  const serialRefs = { ...asked };
   if (members.includes(trunk)) throw new UserError(`Refusing: ${trunk} is the trunk itself — it cannot be a batch member`);
   const J = opts._json || {}; // #605: the --dry --json report, filled as the facts are read
   J.trunk = trunk;
@@ -17822,7 +17839,7 @@ function cmdShipBatch(opts) {
     J.reason = why;
     if (!J.members || !J.members.length) J.members = list.map((b) => ({ branch: b, sha: null, eligible: null, inBatch: false, why }));
     print(`✗ ship-batch: ${why}`);
-    print(shipBatch.serialLine(list));
+    print(shipBatch.serialLine(list, serialRefs));
     return 4;
   };
 
@@ -17963,7 +17980,9 @@ function cmdShipBatch(opts) {
   const chains = shipBatch.batchChains({ refs: batchRefs.map((x) => ({ ref: x.parsed.ref, base7: x.parsed.base7, sha: x.sha })), trunkNow });
   const carriedBy = (ref, from, sha) => {
     const lg = git.git(['log', '--format=%B%x00', `${from}..${sha}`], repoAbs);
-    return shipBatch.parseMemberTrailers(lg.ok ? lg.stdout.split('\0') : []).filter((m) => m.ref === ref).reverse();
+    const found = shipBatch.parseMemberTrailers(lg.ok ? lg.stdout.split('\0') : []).filter((m) => m.ref === ref).reverse();
+    for (const m of found) if (m.refs && !members.includes(m.branch)) serialRefs[m.branch] = m.refs;
+    return found;
   };
   // #830: a batch ref whose base trunk has moved past was, until now, deleted and rebuilt on the new
   // tip — throwing away a green combined run and paying a second full CI cycle to re-test code that did
@@ -18203,8 +18222,11 @@ function cmdShipBatch(opts) {
     }
     if (!foreignStep) {
       const heads = inBatch.map((m) => ({ ...m, now: git.branchRefs(repoAbs, m.branch, remote).remoteSha }));
-      const matches = heads.length >= 1 && heads.every((m) => m.now && m.now.startsWith(m.sha));
-      existing = { ref: atBase.parsed.ref, base7: atBase.parsed.base7, sha: atBase.sha, members: inBatch, matches,
+      // #864: and at the same asked refs — a staged commit closes or keeps what ITS call asked for.
+      const otherRefs = inBatch.filter((m) => members.includes(m.branch) && !shipBatch.sameRefs(m.refs, asked[m.branch])).map((m) => m.branch);
+      const matches = heads.length >= 1 && heads.every((m) => m.now && m.now.startsWith(m.sha)) && !otherRefs.length;
+      for (const m of inBatch) if (m.refs && !members.includes(m.branch)) serialRefs[m.branch] = m.refs;
+      existing = { ref: atBase.parsed.ref, base7: atBase.parsed.base7, sha: atBase.sha, members: inBatch, matches, otherRefs,
         size: shipBatch.parseSizeTrailer(log.ok ? log.stdout.split('\0') : []),
         // #830: this ref was kept, not rebuilt — carry the trunk-gained docs so nextStep skips its
         // "trunk moved" rebuild and the lander merges onto trunk's tip instead of fast-forwarding.
@@ -18242,7 +18264,9 @@ function cmdShipBatch(opts) {
   }
 
   if (step.step === 'rebuild') {
-    print(`  ${existing.ref} no longer carries the requested members at their current heads — rebuilding`);
+    print(existing.otherRefs.length
+      ? `  ${existing.ref} was built with different #refs for ${existing.otherRefs.join(', ')} than this command names — rebuilding (#864)`
+      : `  ${existing.ref} no longer carries the requested members at their current heads — rebuilding`);
     const cleared = clearRef(existing.ref, existing.sha);
     if (cleared === 'moved') return turnMoved(existing.ref);
     if (cleared !== 'deleted') throw new UserError(`could not delete ${existing.ref} to rebuild it — delete it by hand (\`git push ${remote} --delete ${existing.ref}\`), then run this command again`);
@@ -18261,12 +18285,13 @@ function cmdShipBatch(opts) {
     print('  Classify it first (CONVENTIONS §4, Branch CI):');
     for (const id of verdict.runIds) print(`    red:infra   → gh run rerun ${id} --failed   then run this command again (one re-run only)`);
     print('    red:finding → land nothing from this batch; ship the members one at a time, each with its own sync run:');
-    print(shipBatch.serialLine(existing.members.map((m) => m.branch)));
+    print(shipBatch.serialLine(existing.members.map((m) => m.branch), serialRefs));
     return 4;
   }
   if (step.step === 'red-rerun-or-split') {
     const ids = verdict.runIds.join(', ') || '(id unread)';
-    const cmd = `colab ship --batch ${members.join(',')} --split${opts.repo ? ` --repo ${opts.repo}` : ''}`;
+    const list = members.map((b) => shipHandoff.formatBatchEntry(b, asked[b], handoffs[b])).join(',');
+    const cmd = `colab ship --batch ${list} --split${opts.repo ? ` --repo ${opts.repo}` : ''}`;
     print(`✗ ship-batch: the combined run is red at ${existing.ref}@${shortSha(existing.sha)} (${verdict.why}; run ${ids}). Nothing landed.`);
     print(`  ${existing.members.length} members — it splits rather than going serial (#557). Classify it first (CONVENTIONS §4, Branch CI):`);
     for (const id of verdict.runIds) print(`    red:infra   → gh run rerun ${id} --failed   then run this command again (one re-run only)`);
@@ -18285,7 +18310,7 @@ function cmdShipBatch(opts) {
   if (step.step === 'red-serial') {
     print(`✗ ship-batch: the combined run is red again after its one re-run (${verdict.why}) — nothing landed; ${existing.ref} ${opts.dry ? 'would be deleted [DRY RUN]' : 'deleted'}.`);
     deleteRef(existing.ref, existing.sha);
-    print(shipBatch.serialLine(existing.members.map((m) => m.branch)));
+    print(shipBatch.serialLine(existing.members.map((m) => m.branch), serialRefs));
     return 4;
   }
   if (step.step === 'land' && parent) {
@@ -18343,7 +18368,8 @@ function cmdShipBatch(opts) {
       // #591: a hand-off member is read through the SAME door a single --handoff ship uses
       // (applyShipHandoff inside cmdShipDryJson) — one verification, never a batch-local copy.
       const rep = shipDryJsonReport({ repo: repoAbs, branch: b, dry: true, json: true, session: opts.session, sessionName: opts.sessionName,
-        ...(handoffs[b] ? { handoff: handoffs[b] } : {}) });
+        ...(handoffs[b] ? { handoff: handoffs[b] } : {}),
+        ...(asked[b] ? { refs: asked[b].join(',') } : {}) }); // #864: the single door's --refs
       report = rep.body;
       files = branchChangedFiles(repoAbs, trunkRef, refs.remoteSha);
       // #832: the member's own head is graded on the rows splitVerifying COUNTS — a run policy sets
@@ -18354,6 +18380,9 @@ function cmdShipBatch(opts) {
       const el = rep.error ? { ok: false, why: rep.error }
         // #591: a refused hand-off is worded as the single door words it — the same reason, the same detail.
         : (report && report.handoff && !report.handoff.ok) ? { ok: false, why: `Refusing --handoff: ${report.handoff.detail}` }
+          // #864: the single door only warns here; a member refuses, so a mistyped number never lands.
+          : (asked[b] && report && asked[b].some((n) => !report.issues.map(Number).includes(n)))
+            ? { ok: false, why: `#refs names ${asked[b].map((n) => '#' + n).join(' ')}, which this branch does not carry — it carries ${report.issues.map((n) => '#' + n).join(' ') || 'no issue'}` }
           : shipBatch.memberEligibility(report, ciClass, {
             trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')),
           });
@@ -18362,7 +18391,9 @@ function cmdShipBatch(opts) {
       for (const c of (report && report.checks) || []) {
         if (c.name === declaredHold.SHIP_HOLD_ROW && !c.ok) why = `${why} — ${c.detail}`;
         if (c.name === declaredHold.SHIP_HOLD_WARN_ROW) warn(`${b}: ${c.detail}`);
+        if (c.name === SHIP_REFS_CLOSING_ROW && !c.ok) why = `${why} — ${c.detail}`; // #864
       }
+      for (const f of (report && report.refsBrakeFindings) || []) for (const l of refsBrake.reminderLines(f)) warn(l); // #385
     }
     evaluated.push({ branch: b, sha: refs.remoteSha, report, ciClass, files, ok: !why, why: why || `own head CI: ${ciClass}` });
   }
@@ -18463,10 +18494,20 @@ function cmdShipBatch(opts) {
     const conflicts = [];
     // #591: a hand-off member's squash records the door its issue set came through, as a single ship's does.
     const msg = buildSquashMessage(repoAbs, trunkRef, m.sha, closeIssues, refsIssues, conflicts,
-      [shipHandoff.handoffTrailer(m.report.handoff), machineLine, shipBatch.memberTrailer({ ref, branch: m.branch, sha: m.sha })].filter(Boolean));
+      [shipHandoff.handoffTrailer(m.report.handoff), machineLine,
+        asked[m.branch] ? shipBatch.refsTrailer({ ref, branch: m.branch, refs: asked[m.branch] }) : '',
+        shipBatch.memberTrailer({ ref, branch: m.branch, sha: m.sha })].filter(Boolean));
     for (const who of m.report.coauthorsOmitted || []) warn(`Co-author left out of ${m.branch}: ${who}`); // #793
     const coverage = msg ? shipguard.closesCoverage({ message: msg, closeIssues, refsIssues, commits: branchCommits(repoAbs, trunkRef, m.sha) }) : { ok: false, missing: [] };
     const inherited = msg && refsIssues.length ? squash.inheritedClosingKeywordConflicts(msg, refsIssues) : [];
+    // #864: the whole batch lands in one push, so another member's `closes #N` would close it too.
+    const keptByOthers = selected.filter((o) => o !== m).flatMap((o) => asked[o.branch] || []);
+    const closesKept = msg ? squash.inheritedClosingKeywordConflicts(msg, keptByOthers) : [];
+    if (closesKept.length) {
+      git.git(['reset', '--hard', 'HEAD'], dir);
+      dropped.push({ branch: m.branch, sha: m.sha, cls: 'message', why: `its message would close ${[...new Set(closesKept.map((c) => '#' + c.num))].join(' ')}, which another member keeps open with #refs — ship it separately` });
+      continue;
+    }
     if (!msg || !coverage.ok || inherited.length || noChecks.trailerProblem(msg)) { // #826: a batch writes no answer trailer
       git.git(['reset', '--hard', 'HEAD'], dir);
       dropped.push({ branch: m.branch, sha: m.sha, cls: 'message', why: !msg ? 'no commit of its own to take a squash subject from' : 'its composed message does not close exactly what it claims — ship it alone to see why' });

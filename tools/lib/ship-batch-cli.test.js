@@ -148,12 +148,12 @@ function colab(fx, args, env = {}) {
 const ghLog = (fx) => (fs.existsSync(fx.ghLog) ? fs.readFileSync(fx.ghLog, 'utf8') : '');
 
 /** A member: one commit on its own file, claimed on this machine, then pushed. */
-function member(fx, branch, { file, content } = {}) {
+function member(fx, branch, { file, content, body } = {}) {
   const num = branch.match(/-(\d+)$/)[1];
   fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
   fs.writeFileSync(path.join(fx.work, file || `${branch.replace(/\W/g, '_')}.txt`), content || `${branch}\n`);
   fx.g(fx.work, 'add', '-A');
-  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`);
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`, ...(body ? ['-m', body] : []));
   fx.g(fx.work, 'checkout', '-q', 'main');
   // claim BEFORE the push: a branch already on origin that this machine never claimed is refused (#325)
   const c = colab(fx, ['claim', num, '--branch', branch, '--repo', fx.work]);
@@ -1831,4 +1831,128 @@ test('#834: a docs-only member whose ignored run failed or was cancelled at its 
     assert.strictEqual(m.eligible, true, `${what}: ${JSON.stringify(m)}`);
     assert.strictEqual(m.inBatch, true);
   }
+});
+
+// =================================================================================================
+// #864 — a member names the issues it only references: `<branch>#refs=12+13`
+// =================================================================================================
+
+const liveClaims = (fx) => Object.keys(JSON.parse(fs.readFileSync(path.join(fx.home, 'state.json'), 'utf8')).claims || {});
+const messages = (fx, range) => fx.g(fx.origin, 'log', '--format=%B%x00', range).split('\0').map((b) => b.trim()).filter(Boolean);
+const AB = ['fix/a-11', 'fix/b-12'];
+const AB_REFS = ['fix/a-11#refs=11', 'fix/b-12'];
+
+test('#864: a member with a referenced issue — one combined run, both land, it stays open and unclaimed', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  const T = fx.originSha('main');
+
+  const r1 = batch(fx, AB_REFS);
+  assert.strictEqual(r1.code, 3, r1.out + r1.err);
+  assert.strictEqual(fx.batchRefs().length, 1, 'one combined run');
+  const head = fx.originSha(fx.batchRefs()[0]);
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..${head}`), '2');
+
+  // a later call with the same list lands the staged batch — no rebuild
+  const r2 = batch(fx, AB_REFS);
+  assert.strictEqual(r2.code, 0, r2.out + r2.err);
+  assert.strictEqual(fx.originSha('main'), head, 'the staged head landed, not a new one');
+
+  const [b12, a11] = messages(fx, `${T}..main`);
+  assert.match(a11, /^Refs #11$/m);
+  assert.doesNotMatch(a11, /Closes #11/);
+  assert.match(b12, /^Closes #12$/m);
+  const log = ghLog(fx);
+  assert.match(log, /issue comment 11 --body 🔖 Referenced by colab ship \(kept open[^\n]*combined run 9001/);
+  assert.match(log, /issue comment 12 --body 🚢 Shipped to main/);
+  assert.deepStrictEqual(liveClaims(fx), [], 'both claims released');
+});
+
+test('#864: a call with a different refs for a member does not land the old commit', () => {
+  for (const [first, second, want, not] of [
+    [AB_REFS, AB, /^Closes #11$/m, /Refs #11/],
+    [AB, AB_REFS, /^Refs #11$/m, /Closes #11/],
+  ]) {
+    const fx = fixture();
+    for (const b of AB) member(fx, b);
+    const T = fx.originSha('main');
+    assert.strictEqual(batch(fx, first).code, 3);
+    const ref = fx.batchRefs()[0];
+    const old = fx.originSha(ref);
+
+    const r = batch(fx, second);
+    assert.strictEqual(r.code, 3, r.out + r.err);
+    assert.strictEqual(fx.originSha('main'), T, 'nothing landed');
+    assert.notStrictEqual(fx.originSha(ref), old, 'rebuilt');
+    assert.match(r.out, /different #refs/);
+    const a11 = messages(fx, `${T}..${fx.originSha(ref)}`)[1];
+    assert.match(a11, want);
+    assert.doesNotMatch(a11, not);
+  }
+});
+
+test('#864: a referenced issue the member does not carry refuses that member only', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  const r = batch(fx, ['fix/a-11#refs=12+99', 'fix/b-12'], ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /fix\/a-11\s+#refs names #12 #99, which this branch does not carry/);
+  assert.match(r.out, /→ READY: would push ship-batch\/\S+ = \S+ \+ 1 squash commit\(s\): fix\/b-12/);
+});
+
+test('#864: a commit body that closes a referenced issue refuses that member only', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11', { body: 'Closes #11' });
+  member(fx, 'fix/b-12');
+  const r = batch(fx, AB_REFS, ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /fix\/a-11\s+its own ship preconditions fail \(no inherited closing keyword against --refs\) — "Closes #11"/);
+  assert.match(r.out, /\+ 1 squash commit\(s\): fix\/b-12/);
+});
+
+test('#864: another member\'s commit closing a referenced issue drops that other member', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/b-12', { body: 'This also fixes #11.' });
+  const r = batch(fx, AB_REFS, ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /✗ fix\/b-12: its message would close #11, which another member keeps open with #refs/);
+  assert.match(r.out, /\+ 1 squash commit\(s\): fix\/a-11/);
+});
+
+test('#864: the printed serial and split commands keep the refs, so copying them never closes the issue', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  assert.strictEqual(batch(fx, ['fix/a-11#refs=11']).code, 3);
+  const ref = fx.batchRefs()[0];
+  fx.setStatus(ref, 'completed failure 1');
+  const one = batch(fx, ['fix/a-11#refs=11']);
+  assert.strictEqual(one.code, 4, one.out + one.err);
+  assert.match(one.out, /→ SERIAL: colab ship --branch fix\/a-11 --refs 11$/m);
+
+  fx.setStatus(ref, 'completed failure 2');
+  batch(fx, ['fix/a-11#refs=11']); // the ref goes
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, AB_REFS).code, 3);
+  fx.setStatus(ref, 'completed failure 1');
+  const two = batch(fx, AB_REFS);
+  assert.strictEqual(two.code, 4, two.out + two.err);
+  assert.match(two.out, /colab ship --batch fix\/a-11#refs=11,fix\/b-12 --split/);
+});
+
+test('#864: a global --refs with --batch names the member form; a mistyped one is refused whole', () => {
+  const fx = fixture();
+  const g1 = colab(fx, ['ship', '--batch', 'fix/a-11', '--refs', '11', '--repo', fx.work]);
+  assert.notStrictEqual(g1.code, 0);
+  assert.match(g1.err, /--batch does not combine with --refs[^\n]*<branch>#refs=/);
+  const g2 = batch(fx, ['fix/a-11#refs=11', '12']); // `--batch a#refs=11,12`
+  assert.notStrictEqual(g2.code, 0);
+  assert.match(g2.err, /joined with \+/);
+});
+
+test('#864: colab ship --help describes the member form', () => {
+  const fx = fixture();
+  const r = colab(fx, ['ship', '--help']);
+  assert.strictEqual(r.code, 0);
+  assert.match(r.out, /<branch>#refs=12\+13/);
 });
