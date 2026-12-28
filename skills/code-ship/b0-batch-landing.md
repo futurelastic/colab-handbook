@@ -25,6 +25,11 @@ arrive), merge-clean against trunk — land through one command instead of one s
    ```sh
    colab ship --batch <b1>,<b2>[,…] --repo <repo>
    ```
+   **A member whose issue must stay open joins too** (#864): write it on the member,
+   `<b1>#refs=12+13` (with a hand-off, `<b1>#refs=12@<ref>`) — that member's `--refs 12,13`.
+   A branch that delivers only part of an issue does not go serial for that. Repeat the same
+   list on every call: a staged batch built with a different `#refs` is rebuilt, not landed.
+   The hold B2 asks for on a non-code leftover is the same as for a serial `--refs`.
    It re-reads each member's own ship gates, builds trunk + one squash commit per member on
    `ship-batch/<trunk-sha7>`, and pushes it. (A coordinator that wants the **next** batch
    tested while this one is still in CI adds `--onto ship-batch/<sha7>`: the batch is built on

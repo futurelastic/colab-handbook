@@ -589,7 +589,7 @@ function landerBuilds(fx, branch, n) {
 const LOCAL = 'fix/local-91';
 
 test('#591 parseBatchEntries / parseHandoffTrailer: the member grammar and the trailer read back', () => {
-  assert.deepStrictEqual(ho.parseBatchEntries(`a-1, ${BR}@${URL},a-1`), { members: ['a-1', BR], handoffs: { [BR]: URL }, errors: [] });
+  assert.deepStrictEqual(ho.parseBatchEntries(`a-1, ${BR}@${URL},a-1`), { members: ['a-1', BR], handoffs: { [BR]: URL }, refs: {}, errors: [] });
   assert.match(ho.parseBatchEntries(`@${URL}`).errors[0], /no branch/);
   assert.match(ho.parseBatchEntries(`${BR}@`).errors[0], /no hand-off URL/);
   assert.match(ho.parseBatchEntries(`${BR}@${URL},${BR}@${URL}0`).errors[0], /two different hand-offs/);
@@ -598,8 +598,49 @@ test('#591 parseBatchEntries / parseHandoffTrailer: the member grammar and the t
   // #740: a squash written before the neutral form recorded the URL — it still reads back.
   assert.deepStrictEqual(ho.parseHandoffTrailer(`fix: x\n\nCloses #90\nColab-Handoff: ${URL} @ ${HEAD.slice(0, 12)}\n`), { url: URL, handedOff: HEAD.slice(0, 12) });
   // #740: a neutral member reference splits on its FIRST @ — the `@comment:` inside it stays with the reference.
-  assert.deepStrictEqual(ho.parseBatchEntries(`a-1,${BR}@${REF}`), { members: ['a-1', BR], handoffs: { [BR]: REF }, errors: [] });
+  assert.deepStrictEqual(ho.parseBatchEntries(`a-1,${BR}@${REF}`), { members: ['a-1', BR], handoffs: { [BR]: REF }, refs: {}, errors: [] });
   assert.strictEqual(ho.parseHandoffTrailer('fix: x\n\nCloses #90\n'), null);
+});
+
+test('#864 parseBatchEntries: `<branch>#refs=12+13`, with and without a hand-off; a mistyped one is an error, never dropped', () => {
+  assert.deepStrictEqual(ho.parseBatchEntries(`a-1#refs=13+#12+13,${BR}#refs=90@${REF}`),
+    { members: ['a-1', BR], handoffs: { [BR]: REF }, refs: { 'a-1': [12, 13], [BR]: [90] }, errors: [] });
+  assert.deepStrictEqual(ho.parseBatchEntries(`a-1,a-1#refs=12,a-1#refs=12`).refs, { 'a-1': [12] });
+  // a branch holding a `#` that is not the marker stays a branch name, as before
+  assert.deepStrictEqual(ho.parseBatchEntries('feat/issue#7').members, ['feat/issue#7']);
+  for (const [list, re] of [
+    ['a-1#refs=', /write <branch>#refs=12\+13/], ['a-1#ref=12', /write <branch>#refs=12\+13/], ['a-1#refs=12 13', /write <branch>#refs=12\+13/],
+    ['a-1#refs=12,13', /joined with \+/], ['a-1#refs=12,#13,14', /joined with \+/], ['#refs=12', /no branch/],
+    [`${BR}@${REF}#refs=90`, /before the hand-off/], ['a-1#refs=12,a-1#refs=13', /two different #refs/],
+  ]) assert.match(ho.parseBatchEntries(list).errors.join('; '), re, list);
+  // the inverse the printed commands use
+  assert.strictEqual(ho.formatBatchEntry(BR, [12, 13], REF), `${BR}#refs=12+13@${REF}`);
+  assert.strictEqual(ho.formatBatchEntry('a-1'), 'a-1');
+});
+
+test('#864 e2e: a hand-off member with #refs — it lands, the referenced issue stays open, the other member closes', () => {
+  const fx = fixture({ batch: true });
+  const { head } = executorBuilds(fx, BR, [90]);
+  const url = postHandoff(fx, 90, '555', `wrapped on \`${BR}\` (head ${head.slice(0, 8)}, cut from main).`);
+  g(fx.workB, 'pull', '-q', 'origin', 'main');
+  landerBuilds(fx, LOCAL, 91);
+
+  const list = `${LOCAL},${BR}#refs=90@${refOf(url)}`;
+  let r = colab(fx, ['ship', '--batch', list, '--repo', fx.workB], { home: fx.homeB, ...SHIPPER });
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /\+ 2 commit\(s\)/);
+  r = colab(fx, ['ship', '--batch', list, '--repo', fx.workB], { home: fx.homeB, ...SHIPPER });
+  assert.strictEqual(r.code, 0, r.out + r.err);
+
+  const bodies = execFileSync('git', ['--git-dir', fx.origin, 'log', '--format=%B%x00', 'main'], { encoding: 'utf8' }).split('\0');
+  const hand = bodies.find((b) => b.includes(`Colab-Handoff: ${refOf(url)}`));
+  assert.ok(hand, bodies.join('\n---\n'));
+  assert.match(hand, /^Refs #90$/m);
+  assert.doesNotMatch(hand, /Closes #90/);
+  assert.ok(bodies.some((b) => /^Closes #91$/m.test(b)));
+  const comments = issueState(fx, 90).comments.map((c) => c.body);
+  assert.ok(comments.some((b) => /Referenced by colab ship \(kept open/.test(b)), comments.join('\n---\n'));
+  assert.ok(!comments.some((b) => /Shipped to main/.test(b)), comments.join('\n---\n'));
 });
 
 test('#591 e2e: one local + one hand-off member land on ONE combined run — the hand-off member closes, keeps its branch, carries its trailer', () => {

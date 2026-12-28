@@ -47,6 +47,20 @@ test('member trailers round-trip, in order, across messages', () => {
   ]);
 });
 
+test('#864 the asked refs ride the member commit on their own line and are read back with the member', () => {
+  const ref = 'ship-batch/abcdef0';
+  const line = sb.refsTrailer({ ref, branch: 'fix/a-11', refs: [12, 13] });
+  assert.strictEqual(line, 'Ship-Batch-Refs: ship-batch/abcdef0 fix/a-11 12+13');
+  const member = sb.memberTrailer({ ref, branch: 'fix/a-11', sha: '1111111' });
+  assert.deepStrictEqual(sb.parseMemberTrailers([`fix: a\n\nRefs #12, Refs #13\n\n${line}\n${member}`]),
+    [{ ref, branch: 'fix/a-11', sha: '1111111', refs: [12, 13] }]);
+  assert.strictEqual(sb.sameRefs([13, 12], [12, 13]), true);
+  assert.strictEqual(sb.sameRefs(undefined, []), true);
+  assert.strictEqual(sb.sameRefs([12], undefined), false);
+  assert.strictEqual(sb.serialLine(['fix/a-11', 'fix/b-12'], { 'fix/a-11': [12, 13] }),
+    '→ SERIAL: colab ship --branch fix/a-11 --refs 12,13 · colab ship --branch fix/b-12');
+});
+
 test('branchCiClass reads a member head as a joining class', () => {
   assert.strictEqual(sb.branchCiClass({ status: 'completed', conclusion: 'success' }, true), 'green');
   assert.strictEqual(sb.branchCiClass({ status: 'completed', conclusion: 'failure' }, true), 'red');
