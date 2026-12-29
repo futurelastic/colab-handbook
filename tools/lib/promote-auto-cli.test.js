@@ -68,7 +68,7 @@ function fixture(projectYml) {
   git(work, 'push', '-q', 'origin', 'main', '--tags');
   if (/^trunk: dev$/m.test(projectYml)) {
     git(work, 'checkout', '-q', '-b', 'dev');
-    fs.writeFileSync(path.join(work, 'a.txt'), 'fix\n');
+    fs.writeFileSync(path.join(work, 'a.js'), 'fix\n');
     git(work, 'add', '-A');
     git(work, 'commit', '-q', '-m', 'fix: on dev');
     git(work, 'push', '-q', 'origin', 'dev');

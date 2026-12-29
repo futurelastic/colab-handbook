@@ -81,6 +81,16 @@ test('candidate numbering: one past the highest used, per version', () => {
   assert.strictEqual(rc.nextCandidateNumber(tags, 'v1.4.0'), 1);
 });
 
+test('#867 docsOnlyBase: the newest candidate newer than the last final and contained by the cut commit, else the last final', () => {
+  const all = (tag) => true;
+  const tags = ['v1.2.0', 'v1.2.1-rc.1', 'v1.2.1-rc.10', 'v1.2.1-rc.2', 'v1.3.0-rc.1', 'junk', 'v2.0.0'];
+  assert.strictEqual(rc.docsOnlyBase({ lastFinal: 'v1.2.0', candidates: tags, isAncestor: (t) => t !== 'v1.3.0-rc.1' }), 'v1.2.1-rc.10', 'numeric rc, only newer core and contained tags');
+  assert.strictEqual(rc.docsOnlyBase({ lastFinal: 'v1.2.0', candidates: tags, isAncestor: all }), 'v1.3.0-rc.1');
+  assert.strictEqual(rc.docsOnlyBase({ lastFinal: 'v1.2.0', candidates: ['v1.2.1-rc.1', 'v1.2.0'], isAncestor: () => false }), 'v1.2.0');
+  assert.strictEqual(rc.docsOnlyBase({ lastFinal: 'v1.2.0', candidates: [], isAncestor: all }), 'v1.2.0');
+  assert.strictEqual(rc.docsOnlyBase({ lastFinal: null, candidates: ['v1.2.1-rc.1'], isAncestor: all }), null);
+});
+
 // ---- decide -----------------------------------------------------------------------------------
 
 test('green path: every check ok, tag is the next candidate', () => {
@@ -775,6 +785,12 @@ test('#443 headCandidateVerdict: flags a head green for longer than one CI cycle
   // the release workflow's own run (workflow_run) is downstream of the suite — a failed one does not hide the flag
   const withRelease = at('2026-10-02T13:00:00Z', { runs: [run(), run({ event: 'workflow_run', conclusion: 'failure' })] });
   assert.strictEqual(withRelease.state, 'untagged');
+  // #867: a documentation-only head is not owed a tag, and the verdict names the tag measured from.
+  const docs = at('2026-10-02T13:00:00Z', { docsOnly: { docsOnly: true, base: 'v1.2.1-rc.1' } });
+  assert.strictEqual(docs.state, 'docs-only');
+  assert.strictEqual(docs.flag, false);
+  assert.match(docs.detail, /since v1\.2\.1-rc\.1/);
+  assert.strictEqual(at('2026-10-02T13:00:00Z', { docsOnly: { docsOnly: false, base: 'v1.2.0' } }).state, 'untagged');
 });
 
 test('#618 headCandidateVerdict: an all-skipped workflow did not run — it no longer hides an untagged green head', () => {

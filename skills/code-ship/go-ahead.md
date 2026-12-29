@@ -46,7 +46,8 @@ are outside `autonomy` entirely, with no field able to say otherwise (`CONVENTIO
 same section: a scheduler "never promotes … and never tags by itself"; whether a tag may
 be automatic at all is [§6's release rung](../../CONVENTIONS.md#6-releases), an act this
 skill never performs). And it widens *who* may act once the gates are clear — it does not
-loosen the gates themselves: a red trunk with no proven cure and no valid CI grant, an
+loosen the gates themselves: a red trunk with no proven cure, no valid CI grant and no
+documentation-only landing (#867), an
 unresolved new migration, an open checklist item with no declared remainder, or any
 other precondition below failing is still a stop, exactly as it is for a human-triggered
 ship.

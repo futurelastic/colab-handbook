@@ -115,13 +115,13 @@ function fixture(opts = {}) {
   g(work, 'add', '-A');
   g(work, 'commit', '-q', '-m', 'chore: fixture');
   // The red trunk head — a later commit, so the branch below is cut from (and contains) it.
-  fs.writeFileSync(path.join(work, 'flaky.txt'), 'red\n');
+  fs.writeFileSync(path.join(work, 'flaky.js'), 'red\n');
   g(work, 'add', '-A');
   g(work, 'commit', '-q', '-m', opts.redMessage || 'feat: the commit trunk went red on');
   g(work, 'push', '-q', 'origin', 'main');
 
   g(work, 'checkout', '-q', '-b', BRANCH);
-  fs.writeFileSync(path.join(work, 'flaky.txt'), 'fixed\n');
+  fs.writeFileSync(path.join(work, 'flaky.js'), 'fixed\n');
   g(work, 'add', '-A');
   g(work, 'commit', '-q', '-m', 'fix: the red test (#77)');
   g(work, 'checkout', '-q', 'main');

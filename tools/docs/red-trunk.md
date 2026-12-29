@@ -2,14 +2,16 @@
 
 The mechanics behind invariant 1 of the CI contract
 ([CONVENTIONS.md §7](../../CONVENTIONS.md#what-ship-reads--the-ci-contract-607)): never merge onto
-a red trunk; only its fix lands. Moved verbatim from CONVENTIONS.md §5 by #635; each section keeps
-its heading there as a stub. What lives in this directory, and why: [README](README.md).
+a red trunk; only its fix lands — or a documentation-only change under the
+[documentation-only door](#documentation-only-door--documentation-lands-over-a-red-trunk-867) (#867).
+Moved verbatim from CONVENTIONS.md §5 by #635; each section keeps its heading there as a stub. What
+lives in this directory, and why: [README](README.md).
 
 ## A red trunk with no patch — never parked in silence (#390)
 
 The rule: [CONVENTIONS.md, *A red trunk with no patch — never parked in silence (#390)*](../../CONVENTIONS.md#a-red-trunk-with-no-patch--never-parked-in-silence-390).
 
-The two doors below, and `code-ship`'s red-trunk ordering, cover **landing** a patch for
+The doors below, and `code-ship`'s red-trunk ordering, cover **landing** a patch for
 a red trunk. Something has to **create** one first. The invariant:
 
 > **A green, finished branch is never parked behind trunk CI while there is neither an
@@ -350,17 +352,47 @@ still refuses that commit (it never reads this key), and a batch (`ship-batch`) 
 any more than the other two — each member meets it on its own. A repo that declares nothing, or
 declares the key invalidly (the audit fails it), reads exactly as before.
 
-## On a Forgejo remote — the same three doors, evidence from commit statuses (#765)
+## Documentation-only door — documentation lands over a red trunk (#867)
+
+The rule: [CONVENTIONS.md, *Docs-only — no CI wait (#606)*](../../CONVENTIONS.md#docs-only--no-ci-wait-606), and the #867 note in [the CI contract](../../CONVENTIONS.md#what-ship-reads--the-ci-contract-607).
+
+**⚖ Ruled by the repo owner, 2026-12-29 ([#867](https://github.com/futurelastic/colab-handbook/issues/867)).**
+Documentation has its own line to trunk: a branch `colab ship` measures as documentation only (#606,
+narrowed by `ci-docs-skip` and widened by `docs-only-paths`) whose secret check is clean lands over a
+red trunk without a cure or grant. `ship` consults this door first, before the release-only, cure and
+grant doors. The evidence line records that the trunk was red at the measured sha, that the landing is
+not a cure and that trunk still reads red; B1 warns the same. Nothing else is relaxed:
+
+- **A code change still refuses**, and so does a branch touching a `ci-docs-skip` path — that path
+  needs CI as usual (#606).
+- **A secret-scan hit still refuses** with the file and line, and a failed scan is not a clean one.
+- **A red branch run, claims, holds and unresolved migrations still refuse.** Only the trunk-CI
+  precondition is waived.
+- **Trunk still reads red after the landing.** The merge is not a cure: `colab trunk-ci` reports the
+  same red, a release cut still refuses, and a second code branch still needs a real door or a cure.
+  No `CI-Grant:` or `CI-Cure:` trailer is written, and anti-stacking does not count the landing as an
+  exemption.
+- **A batch never passes this door** (it is special and ships serially, as any docs-only branch does),
+  and the B1 re-measure in `ship` reads the same verdict after the sync.
+
+How `colab ship` reads it: `tools/colab` `applyRedTrunkExemptions` calls the docs-only thunk first and
+returns `docsOnlyRedTrunkVerdict` on every path; `--dry --json` carries the same row evidence as a real
+ship. The classification and secret check are the same ones #606 already runs.
+
+## On a Forgejo remote — the doors, evidence from commit statuses (#765)
 
 On a repo whose remote is a Forgejo (or Gitea) forge
 ([ci-gate.md, *A Forgejo remote*](ci-gate.md#a-forgejo-remote--ci-from-commit-statuses-landing-only-678)),
-a finished red trunk goes through the release-only door, the cure rule and the ci-grant in the same
-order as on GitHub. Before #765 the forge verdict was final, so none of them was asked. The evidence
-comes from the forge's commit statuses. A Forgejo Actions context `<workflow> / <job> (<event>)` is one
+a finished red trunk goes through the documentation-only door, the release-only door, the cure rule
+and the ci-grant in the same order as on GitHub. Before #765 the forge verdict was final, so none of them
+was asked. The evidence comes from the forge's commit statuses. A Forgejo Actions context `<workflow> / <job> (<event>)` is one
 job. The contexts of one workflow at one sha make one run (tools/lib/ci-forgejo.js `runsFromRows`).
 
 Each door reads the following on a forge:
 
+- **The documentation-only door.** It is measured from git — the branch diff's #606 classification,
+  secret scan — not from commit statuses, so it is offered here as on GitHub (#867). A clean scan lets
+  a documentation-only branch over a red trunk; the landing is not a cure and trunk still reads red.
 - **The cure rule.** The branch's evidence is its remote head's whole commit status. Condition 2b
   matches the red jobs to the branch's jobs by workflow and job name, as on GitHub. Anti-stacking reads
   trunk's commits since the prior exemption and treats one as green only when its whole status is green.

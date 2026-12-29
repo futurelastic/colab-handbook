@@ -51,7 +51,7 @@ function fixture({ projectYml = RELEASED_YML, files = {}, lastFinal = 'v1.2.0' }
   g('remote', 'add', 'origin', origin);
   fs.mkdirSync(path.join(work, '.github'), { recursive: true });
   fs.writeFileSync(path.join(work, '.github', 'project.yml'), projectYml);
-  fs.writeFileSync(path.join(work, 'f.txt'), 'base\n');
+  fs.writeFileSync(path.join(work, 'f.js'), 'base\n');
   for (const [f, body] of Object.entries(files)) {
     fs.mkdirSync(path.join(work, path.dirname(f)), { recursive: true });
     fs.writeFileSync(path.join(work, f), body);
@@ -80,7 +80,7 @@ function fixture({ projectYml = RELEASED_YML, files = {}, lastFinal = 'v1.2.0' }
   ].join('\n') + '\n', { mode: 0o755 });
 
   const fx = { root, origin, work, home, bin, g, runsFile, issuesFile, releasesFile };
-  commit(fx, 'fix.txt', 'fix: a bug');
+  commit(fx, 'fix.js', 'fix: a bug');
   return fx;
 }
 
@@ -170,7 +170,7 @@ test('green path: -rc.1, then a new fix on main gives -rc.2 of the same version;
   assert.strictEqual(again.code, 1);
   assert.strictEqual(again.body.checks.find((c) => c.condition === 'already-candidate').ok, false);
 
-  commit(fx, 'fix2.txt', 'fix: another bug');
+  commit(fx, 'fix2.js', 'fix: another bug');
   const second = cut(fx);
   assert.strictEqual(second.code, 0, second.out + second.err);
   assert.strictEqual(second.body.tag, 'v1.2.1-rc.2');
@@ -196,7 +196,7 @@ test('an override is honoured only with a reason, and the reason is recorded on 
 
 test('pre-1.0: a breaking change is cut as a minor', () => {
   const fx = fixture({ lastFinal: 'v0.4.2' });
-  commit(fx, 'api.txt', 'feat!: reshape the api');
+  commit(fx, 'api.js', 'feat!: reshape the api');
   const r = cut(fx);
   assert.strictEqual(r.code, 0, r.out + r.err);
   assert.strictEqual(r.body.tag, 'v0.5.0-rc.1');
@@ -246,7 +246,7 @@ test('refuses: deploy: tag + the release-tag template text in deploy-prod.yml (g
 
 test('refuses: a breaking change on a >=1.0 repo', () => {
   const fx = fixture();
-  commit(fx, 'api.txt', 'feat!: drop the v1 api');
+  commit(fx, 'api.js', 'feat!: drop the v1 api');
   assertRefused(fx, cut(fx), 'version', /2\.0\.0 is a human decision/);
 });
 
@@ -275,7 +275,7 @@ test('refuses: CI red on the commit', () => {
 test('refuses: CI green on an older commit only — the candidate\'s own commit has no run', () => {
   const fx = fixture();
   const green = fs.readFileSync(fx.runsFile, 'utf8');
-  commit(fx, 'fix2.txt', 'fix: later');
+  commit(fx, 'fix2.js', 'fix: later');
   fs.writeFileSync(fx.runsFile, green); // runs still name the previous head
   assertRefused(fx, cut(fx), 'ci-green', /no run for/);
 });
@@ -292,7 +292,7 @@ function greenAt(fx, shas) {
 test('#622: qualified sha = head~1, head newer and not green — the candidate is cut AT the qualified sha, not refused', () => {
   const fx = fixture();
   const qualified = fx.g('rev-parse', 'HEAD');
-  commit(fx, 'feat.txt', 'feat: landed during the suite run', 'x\n', []);
+  commit(fx, 'feat.js', 'feat: landed during the suite run', 'x\n', []);
   greenAt(fx, [qualified]); // only the qualified sha has a green run; the head has none yet
   const head = fx.g('rev-parse', 'HEAD');
 
@@ -325,7 +325,7 @@ test('#622: qualified sha = head~1, head newer and not green — the candidate i
 test('#622: a later commit already carries a candidate — --auto --sha on the older sha is a no-op, by hand a refusal', () => {
   const fx = fixture();
   const older = fx.g('rev-parse', 'HEAD');
-  commit(fx, 'fix2.txt', 'fix: another');
+  commit(fx, 'fix2.js', 'fix: another');
   const head = fx.g('rev-parse', 'HEAD');
   greenAt(fx, [older, head]);
   assert.strictEqual(cut(fx).body.tag, 'v1.2.1-rc.1'); // the head's run finished first
@@ -348,7 +348,7 @@ test('#622: --sha off main is refused on-trunk; an unknown or malformed sha is a
   const fx = fixture();
   const base = fx.g('rev-parse', 'HEAD');
   fx.g('checkout', '-q', '-b', 'side');
-  fs.writeFileSync(path.join(fx.work, 'side.txt'), 'side\n');
+  fs.writeFileSync(path.join(fx.work, 'side.js'), 'side\n');
   fx.g('add', '-A');
   fx.g('commit', '-q', '-m', 'fix: never landed');
   const side = fx.g('rev-parse', 'HEAD');
@@ -388,7 +388,7 @@ function humanCut(fx, args = []) {
 test('#624: a qualified sha with CI green and a scheduled Nightly still in flight is cut — the nightly is set aside and named', () => {
   const fx = fixture();
   const qualified = fx.g('rev-parse', 'HEAD');
-  commit(fx, 'feat.txt', 'feat: landed after the queue', 'x\n', []);
+  commit(fx, 'feat.js', 'feat: landed after the queue', 'x\n', []);
   fs.writeFileSync(fx.runsFile, JSON.stringify(measuredRuns(qualified)));
 
   const r = cut(fx, ['--auto', '--sha', qualified]);
@@ -564,7 +564,7 @@ test('--auto: a fix cuts a patch candidate and writes every signal into the tag'
   assert.match(message, /- manifest-version: /);
 });
 
-test('--auto: refuses --bump, and a docs-only change still owes a patch', () => {
+test('--auto: refuses --bump, and a docs-only range cuts nothing', () => {
   const fx = fixture();
   assert.strictEqual(cut(fx, ['--auto', '--bump', 'minor', '--reason', 'x']).code, 1);
   fx.g('tag', '-d', 'v1.2.0');
@@ -574,7 +574,131 @@ test('--auto: refuses --bump, and a docs-only change still owes a patch', () => 
   commit(fx, 'README.md', 'docs: typo');
   const r = cut(fx, ['--auto', '--dry']);
   assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.noop, true);
+  assert.strictEqual(r.body.docsOnly, true);
+  assert.strictEqual(r.body.tag, null);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0']);
+  assert.match(r.body.checks.find((c) => c.condition === 'version').detail, /documentation-only range/);
+});
+
+test('#867 --auto: a docs-only range since the last final cuts nothing; one later code commit cuts one release with the docs in its notes', () => {
+  const fx = fixture();
+  // Re-point the final at the fixture's fix, so ONLY documentation follows it.
+  fx.g('tag', '-d', 'v1.2.0');
+  fx.g('push', '-q', 'origin', ':refs/tags/v1.2.0');
+  fx.g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  fx.g('push', '-q', 'origin', 'v1.2.0');
+  commit(fx, 'README.md', 'docs: typo');
+  commit(fx, 'docs/guide.md', 'docs: guide');
+
+  const none = cut(fx, ['--auto']);
+  assert.strictEqual(none.code, 0, none.out + none.err);
+  assert.ok(none.body, `no JSON: ${none.out}${none.err}`);
+  assert.strictEqual(none.body.ok, false);
+  assert.strictEqual(none.body.noop, true);
+  assert.strictEqual(none.body.docsOnly, true);
+  assert.strictEqual(none.body.tag, null);
+  assert.strictEqual(none.body.version, null);
+  assert.match(check(none, 'version').detail, /documentation-only range/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'nothing is cut or tagged');
+
+  commit(fx, 'fix2.js', 'fix: later code');
+  const one = cut(fx, ['--auto']);
+  assert.strictEqual(one.code, 0, one.out + one.err);
+  assert.strictEqual(one.body.ok, true, JSON.stringify(one.body.checks, null, 2));
+  assert.strictEqual(one.body.docsOnly, undefined);
+  assert.strictEqual(one.body.tag, 'v1.2.1-rc.1');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1'], 'one release, and no candidate from the docs-only range');
+  const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /- docs: typo/);
+  assert.match(notes, /- docs: guide/);
+  assert.match(notes, /- fix: later code/);
+});
+
+test('#867: a manual cut on a docs-only range still works, with an explicit bump and reason', () => {
+  const fx = fixture();
+  fx.g('tag', '-d', 'v1.2.0');
+  fx.g('push', '-q', 'origin', ':refs/tags/v1.2.0');
+  fx.g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  fx.g('push', '-q', 'origin', 'v1.2.0');
+  commit(fx, 'README.md', 'docs: typo');
+  const r = cut(fx, ['--bump', 'patch', '--reason', 'documentation release']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
   assert.strictEqual(r.body.tag, 'v1.2.1-rc.1');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1']);
+});
+
+test('#867: a `ci-docs-skip` path in the range is not documentation-only — the next cut proceeds', () => {
+  const fx = fixture({ projectYml: `${RELEASED_YML}ci-docs-skip: [docs/api]\n` });
+  fx.g('tag', '-d', 'v1.2.0');
+  fx.g('push', '-q', 'origin', ':refs/tags/v1.2.0');
+  fx.g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  fx.g('push', '-q', 'origin', 'v1.2.0');
+  commit(fx, 'docs/api/schema.md', 'docs: generated api docs');
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.1');
+  assert.strictEqual(r.body.docsOnly, undefined);
+});
+
+test('#867 --auto: a candidate then documentation only cuts nothing; a later code commit cuts the next candidate with the docs in its notes', () => {
+  const fx = fixture();
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1']);
+
+  commit(fx, 'README.md', 'docs: after candidate');
+  const none = cut(fx, ['--auto']);
+  assert.strictEqual(none.code, 0, none.out + none.err);
+  assert.ok(none.body, `no JSON: ${none.out}${none.err}`);
+  assert.strictEqual(none.body.ok, false);
+  assert.strictEqual(none.body.noop, true);
+  assert.strictEqual(none.body.docsOnly, true);
+  assert.strictEqual(none.body.docsOnlyBase, 'v1.2.1-rc.1');
+  assert.strictEqual(none.body.tag, null);
+  assert.strictEqual(none.body.version, null);
+  assert.match(check(none, 'version').detail, /since v1\.2\.1-rc\.1/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1'], 'nothing is cut or tagged');
+
+  commit(fx, 'fix3.js', 'fix: later code');
+  const second = cut(fx, ['--auto']);
+  assert.strictEqual(second.code, 0, second.out + second.err);
+  assert.strictEqual(second.body.ok, true, JSON.stringify(second.body.checks, null, 2));
+  assert.strictEqual(second.body.tag, 'v1.2.1-rc.2');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1', 'v1.2.1-rc.2'], 'exactly one next candidate');
+  assert.strictEqual(second.body.bump, 'patch', 'version and bump stay measured from the last final');
+  const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /- docs: after candidate/);
+  assert.match(notes, /- fix: later code/);
+});
+
+test('#867 --auto: a candidate then a `ci-docs-skip` path still cuts the next candidate', () => {
+  const fx = fixture({ projectYml: `${RELEASED_YML}ci-docs-skip: [docs/api]\n` });
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  commit(fx, 'docs/api/schema.md', 'docs: generated api docs');
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.2');
+  assert.strictEqual(r.body.docsOnly, undefined);
+});
+
+test('#867: a manual cut after a candidate and documentation only still works, next candidate', () => {
+  const fx = fixture();
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  commit(fx, 'README.md', 'docs: after candidate');
+  const r = cut(fx, ['--bump', 'patch', '--reason', 'documentation release']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.2');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1', 'v1.2.1-rc.2']);
 });
 
 test('--auto: a breaking guard result on >=1.0 is a major only with MIGRATION.md\'s measured cost', () => {
@@ -610,7 +734,7 @@ test('#443 --auto: rapid-app has no cap — a second green head gets its own can
   const first = cut(fx, ['--auto']);
   assert.strictEqual(first.code, 0, first.out + first.err);
   assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
-  commit(fx, 'fix2.txt', 'fix: another');
+  commit(fx, 'fix2.js', 'fix: another');
   const second = cut(fx, ['--auto']);
   assert.strictEqual(second.code, 0, second.out + second.err);
   assert.strictEqual(second.body.tag, 'v1.2.1-rc.2');
@@ -627,7 +751,7 @@ test('--auto: inside a declared candidates-per-day window the run is a no-op (ex
   const first = cut(fx, ['--auto']);
   assert.strictEqual(first.code, 0, first.out + first.err);
   assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
-  commit(fx, 'fix2.txt', 'fix: another');
+  commit(fx, 'fix2.js', 'fix: another');
   const second = cut(fx, ['--auto']);
   assert.strictEqual(second.code, 0, second.out + second.err);
   assert.strictEqual(second.body.noop, true);
@@ -678,7 +802,7 @@ test('refuses (#424): a version that does not outrank the highest final', () => 
   const fx = fixture();
   // A higher final exists off main (a hotfix line); the computed v1.2.1 would move "latest" backwards.
   fx.g('checkout', '-q', '-b', 'hotfix', 'v1.2.0');
-  fs.writeFileSync(path.join(fx.work, 'h.txt'), 'h\n');
+  fs.writeFileSync(path.join(fx.work, 'h.js'), 'h\n');
   fx.g('add', '-A'); fx.g('commit', '-q', '-m', 'fix: hotfix');
   fx.g('tag', '-a', 'v1.5.0', '-m', 'v1.5.0');
   fx.g('push', '-q', 'origin', 'v1.5.0');
@@ -736,9 +860,9 @@ const check = (r, condition) => (r.body && r.body.checks || []).find((c) => c.co
 
 test('trunk: dev --auto (#429): the promotion is cut; the bump reads promoted dev commits, not the merge subject', () => {
   const fx = devFixture();
-  devCommit(fx, 'a.txt', 'fix: on dev');
+  devCommit(fx, 'a.js', 'fix: on dev');
   promote(fx);
-  devCommit(fx, 'b.txt', 'feat: still only on dev');
+  devCommit(fx, 'b.js', 'feat: still only on dev');
   const r = cut(fx, ['--auto']);
   assert.strictEqual(r.code, 0, r.out + r.err);
   assert.strictEqual(r.body.trunk, 'dev');
@@ -751,7 +875,7 @@ test('trunk: dev --auto (#429): the promotion is cut; the bump reads promoted de
 
 test('trunk: dev --auto (#429): a promoted feat cuts a minor', () => {
   const fx = devFixture();
-  devCommit(fx, 'a.txt', 'feat: a feature');
+  devCommit(fx, 'a.js', 'feat: a feature');
   promote(fx, "Merge branch 'dev'");
   const r = cut(fx, ['--auto', '--dry']);
   assert.strictEqual(r.code, 0, r.out + r.err);
@@ -760,10 +884,10 @@ test('trunk: dev --auto (#429): a promoted feat cuts a minor', () => {
 
 test('trunk: dev --auto (#429): a direct push to main is a no-op — and a human can still cut it by hand', () => {
   const fx = devFixture();
-  devCommit(fx, 'a.txt', 'fix: on dev');
+  devCommit(fx, 'a.js', 'fix: on dev');
   promote(fx);
   fx.g('checkout', '-q', 'main');
-  commit(fx, 'hot.txt', 'fix: hotfix straight on main');
+  commit(fx, 'hot.js', 'fix: hotfix straight on main');
   const r = cut(fx, ['--auto']);
   assert.strictEqual(r.code, 0, r.out + r.err);
   assert.strictEqual(r.body.noop, true);
@@ -794,9 +918,9 @@ test('trunk: dev --auto (#429): a switch-removal child counts only once its Clos
     { number: 6, state: 'CLOSED', stateReason: 'COMPLETED', closedAt: '2026-01-01T00:00:00Z', body: '<!-- colab:switch name=nav role=add -->' },
     { number: 7, state: 'CLOSED', stateReason: 'COMPLETED', closedAt: '2099-01-01T00:00:00Z', body: '<!-- colab:switch name=nav role=remove -->' },
   ]));
-  devCommit(fx, 'a.txt', 'fix: on dev');
+  devCommit(fx, 'a.js', 'fix: on dev');
   promote(fx);
-  devCommit(fx, 'nav.txt', 'chore: drop the nav switch\n\nCloses #7');
+  devCommit(fx, 'nav.js', 'chore: drop the nav switch\n\nCloses #7');
   const before = cut(fx, ['--auto', '--dry']);
   assert.strictEqual(before.code, 0, before.out + before.err);
   assert.strictEqual(before.body.tag, 'v1.2.1-rc.1', 'closed on dev, not promoted — not a minor yet');
@@ -1122,7 +1246,7 @@ test('#849 two merges inside one spacing lead to one final, on the newest head, 
   assert.strictEqual(first.body.noop, true, JSON.stringify(first.body.checks, null, 2));
   assert.strictEqual(first.body.heldUntil, until);
 
-  commit(fx, 'b.txt', 'fix: another bug');
+  commit(fx, 'b.js', 'fix: another bug');
   const second = cut(fx, ['--auto']);
   assert.strictEqual(second.body.heldUntil, until, 'the second merge waits for the same moment');
   assert.deepStrictEqual(originTags(fx), ['v1.2.0'], 'nothing is tagged inside the spacing');
@@ -1195,6 +1319,38 @@ test('#590 library-fast --auto: a merge that bumps package.json is tagged final 
   assert.strictEqual(again.code, 0, again.out + again.err);
   assert.strictEqual(again.body.noop, true);
   assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+});
+
+test('#867 library-fast --auto: a docs-only range cuts nothing; the manifest bump then cuts one final with the docs in its notes', () => {
+  const fx = fixture({ projectYml: LIB_YML, files: { 'package.json': PKG('1.2.0') } });
+  // Re-point the final at the fixture's fix, so ONLY documentation follows it.
+  fx.g('tag', '-d', 'v1.2.0');
+  fx.g('push', '-q', 'origin', ':refs/tags/v1.2.0');
+  fx.g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  fx.g('push', '-q', 'origin', 'v1.2.0');
+  commit(fx, 'README.md', 'docs: typo');
+
+  const none = cut(fx, ['--auto']);
+  assert.strictEqual(none.code, 0, none.out + none.err);
+  assert.strictEqual(none.body.ok, false);
+  assert.strictEqual(none.body.noop, true);
+  assert.strictEqual(none.body.docsOnly, true);
+  assert.strictEqual(none.body.tag, null);
+  assert.strictEqual(none.body.version, null);
+  assert.match(check(none, 'version').detail, /documentation-only range/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0']);
+
+  commit(fx, 'package.json', 'chore: release 1.2.1', PKG('1.2.1'));
+  const one = cut(fx, ['--auto']);
+  assert.strictEqual(one.code, 0, one.out + one.err);
+  assert.strictEqual(one.body.ok, true, JSON.stringify(one.body.checks, null, 2));
+  assert.strictEqual(one.body.tag, 'v1.2.1');
+  assert.strictEqual(one.body.final, true);
+  assert.strictEqual(one.body.docsOnly, undefined);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+  const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /- docs: typo/);
+  assert.match(notes, /- chore: release 1\.2\.1/);
 });
 
 test('#590 library-fast by hand (no --auto) tags the same final', () => {

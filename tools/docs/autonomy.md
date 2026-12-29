@@ -25,7 +25,8 @@ as a binary change. A zero-commit evidence-close has an empty diff, so it still 
 
 **[Hard — gate: ship never tags or promotes]** **It relaxes the autonomy gate, and only that gate.** Every other precondition is unchanged:
 grade, trunk CI, migrations (still opened only by a grant of a role the repo accepts), writes,
-claims, and the `COLAB_SHIP=1` push. The autonomy row
+claims, and the `COLAB_SHIP=1` push. The #867 documentation-only door is a separate rule and does
+not widen this exception. The autonomy row
 reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. `--dry --json` adds
 `autonomyGate: { via, docsOnly }`, with `via` one of `"auto-trunk"`, `"docs-only"`, `"tuning"`
 (the tuning-only class, below), `"human"` (the human door, below) or `null`.

@@ -238,7 +238,7 @@ function publicToolFixture() {
   fs.writeFileSync(work + '/f.txt', 'base\n');
   g(work, 'add', '-A'); g(work, 'commit', '-q', '-m', 'chore: fixture');
   g(work, 'tag', '-a', 'v1.0.0', '-m', 'v1.0.0');
-  fs.writeFileSync(work + '/fix.txt', 'fix\n');
+  fs.writeFileSync(work + '/fix.js', 'fix\n');
   g(work, 'add', '-A'); g(work, 'commit', '-q', '-m', 'fix: a bug');
   g(work, 'push', '-q', 'origin', 'main', '--tags');
   const runsFile = path.join(root, 'runs.json');
@@ -285,4 +285,43 @@ test('#443: a green head untagged for longer than one CI cycle is flagged "head 
   const named = fx.status();
   assert.strictEqual(named.body.rows[0].headCandidate.state, 'named');
   assert.strictEqual(named.code, 0);
+});
+
+test('#867 release-status: a documentation-only head after a final is not flagged as an untagged candidate', () => {
+  const fx = publicToolFixture();
+  const green = (min) => ({ status: 'completed', conclusion: 'success', event: 'push', workflowName: 'CI',
+    createdAt: new Date(Date.now() - (min + 4) * 60000).toISOString(), updatedAt: new Date(Date.now() - min * 60000).toISOString() });
+  g(fx.work, 'reset', '-q', '--hard', 'v1.0.0');
+  fs.writeFileSync(path.join(fx.work, 'README.md'), '# docs\n');
+  g(fx.work, 'add', '-A');
+  g(fx.work, 'commit', '-q', '-m', 'docs: readme');
+  g(fx.work, 'push', '-q', '--force', 'origin', 'main');
+  fx.setRuns([green(60)]);
+  const r = fx.status();
+  const row = r.body.rows[0];
+  assert.strictEqual(row.headCandidate.state, 'docs-only', JSON.stringify(row.headCandidate));
+  assert.strictEqual(row.headCandidate.flag, false);
+  assert.match(row.headCandidate.detail, /since v1\.0\.0/);
+  assert.strictEqual(row.flag, false);
+  assert.strictEqual(r.code, 0);
+});
+
+test('#867 release-status: a documentation-only head after a candidate is not flagged as an untagged candidate', () => {
+  const fx = publicToolFixture();
+  const green = (min) => ({ status: 'completed', conclusion: 'success', event: 'push', workflowName: 'CI',
+    createdAt: new Date(Date.now() - (min + 4) * 60000).toISOString(), updatedAt: new Date(Date.now() - min * 60000).toISOString() });
+  g(fx.work, 'tag', '-a', 'v1.0.1-rc.1', '-m', 'v1.0.1-rc.1 — release candidate (colab release cut)');
+  g(fx.work, 'push', '-q', 'origin', 'v1.0.1-rc.1');
+  fs.writeFileSync(path.join(fx.work, 'README.md'), '# docs\n');
+  g(fx.work, 'add', '-A');
+  g(fx.work, 'commit', '-q', '-m', 'docs: readme');
+  g(fx.work, 'push', '-q', 'origin', 'main');
+  fx.setRuns([green(60)]);
+  const r = fx.status();
+  const row = r.body.rows[0];
+  assert.strictEqual(row.headCandidate.state, 'docs-only', JSON.stringify(row.headCandidate));
+  assert.strictEqual(row.headCandidate.flag, false);
+  assert.match(row.headCandidate.detail, /since v1\.0\.1-rc\.1/);
+  assert.strictEqual(row.flag, false);
+  assert.strictEqual(r.code, 0);
 });
