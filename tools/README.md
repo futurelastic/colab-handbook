@@ -1514,6 +1514,9 @@ window `[start, endsAt)`, so a red run after it closed is about newer code), and
 window → `needs-new-candidate`; the human bar never shortens its period. The newest candidate keeps
 the human row's rule (period informational, `0d` allowed). The newer candidates stay open for the
 next version: a final closes only the records of versions below it.
+**Accepted, not built (#866):** where the final is a person's act, the human bar will finalize the older
+candidate it names before its period ends; `trunk-green` stays required up to the final, and `--auto`
+does not change ([ADR 866](../docs/adr/866-a-persons-yes-names-its-candidate.md)).
 
 **`--auto` (#423)** is the release workflow's daily run, and changes only *which* candidate is
 judged. Without it, the newest candidate is the one judged — so on a repo cutting a candidate every
