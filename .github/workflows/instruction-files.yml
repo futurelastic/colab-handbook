@@ -66,6 +66,12 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           fetch-depth: 0          # the merge base must be reachable; a shallow clone cannot answer
+          # #870: keep the commit and tree history, let old file contents come on demand. Without this a
+          # repo whose release tags hold binaries downloads its whole history in this step and can hit
+          # timeout-minutes. persist-credentials stays at the action's default (true): the checker's
+          # `git show` on an older CLAUDE.md/AGENTS.md lazily fetches that blob, and a private repository
+          # needs the checkout's credentials for the later fetch.
+          filter: blob:none
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           repository: futurelastic/colab-handbook
