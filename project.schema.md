@@ -1246,6 +1246,7 @@ release:
   npm-gate: node scripts/check-pack-allowlist.mjs   # required with npm — the pack-allowlist gate
   version-source: manifest                     # optional — manifest · tag; default tag where the machine cuts the tag (#438, #484)
   final-grant: 123                             # optional — deploy-tag / deploy-tag-fast only: the operator's recorded grant (#441, #446)
+  first-stable: 124                            # optional — where the cut makes a candidate: the owner's recorded decision to take 0.x to v1.0.0 (#869)
   health-url: https://app.example.com/health   # deploy-tag / deploy-tag-fast (required there) — the endpoint reporting the running version (#446, #452)
   rollback: auto                               # deploy-tag-fast only — the deploy rolls itself back on a failed check (#446)
   final-spacing: 1h                            # deploy-tag-fast only — minimum time between finals, <N>h · <N>d, never under 1h (#446)
@@ -1275,7 +1276,7 @@ The two routes only a no-production `released` repo may choose, and what they ch
 | Route | `candidates` | `candidates-per-day` | `test-period` | `final` |
 |---|---|---|---|---|
 | `rapid-app` | `auto` | uncapped | `3d`, newest clean candidate finalizes; a newer one does not restart its clock | `auto` |
-| `library-fast` | `off` — the tag triggers the publish | — | none | `auto` |
+| `library-fast` | `off` — the tag triggers the publish; `v1.0.0-rc.N` candidates while `release.first-stable` is live (#869) | — | none — except a `v1.0.0` candidate, `3d` | `auto` — except a `v1.0.0` final, a human act after a clean test period (#869) |
 
 And the one route a `deploy: tag` repo may choose besides its derived `deploy-tag` — only with
 the operator's grant and a declared health gate (*`deploy-tag-fast`*, below):
@@ -1313,7 +1314,7 @@ direction only, measured against the route — declared, or derived:
   `final-grant` below, and it is a recorded human act, not a value.
 - `test-period` — a whole number of days, `<N>d`. Longer than `3d` narrows; shorter is a
   **failure**. On `library-fast` and `deploy-tag-fast`, which have no test period, it is a
-  failure too. **One exception: `0d`, where the final is a human act** (`final: human`,
+  failure too — a `v1.0.0` candidate on `library-fast` runs the default `3d` without declaring it (#869). **One exception: `0d`, where the final is a human act** (`final: human`,
   `deploy-tag`'s own default included) — no test period at all, because the human's finalize
   is the test: `colab release finalize --tag <any open rc> --answered-by <name>` tags it as soon
   as every other check passes, and `--auto` posts `candidate-ready` on its first run (#549).
@@ -1398,6 +1399,15 @@ otherwise for a repo records that ruling on a decision issue (`colab decision <N
   conditions an automatic deploying final adds on top of a candidate's are in
   [CONVENTIONS §6](CONVENTIONS.md#6-releases).
 
+**`first-stable` lets a repo owner decide the one number a commit cannot compute: the step to `v1.0.0`** (#869). Every other number stays computed; without it the `0.x` → `1.0.0` step is refused.
+
+- **Shape and place.** The decision issue's number (`123` or `"#123"`), valid only where the cut makes a candidate: `public-tool`, `rapid-app`, `deploy-tag`, and `library-fast` with `final: auto` (there the cut makes a `v1.0.0-rc.N` candidate for this one version instead of tagging the final). On `deploy-tag-fast`, `none`, `live`, `candidates: off`, and `library-fast` with `final: human` it is a **failure**.
+- **A tracker fact, checked on every read.** The decision issue must carry the `decision-recorded` label and a live `⚖ Decision recorded` comment by a trusted human (`trust-humans`, when declared); its body carries exactly one `First stable version: v1.0.0` line — no line, two lines or another version is a refusal. An unreadable, reopened or never-recorded decision is not live: the audit **fails** (under `--offline` it records the check as not checked), `colab release cut` refuses a `0.x` → `1.0.0` cut, and `colab release finalize` refuses or skips `v1.0.0` candidates.
+- **It sets the version, never the final.** While live, a `0.x` repo's next cut is `v1.0.0-rc.N`; every release check still applies, and a breaking change still owes `MIGRATION.md` for `v1.0.0`. The final `v1.0.0` is a person's go on every route: on automatic routes its test period (3 days even on `library-fast`) must run clean before `release finalize` stops at `candidate-ready` and hands over `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by "<name>"`; on `deploy-tag` the human bar is as today. The tag message records `Version decided by: release.first-stable -> decision #N, ruled by …`.
+- **Revocable and spent once.** Deleting the line, removing the key, or `colab decision <N> --reopen` revokes it at once: existing `v1.0.0-rc.N` candidates cannot be finalized, while `0.x` candidates continue on their prior path. Once a final or any tag at or above `1.0.0` exists, the decision is spent and the computed bump resumes.
+- **An agent never records it or gives the final go.** The ruling is the owner's, transcribed; an agent may run the cut once it is live, and only relays the handoff.
+- **Rollout.** An older CLI rejects the unknown `release.first-stable` key; the key lands only once the handbook reference carries this change. A library whose own publish workflow runs on any `v*` tag could publish `v1.0.0-rc.N` on a hand cut. A repo without `trust-humans` treats write-access accounts as human, the same limit as `final-grant`.
+
 **`deploy-tag-fast` — a final on every green head, for a `deploy: tag` repo the operator chose
 it for** (#446). No candidate and no test period: `colab release cut --auto` tags `vX.Y.Z` on
 main's green head and the release workflow deploys it in the same run. Three keys stand in for
@@ -1438,7 +1448,9 @@ first step.
 An unknown sub-key, a value outside its set, or a scalar `release:` is a failure too. **No
 key picks or approves a version number** — every number is computed, majors included, and a
 major without a migration section carrying its measured cost is refused
-([§6, *Versioning*](CONVENTIONS.md#6-releases)).
+([§6, *Versioning*](CONVENTIONS.md#6-releases)). `release.first-stable` is not a value that
+picks one: it points at a recorded owner decision that sets only the fixed step to `v1.0.0`;
+the final still waits for a person's go and every other number stays computed.
 
 What reads it: the audit, and the release tooling (`colab release cut` #338, `colab
 release finalize` #339, and the release workflow that runs both), all through

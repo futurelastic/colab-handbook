@@ -2012,21 +2012,21 @@ Nothing about C widens what an agent may do: `autonomy: auto-trunk` still only e
 merges into `dev`, which does not deploy.
 
 **[Hard — gate: colab release finalize stops]** **Release routes — how a repo releases, and the one human gate (#420; formerly *The release
-rung*, #330 — tool messages citing that name mean this paragraph).** Every version number is computed, every candidate is cut by a trigger, and a human
+rung*, #330 — tool messages citing that name mean this paragraph).** Every version number is computed — save the one recorded step to `v1.0.0` (`release.first-stable`, *Versioning*) — every candidate is cut by a trigger, and a human
 is asked exactly once: **for the final tag on a repo where that tag deploys production**
 (`deploy: tag`, and `deploy: manual`, where a person deploys from it) — one click, number
 pre-filled — unless the operator has granted one `deploy: tag` repo an automatic final
 (*An operator-granted automatic final*, below), or a final on every green head with no
 candidate at all (*A final on every green head*, below). Everything else is automatic, and a human can still veto any candidate with
 `release-hold`. Every candidate is `vX.Y.Z-rc.N`; the final `vX.Y.Z` is that candidate's
-commit, tagged final — on every route but `library-fast`/`deploy-tag-fast`, which cut none.
+commit, tagged final — on every route but `library-fast`/`deploy-tag-fast`, which cut none. A `v1.0.0` final is never automatic: it is a person's go on every route (#869).
 
 | Route | For | Candidate `vX.Y.Z-rc.N` | Final `vX.Y.Z` |
 |---|---|---|---|
 | `none` | `exposure: none` / `self` — nothing consumes a tag | no tags | no tags |
 | `rapid-app` | a fast-moving app with few installers | automatic, on every green trunk head | automatic: the **newest** candidate clean for the test period; a newer candidate does not restart an older one's clock |
 | `public-tool` | a public CLI or handbook — adopters install it, nothing deploys | automatic, on every green trunk head (#443) | automatic after a clean test period |
-| `library-fast` | a library released per merge, its consumers pin | none | **[Hard — gate: colab release cut refuses]** automatic once a first final exists (a human's): `colab release cut` tags it on a green trunk head and the release run publishes it; under `version-source: manifest` the version is the manifest's, so a merge that bumps it releases that version and one that does not is a no-op; the route's checks still apply, nothing deploys (#590) |
+| `library-fast` | a library released per merge, its consumers pin | none — except `v1.0.0-rc.N` while `release.first-stable` is live (#869) | **[Hard — gate: colab release cut refuses]** automatic once a first final exists (a human's) — except a `v1.0.0` final, which is a person's go after a clean test period (#869): `colab release cut` tags it on a green trunk head and the release run publishes it; under `version-source: manifest` the version is the manifest's, so a merge that bumps it releases that version and one that does not is a no-op; the route's checks still apply, nothing deploys (#590) |
 | `deploy-tag` | `deploy: tag` / `deploy: manual` — the tag deploys production | automatic; the agent prepares everything | **a human act (one click)** — automatic only on a `deploy: tag` repo the operator granted it (#441) |
 | `deploy-tag-fast` | `deploy: tag` with the operator's grant and a declared health-gated deploy (#446) | none | automatic on every green trunk head, deployed in the same run, finals at least `final-spacing` apart |
 | `live` | `exposure: live` (Tier C) — the merge is the deploy | unchanged — no automatic tags; the promotion is the deploy and stays human; tagging stays optional | — |
@@ -2095,7 +2095,8 @@ channels, publishing and deploys — is documented with the CLI, in
 Pre-1.0 repos use `v0.x.y`, treating minor as "meaningful increment".
 
 **Every version number is computed — majors included. No human picks or approves a
-number.** Since the last final tag:
+number — save the one recorded step a repo owner may make to take `0.x` to `v1.0.0`
+(`release.first-stable`, below).** Since the last final tag:
 
 - **fixes / chores only** → **patch** (`1.2.0` → `1.2.1`);
 - **any feature, or an epic's switch-removal child merged** → **minor** (`1.2.1` → `1.3.0`);
@@ -2106,6 +2107,19 @@ number.** Since the last final tag:
 - **[Hard — gate: colab release cut refuses]** **A major must carry a migration section with the measured cost** — what an adopter or
   consumer has to change, and how much of it was measured — **or it is refused.** A major
   with no migration section is not cut, by the workflow or by hand.
+- **one recorded step is a person's: `0.x` → `v1.0.0`** (#869). The owner of a repo records a
+  decision whose body carries exactly one `First stable version: v1.0.0` line and names it in
+  `release.first-stable: <N>` (valid only where the cut makes a candidate: `public-tool`,
+  `rapid-app`, `deploy-tag`, and `library-fast` with its automatic final). While that decision
+  is live — recorded by a trusted human, labelled `decision-recorded`, not reopened — a `0.x`
+  repo's next cut is `v1.0.0-rc.N` on every route that cuts candidates; on `library-fast` it is
+  a candidate for this one version, with the default 3-day test period. The final `v1.0.0` is
+  never automatic: every route stops at `candidate-ready` and hands over
+  `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by "<name>"`, and the tag
+  message records the decision and its ruling. Without a live decision the step is refused; a
+  reopened, deleted or unread decision leaves existing `v1.0.0-rc.N` candidates unfinalized.
+  Once a final or tag at or above `1.0.0` exists the decision is spent and the computed bump
+  resumes. A breaking change to `v1.0.0` still owes the migration section above.
 
 **Put the reasoning in the release notes**: the
 bump computed, which input decided it, and each breaking change found — or that none was,

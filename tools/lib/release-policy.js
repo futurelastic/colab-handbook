@@ -20,6 +20,7 @@
  *     npm-gate: <command>     # #433 — the pack-allowlist gate, run before every npm publish
  *     version-source: tag     # #438 — tag | manifest: is a manifest's version checked, or derivable? (#484: default per route)
  *     final-grant: 123        # #441 — an operator's recorded decision letting deploy-tag's final be automatic
+ *     first-stable: 124       # #869 — the owner's recorded decision to take 0.x to v1.0.0, once; the final still waits for a person
  *     health-url: https://…   # #446/#452 — deploy-tag or deploy-tag-fast (required there): the public endpoint reporting the running version
  *     rollback: auto          # #446 — deploy-tag-fast only: the deploy rolls itself back when that check fails
  *     final-spacing: 1h       # #446 — deploy-tag-fast only: minimum time between finals (<N>h | <N>d, ≥ 1h)
@@ -47,7 +48,11 @@
 
 const axisAuthority = require('./axis-authority.js');
 
-const KEYS = Object.freeze(['route', 'candidates', 'candidates-per-day', 'test-period', 'final', 'guard-run', 'guard-result', 'exports', 'npm', 'npm-gate', 'version-source', 'final-grant', 'health-url', 'rollback', 'final-spacing']);
+const KEYS = Object.freeze(['route', 'candidates', 'candidates-per-day', 'test-period', 'final', 'guard-run', 'guard-result', 'exports', 'npm', 'npm-gate', 'version-source', 'final-grant', 'first-stable', 'health-url', 'rollback', 'final-spacing']);
+// #869: the version the `first-stable` decision names. The key only points at the record; the
+// authority is a live, trusted `⚖ Decision recorded` whose body carries the line
+// `First stable version: v1.0.0`.
+const FIRST_STABLE_VERSION = 'v1.0.0';
 // #438: where the version a tag names comes from. `manifest` — every declared manifest (VERSION,
 // package.json, Cargo.toml, pyproject.toml) must already equal the tag, so a human bumps it on trunk
 // first. `tag` — the tag is the version and the manifests are DERIVABLE: the pre-tag check skips
@@ -191,7 +196,7 @@ function defaultVersionSource(p) {
 /** A route's policy as an effective-shaped object (no `why`). */
 function routePolicy(route) {
   const p = ROUTE_POLICY[route];
-  return p ? { route, candidates: p.candidates, candidatesPerDay: p.candidatesPerDay, testPeriodDays: p.testPeriodDays, final: p.final, finalize: p.finalize, npm: null, versionSource: defaultVersionSource(p), versionSourceDeclared: false, finalGrant: null, healthGate: null, healthUrl: null, finalSpacingHours: null } : null;
+  return p ? { route, candidates: p.candidates, candidatesPerDay: p.candidatesPerDay, testPeriodDays: p.testPeriodDays, final: p.final, finalize: p.finalize, npm: null, versionSource: defaultVersionSource(p), versionSourceDeclared: false, finalGrant: null, firstStable: null, healthGate: null, healthUrl: null, finalSpacingHours: null } : null;
 }
 
 /** `6h` -> 6, `2d` -> 48; anything else (including `30m`, `0h`) -> null. */
@@ -245,7 +250,7 @@ function evaluateRelease(cfg) {
     route: derived.route, candidates: derived.candidates, candidatesPerDay: derived.candidatesPerDay,
     testPeriodDays: derived.testPeriodDays, final: derived.final, finalize: derived.finalize, npm: null,
     versionSource: defaultVersionSource(derived), versionSourceDeclared: false,
-    finalGrant: null, healthGate: null, healthUrl: null, finalSpacingHours: null,
+    finalGrant: null, firstStable: null, healthGate: null, healthUrl: null, finalSpacingHours: null,
   });
   let effective = fromDerived();
   const findings = [];
@@ -366,6 +371,28 @@ function evaluateRelease(cfg) {
     }
   }
 
+  // #869: the owner's recorded decision to take 0.x to v1.0.0. The key only POINTS at the record
+  // (firstStableVerdict resolves it in the tracker); this is shape and place. Read after `candidates`
+  // and `final` are narrowed: valid only where the cut can make the candidate — candidates: auto, or
+  // library-fast with an automatic final (the cut makes a candidate for this one version there).
+  effective.firstStable = null;
+  if ('first-stable' in raw) {
+    const v = raw['first-stable'];
+    const n = parseGrantIssue(v);
+    const cutsCandidate = effective.candidates === 'auto' || (effective.route === 'library-fast' && effective.final === 'auto');
+    if (n === null) {
+      fail(`release.first-stable is ${JSON.stringify(v)}, expected the number of the decision issue that records the owner's first-stable ruling (e.g. 123 or "#123")`);
+    } else if (effective.route === FAST_ROUTE) {
+      fail(`release.first-stable: ${n} has nothing to name on route ${FAST_ROUTE} — that route deploys only the final it tags on every green trunk head, with no candidate to take (${routes}). ` +
+        'To take this one version: set route: deploy-tag, remove release.rollback and release.final-spacing (findings there), release, remove release.first-stable, switch back and restore them');
+    } else if (!cutsCandidate) {
+      fail(`release.first-stable fits only a route where the cut makes a candidate — ${route} on ${derived.axis} cuts no candidate (${routes}). ` +
+        (effective.route === 'library-fast'
+          ? 'On library-fast a first-stable candidate is cut only with final: auto. Remove the key or set final: auto'
+          : 'Remove the key, or set candidates: auto where the route cuts candidates'));
+    } else effective.firstStable = { issue: n };
+  }
+
   if ('test-period' in raw) {
     const v = raw['test-period'];
     const days = parseTestPeriod(v);
@@ -437,18 +464,25 @@ function parseGrantIssue(v) {
 }
 
 /**
- * #441: does the decision issue a `release.final-grant` names still carry the operator's ruling?
+ * #441/#869: read the decision issue a `release.final-grant` or `release.first-stable` names.
  * `record` is `gh issue view <N> --json state,labels,comments` (null = the read failed — never a
- * grant). Valid only when the issue carries the `decision-recorded` label (applying it needs write
- * permission) AND a live, trusted `⚖ Decision recorded` comment — one not superseded by a later
- * `↩ Decision reopened` (decision-record.js, the same reading every decision consumer uses). A
- * reopened decision revokes the grant at once. `trust` is trust-humans.js parseTrustHumans() of the
- * repo's project.yml, or absent. Returns { ok, ruledBy, detail }.
+ * decision). Valid only when the issue carries the `decision-recorded` label (applying it needs
+ * write permission) AND a live, trusted `⚖ Decision recorded` comment — one not superseded by a
+ * later `↩ Decision reopened` (decision-record.js, the same reading every decision consumer uses).
+ * A reopened decision revokes it at once. `trust` is trust-humans.js parseTrustHumans() of the
+ * repo's project.yml, or absent.
+ *
+ * Shared body; the wrappers below supply the `ref` label and wording. Also returns the matching
+ * comment (`comment`, the raw record with the decoded body) so a caller can read what was decided.
  */
-function finalGrantVerdict(record, { issue, trust } = {}) {
+function recordedDecisionVerdict(record, { issue, trust, ref: refOpt, wording = {} } = {}) {
   const decisionRecord = require('./decision-record.js');
-  const ref = `release.final-grant #${issue}`;
-  if (!record) return { ok: false, unread: true, ruledBy: null, detail: `${ref} could not be read from the tracker — an unread grant is not a grant` };
+  const ref = refOpt || `release.final-grant #${issue}`;
+  const unread = `${ref} could not be read from the tracker — an unread grant is not a grant`;
+  const noLive = (why) => `${ref} does not grant an automatic final: ${why}. The final tag stays a human act until a human records the ruling again`;
+  const noLabel = `${ref} has a decision comment but no \`decision-recorded\` label — an interrupted record is not a grant`;
+  const okText = (d) => `${ref}: decision recorded, ruled by ${d.ruledBy} (${d.at})`;
+  if (!record) return { ok: false, unread: true, ruledBy: null, comment: null, detail: wording.unread || unread };
   const labels = (record.labels || []).map((l) => (l && typeof l === 'object' ? l.name : l));
   const all = decisionRecord.liveDecisions(record.comments);
   const live = decisionRecord.trustedDecisions(record.comments, trust);
@@ -457,18 +491,68 @@ function finalGrantVerdict(record, { issue, trust } = {}) {
     const why = reopened && !all.length ? 'its decision was reopened'
       : all.length ? 'its decision was not recorded by a trusted human'
         : 'it carries no recorded decision (colab decision --record)';
-    return { ok: false, ruledBy: null, detail: `${ref} does not grant an automatic final: ${why}. The final tag stays a human act until a human records the ruling again` };
+    return { ok: false, ruledBy: null, comment: null, detail: wording.noLive ? wording.noLive(why) : noLive(why) };
   }
   if (!labels.includes('decision-recorded')) {
-    return { ok: false, ruledBy: null, detail: `${ref} has a decision comment but no \`decision-recorded\` label — an interrupted record is not a grant` };
+    return { ok: false, ruledBy: null, comment: null, detail: wording.noLabel || noLabel };
   }
   const d = live[live.length - 1];
-  return { ok: true, ruledBy: d.ruledBy, detail: `${ref}: decision recorded, ruled by ${d.ruledBy} (${d.at})` };
+  const comment = (record.comments || []).find((c) => c && c.createdAt === d.at && decisionRecord.DECISION_RE.test(String(c.body || '').trim())) || null;
+  return { ok: true, ruledBy: d.ruledBy, comment, detail: wording.ok ? wording.ok(d) : okText(d) };
+}
+
+/**
+ * #441: does the decision issue a `release.final-grant` names still carry the operator's ruling?
+ * Returns { ok, ruledBy, detail } (plus `unread: true` when the record could not be read).
+ */
+function finalGrantVerdict(record, opts = {}) {
+  const { ok, unread, ruledBy, detail } = recordedDecisionVerdict(record, opts);
+  return unread ? { ok, unread: true, ruledBy, detail } : { ok, ruledBy, detail };
+}
+
+/** The one line a first-stable decision body must carry (`First stable version: v1.0.0`). */
+const FIRST_STABLE_LINE_RE = /^first stable version:\s*(.*)$/i;
+
+/**
+ * #869: does the decision issue a `release.first-stable` names still record the owner's decision
+ * to take 0.x to v1.0.0? Same record reader as finalGrantVerdict, plus the body: it must hold
+ * exactly one `First stable version: v1.0.0` line — no line, two lines or another version is a
+ * refusal. Returns { ok, version, ruledBy, detail } (+ `unread: true` when the record could not be
+ * read); `version` is null on a refusal.
+ */
+function firstStableVerdict(record, { issue, trust, version: want = FIRST_STABLE_VERSION } = {}) {
+  const ref = `release.first-stable #${issue}`;
+  const r = recordedDecisionVerdict(record, {
+    issue, trust, ref,
+    wording: {
+      unread: `${ref} could not be read from the tracker — an unread decision is not a decision, so no first stable version is cut`,
+      noLive: (why) => `${ref} does not name a first stable version: ${why}. The version stays computed until a human records the decision again`,
+      noLabel: `${ref} has a decision comment but no \`decision-recorded\` label — an interrupted record is not a decision`,
+      ok: (d) => `${ref}: decision recorded, ruled by ${d.ruledBy} (${d.at})`,
+    },
+  });
+  if (r.unread) return { ok: false, unread: true, version: null, ruledBy: null, detail: r.detail };
+  if (!r.ok) return { ok: false, version: null, ruledBy: null, detail: r.detail };
+  const decided = r.comment ? require('./codec/decision.js').decodeDecision(r.comment.body) : null;
+  const body = decided && decided.body ? String(decided.body) : '';
+  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter((l) => FIRST_STABLE_LINE_RE.test(l));
+  if (!lines.length) {
+    return { ok: false, version: null, ruledBy: null, detail: `${ref} refuses a first stable version: its decision body has no \`First stable version: ${want}\` line` };
+  }
+  if (lines.length > 1) {
+    return { ok: false, version: null, ruledBy: null, detail: `${ref} refuses a first stable version: its decision body names ${lines.length} first stable version lines — name one` };
+  }
+  const named = FIRST_STABLE_LINE_RE.exec(lines[0])[1].trim();
+  if (named !== want) {
+    return { ok: false, version: null, ruledBy: null, detail: `${ref} refuses a first stable version: its decision body names ${named || '(nothing)'}, not ${want}` };
+  }
+  r.version = want;
+  return { ok: true, version: want, ruledBy: r.ruledBy, detail: `${r.detail}; first stable version ${want}` };
 }
 
 module.exports = {
-  VERSION_SOURCES, GRANTABLE_ROUTE, GRANTABLE_ROW, GRANTABLE_ROUTES, FAST_ROUTE, FAST_KEYS, FAST_ONLY_KEYS, HEALTH_URL_ROUTES, ROLLBACK, FINAL_SPACING_HOURS,
-  parseGrantIssue, finalGrantVerdict, parseSpacing, validHealthUrl, fastRoutePrerequisites,
+  VERSION_SOURCES, GRANTABLE_ROUTE, GRANTABLE_ROW, GRANTABLE_ROUTES, FAST_ROUTE, FAST_KEYS, FAST_ONLY_KEYS, HEALTH_URL_ROUTES, ROLLBACK, FINAL_SPACING_HOURS, FIRST_STABLE_VERSION,
+  parseGrantIssue, recordedDecisionVerdict, finalGrantVerdict, firstStableVerdict, parseSpacing, validHealthUrl, fastRoutePrerequisites,
   KEYS, INPUT_KEYS, NPM_KEYS, NPM_ROUTES, CANDIDATES, FINAL, TEST_PERIOD_DAYS, ROUTES, ROUTE_POLICY, ROW_ROUTES,
   deriveDefault, evaluateRelease, parseTestPeriod, routePolicy, defaultVersionSource,
 };

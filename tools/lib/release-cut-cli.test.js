@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 const releaseCut = require('./release-cut');
+const decisionRecord = require('./decision-record');
 const labels = require('./labels');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -71,6 +72,8 @@ function fixture({ projectYml = RELEASED_YML, files = {}, lastFinal = 'v1.2.0' }
     'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi',
     `if [ "$1" = "run" ] && [ "$2" = "list" ]; then cat "${runsFile}"; exit 0; fi`,
     `if [ "$1" = "issue" ] && [ "$2" = "list" ]; then cat "${issuesFile}"; exit 0; fi`,
+    // #869: a decision record read through `gh issue view <N> --json …`; a test writes issue-<N>.json.
+    `if [ "$1" = "issue" ] && [ "$2" = "view" ]; then if [ -f "${root}/issue-view-$3.json" ]; then cat "${root}/issue-view-$3.json"; exit 0; fi; exit 1; fi`,
     // #443: `release cut` publishes the candidate's pre-release itself. view answers from the log of
     // what create was called with; create records its argv and the notes file it was handed.
     `if [ "$1" = "release" ] && [ "$2" = "view" ]; then grep -q "^create $3 " "${releasesFile}" 2>/dev/null && exit 0; exit 1; fi`,
@@ -1590,4 +1593,96 @@ test('#845 library-fast --auto shares the read: a green dispatch with a newer un
   assert.strictEqual(r.body.tag, 'v1.2.1');
   assert.match(r.body.checks.find((c) => c.condition === 'heavy-lane').detail, /heavy lane green at main@/);
   assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1']);
+});
+
+
+// ---- #869: the first stable version, cut through the real CLI -----------------------------------
+
+const FS_YML = RELEASED_YML + 'release:\n  first-stable: 7\n';
+const LIB_FS_YML = LIB_YML + '  first-stable: 7\n';
+
+/** The issue view `gh` returns for #7: a recorded decision whose body names v1.0.0. */
+function firstStableIssue(fx, body = 'First stable version: v1.0.0\n\nWhy: the API is settled.', extra = []) {
+  const at = '2026-10-02T00:00:00Z';
+  const rec = {
+    state: 'CLOSED', labels: [{ name: 'decision-recorded' }],
+    comments: [
+      { body: decisionRecord.decisionCommentBody('Boss', '-', 'box', at, body), createdAt: at, authorAssociation: 'OWNER', author: { login: 'boss' } },
+      ...extra,
+    ],
+  };
+  fs.writeFileSync(path.join(fx.root, 'issue-view-7.json'), JSON.stringify(rec));
+}
+
+test('#869: --auto and a hand cut both make v1.0.0-rc.1, then -rc.2; the release page names the decision issue', () => {
+  const auto = fixture({ projectYml: FS_YML, lastFinal: 'v0.4.2' });
+  firstStableIssue(auto);
+  const a = cut(auto, ['--auto']);
+  assert.strictEqual(a.code, 0, a.out + a.err);
+  assert.strictEqual(a.body.tag, 'v1.0.0-rc.1', JSON.stringify(a.body.checks, null, 2));
+  assert.strictEqual(a.body.final, false);
+  assert.deepStrictEqual(a.body.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  assert.ok(a.body.created);
+  assert.deepStrictEqual(originTags(auto), ['v0.4.2', 'v1.0.0-rc.1']);
+  const notes = fs.readFileSync(path.join(auto.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /Version decided by: release\.first-stable -> decision #7, ruled by Boss/);
+  assert.match(fs.readFileSync(auto.releasesFile, 'utf8'), /^create v1\.0\.0-rc\.1 .*--prerelease/m);
+  commit(auto, 'fix.js', 'fix: after rc.1');
+  const a2 = cut(auto, ['--auto']);
+  assert.strictEqual(a2.code, 0, a2.out + a2.err);
+  assert.strictEqual(a2.body.tag, 'v1.0.0-rc.2');
+  assert.deepStrictEqual(originTags(auto).filter((t) => t.startsWith('v1.0.0-rc.')), ['v1.0.0-rc.1', 'v1.0.0-rc.2']);
+
+  const hand = fixture({ projectYml: FS_YML, lastFinal: 'v0.4.2' });
+  firstStableIssue(hand);
+  const h = cut(hand);
+  assert.strictEqual(h.code, 0, h.out + h.err);
+  assert.strictEqual(h.body.tag, 'v1.0.0-rc.1', JSON.stringify(h.body.checks, null, 2));
+  assert.strictEqual(h.body.final, false);
+  assert.deepStrictEqual(h.body.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  assert.match(fs.readFileSync(path.join(hand.root, 'notes-last.md'), 'utf8'), /decision #7, ruled by Boss/);
+});
+
+test('#869: gh issue view failing under --auto refuses, exit 1, no tag on origin', () => {
+  const fx = fixture({ projectYml: FS_YML, lastFinal: 'v0.4.2' });
+  const r = cut(fx, ['--auto']);
+  assertRefused(fx, r, 'version', /v0\.4\.2 -> v1\.0\.0 refused: .*could not be read/);
+  assert.deepStrictEqual(originTags(fx), ['v0.4.2']);
+});
+
+test('#869: a decision reopened after rc.1 gives no rc.2 and no 0.x tag', () => {
+  const fx = fixture({ projectYml: FS_YML, lastFinal: 'v0.4.2' });
+  firstStableIssue(fx);
+  const first = cut(fx, []);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.0.0-rc.1');
+  const later = '2026-10-03T00:00:00Z';
+  firstStableIssue(fx, 'First stable version: v1.0.0', [
+    { body: decisionRecord.reopenCommentBody('Boss', 'box', later, 'not settled yet'), createdAt: later, authorAssociation: 'OWNER', author: { login: 'boss' } },
+  ]);
+  commit(fx, 'fix.js', 'fix: after rc.1');
+  const r = cut(fx, ['--dry']);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(check(r, 'version').detail, /v0\.4\.2 -> v1\.0\.0 refused: .*reopened/);
+  assert.deepStrictEqual(originTags(fx).filter((t) => /^v1\.0\.|^v0\.4\.3/.test(t)), ['v1.0.0-rc.1'], 'no rc.2 and no 0.x tag');
+});
+
+test('#869 library-fast: a live decision cuts v1.0.0-rc.1 as a pre-release candidate, stable not moved, nothing announced', () => {
+  const fx = fixture({ projectYml: LIB_FS_YML, files: { 'package.json': PKG('0.4.2') }, lastFinal: 'v0.4.2' });
+  firstStableIssue(fx);
+  commit(fx, 'package.json', 'feat: release 1.0.0', PKG('1.0.0'));
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.tag, 'v1.0.0-rc.1', JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.final, false);
+  assert.deepStrictEqual(r.body.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  const created = fs.readFileSync(fx.releasesFile, 'utf8');
+  assert.match(created, /^create v1\.0\.0-rc\.1 .*--prerelease --latest=false/m);
+  assert.strictEqual(r.body.announced, null, 'nothing announced');
+  assert.strictEqual(originBranch(fx, 'stable'), null, 'stable is not moved by a candidate');
+  assert.deepStrictEqual(originTags(fx), ['v0.4.2', 'v1.0.0-rc.1']);
+  assert.ok(!fs.existsSync(path.join(fx.root, 'gh-writes.log')), 'no tracker announcement');
+  const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /Version decided by: release\.first-stable -> decision #7, ruled by Boss/);
+  assert.match(notes, /Migration: none needed — no breaking change found since v0\.4\.2/);
 });

@@ -1367,3 +1367,152 @@ test('#733 library-fast: the same grant clears a destructive change on the final
   assert.strictEqual(v.tag, 'v1.2.1');
   assert.match(refusal(v, 'schema-additive').detail, /cleared by a person's decision: .*#55 for v1\.2\.1 \(route library-fast/);
 });
+
+// ---- #869: release.first-stable — the owner's recorded 0.x -> v1.0.0 decision -----------------
+
+const FS_LIVE = { issue: 7, ok: true, version: 'v1.0.0', ruledBy: 'Boss', detail: 'recorded' };
+const FS_UNREAD = { issue: 7, ok: false, unread: true, detail: 'the decision could not be read' };
+const FS_REFUSED = { issue: 7, ok: false, detail: 'not recorded by a trusted human' };
+const FS_OTHER = { issue: 7, ok: true, version: 'v2.0.0', ruledBy: 'Boss', detail: 'recorded' };
+const FS_KEY_DESC = { ...RELEASED, release: { 'first-stable': 7 } };
+const MIG_OK = (v) => rc.parseMigrationSection(`## ${v}\n\nRename X.\n\nMeasured cost: 3 call sites in 2 adopters.\n`, v);
+
+test('#869 a live first-stable decision sets v1.0.0 on all three version functions', () => {
+  const hand = rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: '1 feature' }, tags: ['v0.4.2'], firstStable: FS_LIVE });
+  assert.strictEqual(hand.ok, true, hand.detail);
+  assert.strictEqual(hand.version, 'v1.0.0');
+  assert.strictEqual(hand.bump, 'major');
+  assert.deepStrictEqual(hand.firstStable, { issue: 7, ruledBy: 'Boss' });
+  assert.match(hand.why, /release\.first-stable #7, ruled by Boss/);
+  const auto = rc.decideAutoVersion({
+    lastFinal: 'v0.4.2', tags: ['v0.4.2'], firstStable: FS_LIVE,
+    signals: rc.autoSignals({ cc: CC({ fix: 1 }), guard: null, exports: noExports, switchRemovals: [] }), migration: null,
+  });
+  assert.strictEqual(auto.ok, true, auto.detail);
+  assert.strictEqual(auto.version, 'v1.0.0');
+  assert.strictEqual(auto.bump, 'major');
+  const man = rc.decideManifestVersion({ lastFinal: 'v0.4.2', manifests: pkg('1.0.0'), tags: ['v0.4.2'], breaking: [], migration: null, firstStable: FS_LIVE });
+  assert.strictEqual(man.ok, true, man.detail);
+  assert.strictEqual(man.version, 'v1.0.0');
+  assert.deepStrictEqual(man.firstStable, { issue: 7, ruledBy: 'Boss' });
+});
+
+test('#869 the three version functions refuse when release.first-stable is undeclared, untrusted, reopened or names another version', () => {
+  const sig = rc.autoSignals({ cc: CC({ fix: 1 }), guard: null, exports: noExports, switchRemovals: [] });
+  for (const [name, fs] of Object.entries({ refused: FS_REFUSED, unread: FS_UNREAD, other: FS_OTHER })) {
+    const hand = rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: 'x' }, tags: ['v0.4.2'], firstStable: fs });
+    assert.strictEqual(hand.ok, false, `hand ${name}`);
+    if (name !== 'other') assert.match(hand.detail, /while release\.first-stable: #7 is declared/, `hand ${name}`);
+    const auto = rc.decideAutoVersion({ lastFinal: 'v0.4.2', signals: sig, migration: null, tags: ['v0.4.2'], firstStable: fs });
+    assert.strictEqual(auto.ok, false, `auto ${name}`);
+    const man = rc.decideManifestVersion({ lastFinal: 'v0.4.2', manifests: pkg('1.0.0'), tags: ['v0.4.2'], breaking: [], migration: null, firstStable: fs });
+    assert.strictEqual(man.ok, false, `manifest ${name}`);
+  }
+  assert.strictEqual(rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: 'x' }, tags: ['v0.4.2'], firstStable: { issue: 7, ok: false, detail: 'no decision' } }).detail.includes('The version is never computed as 0.x'), true);
+  assert.match(rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: 'x' }, tags: ['v0.4.2'], firstStable: FS_OTHER }).detail, /names v2\.0\.0, not v1\.0\.0/);
+  // an unread decision is transient, never a standing refusal
+  const unread = rc.decide(facts({ lastFinal: 'v0.4.2', tags: ['v0.4.2'], suggestion: { bump: 'minor', why: 'x' }, firstStable: FS_UNREAD }));
+  assert.strictEqual(unread.ok, false);
+  assert.strictEqual(unread.version, null);
+  assert.ok(!unread.standing.includes('version'));
+  assert.match(refusal(unread, 'version').detail, /unread decision|never computed as 0\.x/);
+  const unreadAuto = rc.decide(autoFacts({ lastFinal: 'v0.4.2', tags: ['v0.4.2'], firstStable: FS_UNREAD }));
+  assert.ok(!unreadAuto.standing.includes('version'));
+});
+
+test('#869 a repo already at v1.0.0 or above leaves the key out and computes as before, saying the decision is spent', () => {
+  const at = rc.decideVersion({ lastFinal: 'v1.2.0', suggestion: { bump: 'patch', why: '1 fix' }, tags: ['v1.2.0'], firstStable: FS_LIVE });
+  assert.strictEqual(at.ok, true, at.detail);
+  assert.strictEqual(at.version, 'v1.2.1');
+  assert.match(at.detail, /release\.first-stable #7 is not applied — v1\.2\.0 is a final at or above 1\.0, so the decision is spent/);
+  const tagged = rc.decideVersion({ lastFinal: 'v0.9.0', suggestion: { bump: 'patch', why: '1 fix' }, tags: ['v0.9.0', 'v1.0.0'], firstStable: FS_LIVE });
+  assert.strictEqual(tagged.ok, true);
+  assert.strictEqual(tagged.version, 'v0.9.1');
+  assert.match(tagged.detail, /not applied — v1\.0\.0 is a final at or above 1\.0/);
+  const auto = rc.decide(autoFacts({ lastFinal: 'v0.9.0', tags: ['v0.9.0', 'v1.0.0'], firstStable: FS_LIVE }));
+  assert.strictEqual(auto.version, 'v0.9.1');
+  assert.match(refusal(auto, 'version').detail, /decision is spent/);
+});
+
+test('#869 with a live decision no bump flag has a say, and the refusals name the way to take v1.0.0', () => {
+  const minor = rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: 'x' }, override: { bump: 'minor', reason: 'no' }, tags: ['v0.4.2'], firstStable: FS_LIVE });
+  assert.strictEqual(minor.ok, false);
+  assert.match(minor.detail, /a bump flag has no say over a decided first stable version/);
+  const major = rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'minor', why: 'x' }, override: { bump: 'major', reason: 'ship it' }, tags: ['v0.4.2'], firstStable: FS_LIVE });
+  assert.strictEqual(major.ok, false);
+  assert.match(major.detail, /--bump major refused/);
+  assert.match(major.detail, /First stable version: v1\.0\.0/);
+  assert.match(major.detail, /release\.first-stable: <N>/);
+  // without a decision, a manifest at 1.0.0 refuses naming the record and the key — never a hand-tag suggestion
+  const man = rc.decideManifestVersion({ lastFinal: 'v0.4.2', manifests: pkg('1.0.0'), tags: ['v0.4.2'], breaking: [] });
+  assert.strictEqual(man.ok, false);
+  assert.match(man.detail, /First stable version: v1\.0\.0/);
+  assert.match(man.detail, /release\.first-stable: <N>/);
+  assert.doesNotMatch(man.detail, /by hand/);
+});
+
+test('#869 a breaking change under a live decision still refuses without a MIGRATION.md section and its measured cost', () => {
+  const brk = CC({ fix: 1 }, { breaking: true });
+  const sig = rc.autoSignals({ cc: brk, guard: null, exports: noExports, switchRemovals: [] });
+  const none = rc.decideAutoVersion({ lastFinal: 'v0.4.2', signals: sig, tags: ['v0.4.2'], firstStable: FS_LIVE, migration: (v) => rc.parseMigrationSection(null, v) });
+  assert.strictEqual(none.ok, false);
+  assert.match(none.detail, /a breaking change was found/);
+  assert.match(none.detail, /no MIGRATION\.md at the candidate commit/);
+  const noneAtAll = rc.decideAutoVersion({ lastFinal: 'v0.4.2', signals: sig, tags: ['v0.4.2'], firstStable: FS_LIVE, migration: null });
+  assert.strictEqual(noneAtAll.ok, false);
+  assert.match(noneAtAll.detail, /no migration section read for v1\.0\.0/);
+  const noCost = rc.decideAutoVersion({ lastFinal: 'v0.4.2', signals: sig, tags: ['v0.4.2'], firstStable: FS_LIVE, migration: (v) => rc.parseMigrationSection(`## ${v}\n\nRename X.\n`, v) });
+  assert.strictEqual(noCost.ok, false);
+  assert.match(noCost.detail, /Measured cost/);
+  const hand = rc.decideVersion({ lastFinal: 'v0.4.2', suggestion: { bump: 'major', why: 'API removed' }, tags: ['v0.4.2'], firstStable: FS_LIVE, migration: MIG_OK });
+  assert.strictEqual(hand.ok, true, hand.detail);
+  assert.strictEqual(hand.version, 'v1.0.0');
+  assert.match(hand.migration.section, /Measured cost:/);
+});
+
+test('#869 with no breaking change the tag message says none was found and lists what was read', () => {
+  const v = rc.decide(facts({
+    policy: releasePolicy.evaluateRelease(FS_KEY_DESC), lastFinal: 'v0.3.0', tags: ['v0.3.0'],
+    suggestion: { bump: 'minor', why: '1 feature' }, firstStable: FS_LIVE,
+    firstStableSignals: { breaking: [], lines: ['guard schema-guard: not breaking — 1 table read'], unread: [] },
+  }));
+  assert.strictEqual(v.ok, true, JSON.stringify(v.refusals));
+  assert.strictEqual(v.tag, 'v1.0.0-rc.1');
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  const msg = rc.tagMessage(v, { sha: 'abc', lastFinal: 'v0.3.0' });
+  assert.match(msg, /^Migration: none needed — no breaking change found since v0\.3\.0$/m);
+  assert.match(msg, /^- guard schema-guard: not breaking — 1 table read$/m);
+});
+
+test('#869 library-fast with a manifest at 1.0.0 cuts v1.0.0-rc.1, never a final; a newer 0.x manifest refuses', () => {
+  const policy = releasePolicy.evaluateRelease({ ...LIB_DESC, release: { route: 'library-fast', 'first-stable': 7 } });
+  assert.deepStrictEqual(policy.findings, []);
+  const cand = rc.decide(libFacts({
+    policy, lastFinal: 'v0.4.0', tags: ['v0.4.0'], manifest: '1.0.0', cc: CC({ fix: 1 }), firstStable: FS_LIVE,
+  }));
+  assert.strictEqual(cand.ok, true, JSON.stringify(cand.refusals));
+  assert.strictEqual(cand.tag, 'v1.0.0-rc.1');
+  assert.strictEqual(cand.version, 'v1.0.0');
+  assert.strictEqual(cand.final, false);
+  assert.strictEqual(cand.route, null);
+  assert.deepStrictEqual(cand.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  const newer = rc.decide(libFacts({
+    policy, lastFinal: 'v0.4.0', tags: ['v0.4.0'], manifest: '0.5.0', cc: CC({ fix: 1 }), firstStable: FS_LIVE,
+  }));
+  assert.strictEqual(newer.ok, false);
+  assert.match(refusal(newer, 'version').detail, /sets the first stable version v1\.0\.0: set the manifest to 1\.0\.0, or delete release\.first-stable/);
+  assert.doesNotMatch(refusal(newer, 'version').detail, /by hand/);
+});
+
+test('#869 the candidate tag message names the decision after Bump and keeps Cut-Run readable', () => {
+  const { parseCutRun } = require('./release-finalize.js');
+  const v = rc.decide(facts({
+    policy: releasePolicy.evaluateRelease(FS_KEY_DESC), lastFinal: 'v0.3.0', tags: ['v0.3.0'],
+    suggestion: { bump: 'minor', why: '1 feature' }, firstStable: FS_LIVE,
+    firstStableSignals: { breaking: [], lines: ['guard: not breaking'], unread: [] },
+  }));
+  const msg = rc.tagMessage(v, { sha: 'abc', lastFinal: 'v0.3.0', cutRun: '90210' });
+  assert.match(msg, /^Version decided by: release\.first-stable -> decision #7, ruled by Boss$/m);
+  assert.ok(msg.indexOf('Version decided by:') > msg.indexOf('\nBump: '), 'the decision line sits after Bump in the header paragraph');
+  assert.strictEqual(parseCutRun(msg), '90210');
+});

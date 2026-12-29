@@ -1883,8 +1883,9 @@ Refuses, naming each failed condition (all are reported, not just the first):
   prerelease-trigger   a deploy workflow's tag trigger matches a pre-release tag — the same check as
                        the audit's (#332), read from the workflows AT the commit being tagged
   version              no bump owed (only docs/chore since the last final tag, and no --bump), a major
-                       (a breaking change on a >=1.0 repo; --bump major; the 0.x -> 1.0.0 step), no
-                       final tag yet (the first version is a human's), or the version is already final
+                       (a breaking change on a >=1.0 repo; --bump major; the 0.x -> 1.0.0 step unless
+                       release.first-stable decides it), no final tag yet (the first version is a
+                       human's), or the version is already final
   already-candidate    this commit already carries a candidate of the same version
   ci-green             every run at the commit finished and one succeeded — colab ship's whole-sha check
   full-suite           every workflow that ran at the commit has a successful run (a cancelled-only
@@ -1935,17 +1936,30 @@ Refuses, naming each failed condition (all are reported, not just the first):
                        There the bump reads the promoted commits (main's merge subject is skipped),
                        and a switch-removal child counts when its Closes #N was promoted.
 
+First stable version (#869) — release.first-stable: <N> names a decision record whose body says
+  "First stable version: v1.0.0". When it resolves (recorded, trusted, not reopened) a 0.x repo's
+  next cut is v1.0.0's candidate v1.0.0-rc.N on every route that cuts candidates — on library-fast
+  this one version makes a candidate instead of the final — and the final v1.0.0 is still a
+  person's go, every route. It is a failure where the cut makes no candidate: deploy-tag-fast, none,
+  live, candidates: off, or library-fast with final: human. A breaking change still needs
+  MIGRATION.md at the commit with a v1.0.0 section carrying a non-empty "Measured cost:" line; a
+  hand cut reads the same guard and export signals as --auto. Once a final or tag at or above 1.0
+  exists the decision is spent and the computed bump resumes. An unread record, or a forge remote
+  that cannot read it, refuses.
+
 Route library-fast (#590) — a library released per merge, its consumers pin; nothing deploys:
-  once a first final exists (a human tags it), cut tags the next FINAL vX.Y.Z directly — no
+  once a first final exists (the first is always a human's), cut tags the next FINAL vX.Y.Z directly — no
   candidate, no test period — by hand or with --auto, publishes it as the latest GitHub Release and
-  moves the stable channel. --json says final: true, deploy: null. In place of already-candidate:
+  moves the stable channel. --json says final: true, deploy: null. With a live release.first-stable
+  decision (#869), the cut instead makes a v1.0.0-rc.N candidate (with the default 3-day test
+  period) and the v1.0.0 final is a person's go. In place of already-candidate:
   already-final        main's head already carries a final — a NO-OP under --auto
   release-hold         an open issue carries the release-hold label (a human veto)
   With release.version-source: manifest (the route's default) the version IS the manifest's: equal
   to the last final is a NO-OP (nothing to release until a merge bumps it), lower refuses, 0.x -> 1.0
-  refuses (a human tags it), a major needs MIGRATION.md's section, and a breaking change the
-  manifest under-declares refuses. --bump has nothing to override there. With version-source: tag
-  the bump is computed exactly as for a candidate.
+  without a live release.first-stable decision refuses, a major needs MIGRATION.md's section, and a
+  breaking change the manifest under-declares refuses. --bump has nothing to override there. With
+  version-source: tag the bump is computed exactly as for a candidate.
 
 Route deploy-tag-fast (#446) — a deploy: tag repo with the operator's grant and a declared health gate:
   --auto tags the FINAL vX.Y.Z on main's green head — no candidate, no test period — publishes it as
@@ -1978,7 +1992,9 @@ patch, feat -> minor; a breaking change is a minor pre-1.0 and a refusal from 1.
                                       candidates-per-day cap (the cut is spent on the head)
                        The release workflow passes the sha its triggering CI run tested.
   --dry                measure and report; create and push nothing
-  --json               machine-readable: { ok, tag, created, checks: [{condition, ok, detail}], ... }
+  --json               machine-readable: { ok, tag, created, checks: [{condition, ok, detail}],
+                        versionDecision (null, or {issue, ruledBy} — the live release.first-stable
+                        decision that set v1.0.0, #869), ... }
   --repo <path>        the repo (default: the one you are in)
 
 Every cut also publishes the candidate's GitHub pre-release (#443): notes = the release-notes summary
@@ -2436,6 +2452,24 @@ function releaseCutRun(argv) {
   const tags = lines(git.git(['tag', '--list'], repoAbs)).filter(onRemote);
   const tagsAtSha = lines(git.git(['tag', '--points-at', sha], repoAbs)).filter(onRemote);
 
+  // #869: release.first-stable names a decision record (First stable version: v1.0.0). Read it once,
+  // only when the key is set and the last final is 0.x and no tag is at or above 1.0 yet — spent
+  // decisions are not read, they only add the note. A forge remote cannot read the record: refuse.
+  const firstStableDecl = policy.effective.firstStable || null;
+  let firstStable = null;
+  if (firstStableDecl) {
+    const lf = lastFinal ? releaseCut.parseVersion(lastFinal) : null;
+    const aboveOne = tags.some((t) => { const v = releaseCut.parseVersion(t); return v && v.major >= 1; });
+    if (!lf || lf.major !== 0 || aboveOne) firstStable = { issue: firstStableDecl.issue };
+    else if (forge) firstStable = { issue: firstStableDecl.issue, unread: true, ok: false, version: null, ruledBy: null, detail: `release.first-stable #${firstStableDecl.issue} cannot be read on a ${forge.kind} remote — no first stable version is cut there` };
+    else firstStable = {
+      issue: firstStableDecl.issue,
+      ...releasePolicy.firstStableVerdict(git.ghIssueView(repoAbs, firstStableDecl.issue, ['state', 'labels', 'comments']), {
+        issue: firstStableDecl.issue, trust: trustAt(repoAbs, `${remote}/main`), version: releaseCut.FIRST_STABLE,
+      }),
+    };
+  }
+
   const { ci, suite, schema, switches, issues, migrations: migrationPathsSince, migrationLayout, migrationsNone, migrationsMissing } = measureCandidateConditions(repoAbs, {
     sha, lastFinal, at, readRuns: () => releaseCut.withoutOwnWorkflow(forge ? forge.ciRunsAt(sha) : git.ghRunsForCommit(repoAbs, 'main', sha)), // #425, #681
     verifying: verifyingPolicy(repoAbs), // #624: the ship gate's rule for which runs may veto
@@ -2447,6 +2481,13 @@ function releaseCutRun(argv) {
     const { signals, migration, docsOnly: docsOnlyRange } = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk, tags });
     const cadence = releaseCut.cadenceVerdict({ candidates: cutCandidates(repoAbs, remoteTags), perDay: policy.effective.candidatesPerDay, now: new Date().toISOString() });
     auto = { signals, migration, docsOnly: docsOnlyRange, cadence, promotion: offTrunk ? measurePromotion(repoAbs, { sha, trunk, remote, fetched: trunkFetch }) : null };
+  }
+
+  // #869: a hand cut with a live first stable decision reads the same bump signals --auto uses
+  // (guards, exports, switches) so a breaking change the commit sumaries miss still finds MIGRATION.md.
+  let stableAuto = null;
+  if (!opts.auto && firstStable && firstStable.ok) {
+    stableAuto = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk, tags });
   }
 
   // #446: route deploy-tag-fast — the grant, the human veto, the migration gate and the spacing are
@@ -2463,6 +2504,9 @@ function releaseCutRun(argv) {
   // #590: route library-fast — a final with nothing deployed. The release-hold veto is its one extra
   // read; a hand cut also needs MIGRATION.md for a manifest-declared major (--auto reads it already).
   const library = !fast && releaseCut.isLibraryRoute(policy) && !policy.findings.length;
+  // #869: a live first-stable decision makes library-fast cut a candidate, not a final — everything
+  // keyed on `library` as a final route follows the step (`firstStable.ok`) before decide() runs.
+  const libraryFinalRoute = library && !(firstStable && firstStable.ok);
   let libraryMigration = null;
   if (library) {
     fastFacts.holds = releaseCut.holdsVerdict(issues);
@@ -2476,7 +2520,7 @@ function releaseCutRun(argv) {
   // #610: on a final route the heavy lane must be green at this sha. Under --auto (the release
   // workflow) a missing run is started here, once, and the run no-ops until it is green.
   let heavy = null;
-  if (fast || library) {
+  if (fast || libraryFinalRoute) {
     // #845: a final route tags without a candidate, so the heavy lane reads the same rows finalize
     // does (#772): a scheduled nightly is set aside — it never vouches for the release, and it must
     // not outrank a green run already dispatched for it. A lone nightly reads `none`, and --auto
@@ -2494,7 +2538,7 @@ function releaseCutRun(argv) {
     const atSha = new Set(tagsAtSha);
     const newer = c.ok ? lines(c).filter(onRemote).filter((t) => !atSha.has(t) && /^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$/.test(t)) : null;
     qualified = releaseCut.qualifiedShaVerdict({
-      sha, head, newer, finalRoute: fast || library, auto: !!opts.auto,
+      sha, head, newer, finalRoute: fast || libraryFinalRoute, auto: !!opts.auto,
       capped: policy.effective && policy.effective.candidatesPerDay !== null && policy.effective.candidatesPerDay !== undefined,
     });
   }
@@ -2502,7 +2546,9 @@ function releaseCutRun(argv) {
   const cutFacts = {
     policy, triggers, lastFinal, suggestion, tags, tagsAtSha, ci, suite, schema, switches, manifests, ancestry, auto, heavy, qualified,
     override: opts.bump ? { bump: opts.bump, reason: opts.reason } : null,
-    finalGrant: fastFacts.finalGrant, holds: fastFacts.holds, migrations: fastFacts.migrations, migration: libraryMigration,
+    finalGrant: fastFacts.finalGrant, holds: fastFacts.holds, migrations: fastFacts.migrations,
+    migration: libraryMigration || (stableAuto ? stableAuto.migration : null),
+    firstStable, firstStableSignals: stableAuto ? stableAuto.signals : null,
     trackingIssue: fastFacts.tracking ? fastFacts.tracking.number : null,
   };
   let verdict = releaseCut.decide(cutFacts);
@@ -2543,7 +2589,7 @@ function releaseCutRun(argv) {
   // on the version's tracking issue (opened if there is none), for a human to grant.
   let announced = null;
   let handoff = verdict.handoff || null;
-  if (library && !opts.dry && created) {
+  if (library && verdict.final && !opts.dry && created) {
     // #590: every issue a library final carries hears which version has it, as on deploy-tag-fast.
     const exclude = (issues || []).filter((i) => releaseFinalize.parseReleaseMarker(i.body)).map((i) => i.number);
     announced = announceCarried(repoAbs, { tagNames: [...tags, verdict.tag], exclude, version: verdict.tag, sha });
@@ -2577,14 +2623,14 @@ function releaseCutRun(argv) {
   // version (it finds it by marker; its test period starts no earlier than the candidate's tag). A
   // library final it cleared: that record is closed, as the fast route closes its own.
   if (schemaDestructive && !opts.dry && issues !== null && verdict.version) {
-    if (created && library && schemaTracking) {
+    if (created && library && verdict.final && schemaTracking) {
       commentOnce(repoAbs, schemaTracking.number, { state: 'finalized', tag: verdict.tag }, `**${verdict.tag}** tagged final on \`${shortSha(sha)}\` by route library-fast, the destructive schema change cleared by the migration grant on this issue.`);
       const r = tracker.forRepo(repoAbs).issueClose(schemaTracking.number);
       if (!r.ok) warn(`could not close #${schemaTracking.number}: ${String(r.stderr || '').split('\n')[0]}`);
     } else if (!created && handoff) {
       let num = schemaTracking ? schemaTracking.number : null;
       if (!num) {
-        const body = library
+        const body = library && verdict.final
           ? releaseCut.schemaGrantTrackingBody(verdict.version)
           : releaseFinalize.trackingBody({ version: verdict.version, row: policy.derived.row, final: policy.effective.final, testPeriodDays: policy.effective.testPeriodDays, openedBy: 'colab release cut' });
         const c = tracker.forRepo(repoAbs).issueCreate({ title: releaseFinalize.trackingTitle(verdict.version), body });
@@ -2594,7 +2640,7 @@ function releaseCutRun(argv) {
       if (num) {
         handoff = releaseCut.migrationHandoff(num, verdict.version);
         commentOnce(repoAbs, num, { state: 'schema-handoff', version: verdict.version },
-          `**${verdict.version} carries a destructive schema change** (\`schema-additive\` in \`colab release cut\`), so no ${library ? 'final' : 'candidate'} is cut for it until a person decides it may ride (CONVENTIONS.md §6, contract item 4). Read the migration first — the grant is the review. Then, run by a human:\n\n\`\`\`sh\n${handoff}\n\`\`\`\n\nThe grant is bound to ${verdict.version}: if the version moves (another bump), the cut refuses again and asks for a grant on that version.`);
+          `**${verdict.version} carries a destructive schema change** (\`schema-additive\` in \`colab release cut\`), so no ${library && verdict.final ? 'final' : 'candidate'} is cut for it until a person decides it may ride (CONVENTIONS.md §6, contract item 4). Read the migration first — the grant is the review. Then, run by a human:\n\n\`\`\`sh\n${handoff}\n\`\`\`\n\nThe grant is bound to ${verdict.version}: if the version moves (another bump), the cut refuses again and asks for a grant on that version.`);
       }
     }
   }
@@ -2611,6 +2657,8 @@ function releaseCutRun(argv) {
       final: !!verdict.final, route: verdict.route || null,
       deploy: verdict.final && verdict.healthGate ? { healthUrl: verdict.healthGate.url, rollback: verdict.healthGate.rollback } : null,
       grant: verdict.grant || null, handoff, ...(fast || library ? { announced } : {}),
+      // #869: the first-stable decision that set this version, or null
+      versionDecision: verdict.versionDecision || null,
     }, null, 2) + '\n');
     return verdict.ok || verdict.noop ? 0 : 1;
   }
@@ -2778,7 +2826,7 @@ under CONVENTIONS.md §6's release rung, re-checking everything at the moment it
 Conditions (--json checks[].condition; required:false means reported, not blocking, on this row):
   release-policy  candidate  tracking-issue  release-hold  regressions  test-period  trunk-green
   ci-green  full-suite  cut-run  schema-additive  switch-dependencies  final-grant  migration-grant
-  early-final  human
+  early-final  first-stable  human
 
   regressions   blocked_by edges on the tracking issue: open -> refused; closed after the period
                 began -> needs-new-candidate. Record one with: colab blocked <tracking> --by <issue>
@@ -2802,6 +2850,13 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
                 version's tracking issue (COLAB_HUMAN=1 colab migration-grant <tracking> --branch
                 vX.Y.Z). Either failing takes the automatic final away — the run stops at
                 candidate-ready and hands over the human command; it never refuses the release
+  first-stable #869, only for a v1.0.0 candidate: release.first-stable's decision issue must still
+                carry a live, trusted, not-reopened record whose body has exactly one
+                "First stable version: v1.0.0" line. A withdrawn record leaves its v1.0.0 candidates
+                out of the open set; an unread one refuses. A v1.0.0 final is always a person's go:
+                after a clean test period (3 days on library-fast too) the run stops at
+                candidate-ready on every route — automatic rows included — and hands over the human
+                command; run it with COLAB_HUMAN=1, --tag v1.0.0-rc.N and --answered-by <name>
   schema-additive  a MEASURED destructive finding is cleared by the migration grant on the version's
                 tracking issue — the one release cut read (#733, #770); another version's grant, a failed
                 read or a migrations: none contradiction clears nothing
@@ -2844,12 +2899,13 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
                         channel (null, or {channel, ok, action, detail} — the stable move, #445),
                         announced (null, or {range, issues, posted, skipped} — the "Released in" comments),
                         grant (null, or {issue, ruledBy} — the operator grant that made this final automatic),
+                        versionDecision (null, or {issue, ruledBy} — the live release.first-stable decision that set v1.0.0, #869),
                         early (null, or {answeredBy, elapsedHours, periodHours, at} — an early human final, #627),
                         published (null, or {ok, detail} — the final's Release page, made by this run, #803) }
 
-Needs origin and gh (the tracking issue, runs and edges live on GitHub). Never cuts a candidate, never
-a major, never removes a label or an edge. Exit 0 when finalized (or would be) or candidate-ready; 1
-otherwise.
+Needs origin and gh (the tracking issue, runs and edges live on GitHub). Never cuts a candidate,
+never finalizes a v1.0.0 candidate without a person's go on any route, never removes a label or an
+edge. Exit 0 when finalized (or would be) or candidate-ready; 1 otherwise.
 
 On a Forgejo remote (#678, #681) a final is the human bar's alone: --auto, and any run without the
 bar except --dry, is refused — an automatic final leans on the tracking record, and the handbook
@@ -2944,7 +3000,27 @@ function cmdReleaseFinalize(argv) {
   }
   const tagNames = tags.map((t) => t.name);
   const finals = new Set(tags.filter((t) => releaseFinalize.parseVersion(t.name)).map((t) => t.name));
-  const selection = releaseFinalize.selectCandidate(tags, opts.tag || null, remote);
+  // #869: the first-stable decision fact, read once before selection. Live → `null`; anything else
+  // says why a v1.0.0 candidate cannot be taken (withdrawn: the key is absent or the record is not
+  // live; unread: the record could not be read). The decision issue is kept to name it in the final.
+  const FIRST_STABLE = releaseFinalize.FIRST_STABLE_VERSION;
+  const firstStableDecl = policy.effective.firstStable || null;
+  let firstStable = null;
+  let firstStableDecision = null;
+  if (firstStableDecl && forge) {
+    firstStable = { version: FIRST_STABLE, state: 'unread', reason: `a ${forge.kind} remote cannot read a decision record` };
+  } else if (firstStableDecl) {
+    const fsVerdict = releasePolicy.firstStableVerdict(git.ghIssueView(repoAbs, firstStableDecl.issue, ['state', 'labels', 'comments']), { issue: firstStableDecl.issue, trust: trustAt(repoAbs, `${remote}/main`), version: FIRST_STABLE });
+    if (fsVerdict.ok) {
+      firstStable = null;
+      firstStableDecision = { issue: firstStableDecl.issue, ruledBy: fsVerdict.ruledBy || null };
+    } else {
+      firstStable = { version: FIRST_STABLE, state: fsVerdict.unread ? 'unread' : 'withdrawn', reason: fsVerdict.detail };
+    }
+  } else {
+    firstStable = { version: FIRST_STABLE, state: 'withdrawn', reason: 'release.first-stable is not set — nothing records the decision to take v1.0.0' };
+  }
+  const selection = releaseFinalize.selectCandidate(tags, opts.tag || null, remote, firstStable);
   // The newest open candidate — the one whose tracking issue this run keeps, on either path.
   const newest = selection.kind === 'candidate' ? selection.candidate : null;
   // #423: on a route whose final is automatic, --auto judges every open candidate on its own clock.
@@ -2975,7 +3051,7 @@ function cmdReleaseFinalize(argv) {
   let trackingCreated = false;
   const t0 = version0 ? trackings.get(version0) : null;
   if (newest && t0 && !t0.error && !t0.number && !t0.none && !opts.dry) {
-    const body = releaseFinalize.trackingBody({ version: version0, row: policy.derived.row, final: policy.effective.final, testPeriodDays: policy.effective.testPeriodDays });
+    const body = releaseFinalize.trackingBody({ version: version0, row: policy.derived.row, final: policy.effective.final, testPeriodDays: releaseFinalize.testPeriodDaysFor(version0, policy.effective.testPeriodDays) });
     const c = tracker.forRepo(repoAbs).issueCreate({ title: releaseFinalize.trackingTitle(version0), body });
     if (!c.number) trackings.set(version0, { error: `could not open the tracking issue for ${version0} (${String(c.stderr || '').split('\n')[0] || 'no issue URL returned'})` });
     else { trackings.set(version0, { number: c.number, url: c.url, title: releaseFinalize.trackingTitle(version0), createdAt: now, held: false }); trackingCreated = true; }
@@ -3033,14 +3109,18 @@ function cmdReleaseFinalize(argv) {
       }
     }
     const suiteWorkflows = [...new Set((rows || []).map((r) => r.workflowName || '(unnamed workflow)'))];
-    const period = releaseFinalize.periodVerdict({ cutAt: cand.cutAt, trackingCreatedAt: tracking && tracking.createdAt, testPeriodDays: policy.effective.testPeriodDays, now });
+    const period = releaseFinalize.periodVerdict({ cutAt: cand.cutAt, trackingCreatedAt: tracking && tracking.createdAt, testPeriodDays: releaseFinalize.testPeriodDaysFor(cand.version, policy.effective.testPeriodDays), now });
     // #437: the window is main plus project.yml's trunk: when that is another branch (trunk: dev).
     const since = releaseFinalize.mergeWindowRuns(windowBranches.map((branch) => {
       const raw = forge ? forge.ciRunsSince(branch, period.start.slice(0, 10), { remote }) : git.ghRunsSince(repoAbs, branch, period.start.slice(0, 10)); // #681
       return { branch, read: raw ? { ...raw, runs: releaseCut.withoutOwnWorkflow(raw.runs) } : null }; // #425
     }));
+    // #869: a first-stable candidate on an automatic route reads trunk over its bounded period even
+    // when --tag is run on the newest one, so a red run after the period cannot turn a ready v1.0.0
+    // into needs-new-candidate. --early keeps its own window (up to now).
+    const bounded = ownClock || (releaseFinalize.isFirstStableVersion(cand.version) && policy.effective.final === 'auto' && !opts.early);
     const trunk = releaseFinalize.trunkGreenVerdict(since ? since.runs : null, {
-      periodStart: period.start, periodEnd: ownClock ? period.endsAt : null, suiteWorkflows, truncated: !!(since && since.truncated), branches: windowBranches,
+      periodStart: period.start, periodEnd: bounded ? period.endsAt : null, suiteWorkflows, truncated: !!(since && since.truncated), branches: windowBranches,
     });
     const regressions = releaseFinalize.regressionVerdict(tracking && tracking.number ? (forge ? forge.blockedBy(tracking.number) : readRegressionEdges(repoAbs, tracking.number)) : [], { periodStart: period.start }); // #681: a hand-made record's edges, read
     const { manifests, ancestry } = measurePreTag(repoAbs, cand.sha, `${remote}/main`); // #424
@@ -3068,6 +3148,7 @@ function cmdReleaseFinalize(argv) {
       ci: conditions.ci, suite: conditions.suite, cutRun, deployReport, schema: conditions.schema, switches: conditions.switches,
       heavy: releaseHeavyFact(repoAbs, doc, cand), // #610
       manifests, ancestry, tags: tagNames, finalGrant, migrations,
+      firstStable, versionDecision: firstStableDecision, // #869
       human: { bar: humanBar, answeredBy: opts.answeredBy || null, early: !!opts.early },
       now, // #627: how much of the period an early final cut short
     });
@@ -3083,10 +3164,15 @@ function cmdReleaseFinalize(argv) {
     // in the test period before it into needs-new-candidate; on a repo cutting several a day, judging
     // each one in full spent MAX_JUDGED on them and the walk stopped before the older clean one.
     const knownRed = [];
-    for (const c of releaseFinalize.openCandidates(tags, remote)) {
+    const readyByVersion = new Map(); // #869: once one candidate of a version is ready, skip older ones of that version
+    for (const c of releaseFinalize.openCandidates(tags, remote, firstStable)) {
       if (c.refused) { skipped.push({ tag: c.tag, state: 'refused', detail: c.refused, endsAt: null }); continue; }
+      if (readyByVersion.has(c.version)) {
+        skipped.push({ tag: c.tag, state: 'candidate-ready', detail: `older ${c.version} candidate — ${readyByVersion.get(c.version).tag} is ready and the final is a human act`, endsAt: null });
+        continue;
+      }
       const tr = trackings.has(c.version) ? trackings.get(c.version) : trackingFor(c.version, { isCandidate: true });
-      const p = releaseFinalize.periodVerdict({ cutAt: c.cutAt, trackingCreatedAt: tr && tr.createdAt, testPeriodDays: policy.effective.testPeriodDays, now });
+      const p = releaseFinalize.periodVerdict({ cutAt: c.cutAt, trackingCreatedAt: tr && tr.createdAt, testPeriodDays: releaseFinalize.testPeriodDaysFor(c.version, policy.effective.testPeriodDays), now });
       // Cheap skip: a younger candidate whose own period has not elapsed cannot finalize — only the newest is judged regardless, so the report has a state.
       if (!p.elapsed && evals.length) { skipped.push({ tag: c.tag, state: 'testing', detail: `test-period: ${p.detail}`, endsAt: p.endsAt }); continue; }
       // #468: cheap skip, the second kind — a red run already seen inside this candidate's own window.
@@ -3095,6 +3181,7 @@ function cmdReleaseFinalize(argv) {
       if (seenRed) { skipped.push({ tag: c.tag, state: 'needs-new-candidate', detail: `trunk-green: trunk went red at ${seenRed}, inside its own test period (seen judging a newer candidate)`, endsAt: p.endsAt }); continue; }
       const e = judge(c, { kind: 'candidate', candidate: c, superseded: [], detail: `${c.tag} at ${shortSha(c.sha)}, cut ${c.cutAt} (--auto: judged on its own clock)` });
       evals.push(e);
+      if (e.verdict.state === 'candidate-ready') readyByVersion.set(c.version, c);
       if (e.trunk && Array.isArray(e.trunk.redAt)) knownRed.push(...e.trunk.redAt);
       if (e.verdict.state === 'finalized' || e.verdict.state === 'held' || evals.length >= MAX_JUDGED) break;
     }
@@ -3166,8 +3253,10 @@ function cmdReleaseFinalize(argv) {
     // The newest candidate is announced on its version's issue — on --auto with its own clock.
     const tNew = version0 ? trackings.get(version0) : null;
     if (newest && tNew && tNew.number) {
-      const pNew = releaseFinalize.periodVerdict({ cutAt: newest.cutAt, trackingCreatedAt: tNew.createdAt, testPeriodDays: policy.effective.testPeriodDays, now });
-      comment(tNew.number, { candidate: newest.tag }, pNew.days === 0
+      const pNew = releaseFinalize.periodVerdict({ cutAt: newest.cutAt, trackingCreatedAt: tNew.createdAt, testPeriodDays: releaseFinalize.testPeriodDaysFor(newest.version, policy.effective.testPeriodDays), now });
+      comment(tNew.number, { candidate: newest.tag }, releaseFinalize.isFirstStableVersion(newest.version)
+        ? `Candidate **${newest.tag}** (\`${shortSha(newest.sha)}\`) picked up — its test period runs ${pNew.start} → ${pNew.endsAt}. ${newest.version}: the recorded decision sets the version, and the final tag is handed to a person — never tagged by \`--auto\`.`
+        : pNew.days === 0
         ? `Candidate **${newest.tag}** (\`${shortSha(newest.sha)}\`) picked up — no test period on this repo (\`release.test-period: 0d\`, #549): the human's finalize is the test.`
         : ownClock
         ? `Candidate **${newest.tag}** (\`${shortSha(newest.sha)}\`) picked up — its own test period runs ${pNew.start} → ${pNew.endsAt}. A newer candidate does not restart an older one's clock: the newest candidate clean for its own period is finalized (\`--auto\`).`
@@ -3176,7 +3265,7 @@ function cmdReleaseFinalize(argv) {
     if (cand && tracking && tracking.number) {
       if (verdict.state === 'candidate-ready') {
         comment(tracking.number, { state: 'candidate-ready', candidate: cand.tag },
-          `**${cand.tag} is ready.** The final tag is a human act on this repo — the one command, run by a human:\n\n\`\`\`sh\n${verdict.handoff}\n\`\`\``);
+          `**${cand.tag} is ready.** The final tag is a human act on this repo${releaseFinalize.isFirstStableVersion(cand.version) ? ` — the recorded decision sets ${cand.version}, never the tag` : ''} — the one command, run by a human:\n\n\`\`\`sh\n${verdict.handoff}\n\`\`\``);
       }
       if (tagged) {
         comment(tracking.number, { state: 'finalized', tag: cand.version }, `**${cand.version}** tagged final on \`${shortSha(cand.sha)}\` (from ${cand.tag}).${verdict.early ? `\n\nEarly final: ${releaseFinalize.earlyLine(verdict.early)}.` : ''}`);
@@ -3214,11 +3303,14 @@ function cmdReleaseFinalize(argv) {
   // workflow prints, so "no final" never has to be reconstructed from a checklist.
   const why = releaseFinalize.whyNoFinal({ state: verdict.state, candidate: cand, checks: verdict.checks, period, skipped: walk ? skipped : [], now });
   if (opts.json) {
+    const versionForPeriod = cand ? cand.version : (newest ? newest.version : version0);
     print(JSON.stringify({
-      repo: shortRepo(repoAbs), row: policy.derived.row, route: policy.effective.route, final: policy.effective.final, testPeriodDays: policy.effective.testPeriodDays,
+      repo: shortRepo(repoAbs), row: policy.derived.row, route: policy.effective.route, final: policy.effective.final,
+      testPeriodDays: releaseFinalize.testPeriodDaysFor(versionForPeriod, policy.effective.testPeriodDays),
       lastFinal, dry: !!opts.dry, auto: !!opts.auto, candidate: cand, tracking: trackingOut,
       periodStart: period ? period.start : null, periodEndsAt: period ? period.endsAt : null,
       state: verdict.state, tagged, finalTag: verdict.finalTag, checks: verdict.checks, handoff: verdict.handoff,
+      versionDecision: verdict.versionDecision || null,
       skipped: walk ? skipped : undefined, why, next: why ? why.next : null, announced, grant: verdict.grant || null, early: verdict.early || null, channel,
       published,
     }, null, 2));

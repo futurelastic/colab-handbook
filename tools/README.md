@@ -1253,7 +1253,7 @@ them), and any one failing refuses the cut:
 |---|---|
 | `release-policy` | the rung row + the `release:` block leave candidates off, or the block is invalid — `tools/lib/release-policy.js`, the audit's own reading |
 | `prerelease-trigger` | a deploy workflow's tag trigger matches `v1.2.0-rc.1` — `tools/lib/workflow-triggers.js`, the audit's own check (#332), either severity |
-| `version` | no bump is owed, a major is (a breaking change on ≥1.0, `--bump major`, the 0.x → 1.0.0 step), there is no final tag yet, or the version is already final |
+| `version` | no bump is owed, a major is (a breaking change on ≥1.0, `--bump major`, the 0.x → 1.0.0 step unless a live `release.first-stable` decision sets it), there is no final tag yet, or the version is already final |
 | `already-candidate` | the commit already carries a candidate of that version. Under `--auto` a **no-op** (#443): main's head already being a candidate is the guarantee holding, so the daily schedule and a CI re-run are safe |
 | `ci-green` | §6 condition 1: not every run at the commit finished with one success — `colab ship`'s whole-sha check |
 | `full-suite` | §6 condition 2: some workflow that ran at the commit has no successful run (a cancelled-only workflow never ran its tests; `ci-green` alone reads that as green) |
@@ -1327,9 +1327,16 @@ patch, feat → minor, a breaking change → minor pre-1.0 and a refusal from 1.
 override it to patch or minor with a `--reason`; the chosen bump, the override and every condition's
 detail are recorded in the annotated tag's message. The tag is pushed to origin; if the push fails
 the local tag is deleted again, so a refusal or a failure never leaves a candidate behind.
-**Accepted, not built (#869):** the owner of a repo will be able to decide the step from `0.x` to `1.0.0`,
-once per repo and on record; the candidate and the final keep all their checks
-([ADR 869](../docs/adr/869-first-stable-version-is-decided.md)).
+**The step from `0.x` to `1.0.0` is a recorded decision (#869).** The repo owner records a
+decision issue whose body carries exactly one `First stable version: v1.0.0` line and names its
+number in `release.first-stable: <N>`. While the record is live — `decision-recorded` label, a
+live trusted `⚖ Decision recorded` comment, not reopened — a `0.x` repo's next cut is
+`v1.0.0-rc.N` on every route that cuts candidates, with the same checks (a breaking change still
+needs `MIGRATION.md` for `v1.0.0`); on `library-fast` the cut makes a candidate for this one
+version. Without a live decision (or with an unread or reopened one) the `0.x` → `1.0.0` step is
+refused. The `v1.0.0` final is never automatic on any route: `release finalize` stops at
+`candidate-ready` and hands over the human command. A tag or final at `1.0.0` or above spends the
+decision. See [ADR 869](../docs/adr/869-first-stable-version-is-decided.md).
 
 **Every cut publishes its GitHub pre-release** (#443) — before, only the release workflow's own
 publish step made one, so a `release cut` run by hand left a bare tag with no release page. The
@@ -1363,11 +1370,12 @@ stays skipped. `already-final` replaces `already-candidate` (a head already fina
 `release-hold` is checked; nothing else from `deploy-tag-fast` below applies. On
 `release.version-source: manifest` (the route's default) the version is the manifest's
 (`decideManifestVersion`): equal to the last final is a **no-op**, never a stall; lower, a
-pre-release, manifests that disagree, `0.x` → `1.0.0` (a human tags it), a major without its
-`MIGRATION.md` section, or a breaking signal the bump under-declares (a major from 1.0, a minor below)
-**refuses**; `--bump` has nothing to override there. No manifest stating a version, or
-`version-source: tag`, computes the bump as for a candidate. A `final: human` narrowing makes every
-final a human act, and `release-policy` says so by route name.
+pre-release, manifests that disagree, `0.x` → `1.0.0` without a live `release.first-stable`
+decision (with one, the cut makes a `v1.0.0-rc.N` candidate and the final is a person's go), a
+major without its `MIGRATION.md` section, or a breaking signal the bump under-declares (a major
+from 1.0, a minor below) **refuses**; `--bump` has nothing to override there. No manifest stating
+a version, or `version-source: tag`, computes the bump as for a candidate. A `final: human`
+narrowing makes every final a human act, and `release-policy` says so by route name.
 
 **Route `deploy-tag-fast` — the cut is the final (#446).** On a `deploy: tag` repo that declares
 `release.route: deploy-tag-fast` with the operator's grant and a health gate
@@ -1473,7 +1481,8 @@ daemon: every run re-measures from git and GitHub, and the decision is `tools/li
 | `final-grant` | #441: the decision issue `release.final-grant` names still carries a recorded, trusted, not-reopened ruling (`decision-recorded` label + live `⚖ Decision recorded` comment) | granted `deploy-tag` only; reported — failing takes the automatic final away (→ `candidate-ready`) |
 | `migration-grant` | #441: no migration file (any, destructive or not) since the last final, or a live migration grant on the version's tracking issue bound to `vX.Y.Z` (`COLAB_HUMAN=1 colab migration-grant <tracking> --branch vX.Y.Z`) | granted `deploy-tag` only; reported — failing takes the automatic final away (→ `candidate-ready`) |
 | `early-final` | #627, present only with `--early`: the human bar is met, the final is automatic by the row (not by `final-grant`), and the candidate is the newest open one. Its detail says how much of the period had elapsed | always, when `--early` is passed |
-| `human` | human-final row only (and an early final): `COLAB_HUMAN=1` + `--answered-by` + `--tag` (the `adopt` gate's precedent) | reported; absent → `candidate-ready` |
+| `first-stable` | #869, present only for a `v1.0.0` candidate: the decision issue `release.first-stable` names still carries a live, trusted, not-reopened record whose body has exactly one `First stable version: v1.0.0` line. A withdrawn record leaves its `v1.0.0` candidates out of the open set; an unread one refuses the run | always for a `v1.0.0` candidate |
+| `human` | human-final row, every route for a `v1.0.0` candidate (#869), and an early final: `COLAB_HUMAN=1` + `--answered-by` + `--tag` (the `adopt` gate's precedent) | reported; absent → `candidate-ready` |
 
 The human bar never overrides a hold — on a human-final row the period is informational, also for an
 older `--tag` candidate it names (#866), and `release: test-period: 0d` declares none (#549). Where it is met, the final's
@@ -1481,6 +1490,15 @@ annotated message records who answered. On a granted `deploy-tag` repo (#441) th
 only while both grant checks pass; the tag message then names the grant and its decision issue
 (`Automatic final granted by: …`), and `--json` carries it as `grant: {issue, ruledBy}`. A human bar
 there takes the human path, never the grant's.
+
+**A `v1.0.0` candidate is always handed to a person (#869).** A live `release.first-stable` decision
+sets the version to `v1.0.0`, never the final. On an automatic route the candidate still runs its
+test period (3 days on `library-fast` too) and `trunk-green`; once it is clean `release finalize`
+ends at `candidate-ready` with the handoff `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N
+--answered-by "<your name>"`, even under `--auto`. On `deploy-tag` the human bar is as it always was.
+The tag message adds `Version decided by: release.first-stable -> decision #N, ruled by …`. A
+reopened or deleted decision leaves open `v1.0.0-rc.N` candidates unfinalized (listed in `skipped`);
+a tag at or above `1.0.0` spends the decision.
 
 **An early human final (#627).** On an automatic-final row the period floor binds the machine, not a
 person who answers for the release. `--early`, with the whole human bar (`COLAB_HUMAN=1` + `--tag`

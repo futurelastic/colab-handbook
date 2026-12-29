@@ -116,11 +116,51 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 and no regression against the candidate is open.** "Trunk" here is both `main`, where
 candidates are cut, and the `trunk:` branch where that is a different one (`trunk: dev`,
 #437). It matters only on a route whose final
-is automatic (`rapid-app`, `public-tool`); `library-fast` and `deploy-tag-fast` have none. A route may lengthen it, never shorten it — save that a repo whose final is a human act may declare `test-period: 0d`, no period at all, since the human's finalize is the test (#549). A human vetoes by holding the candidate during it; a held candidate is not finalized. A human final may name **any open candidate, not only the newest** (`--tag`). Where the final is a person's act, their yes counts for the older candidate it names — also before its test period ends: the period is reported, not required, while trunk must still be green from the start of its window up to the final, and the verdict names the newer open candidates and how many commits on `main` the final leaves out (#866, [ADR 866](../../docs/adr/866-a-persons-yes-names-its-candidate.md)). On an automatic-final row an older one is still finalized only once its **own** test period elapsed clean — its own window, read exactly as the automatic walk reads it (#548). Either way a release never needs trunk to stop merging; the newer candidates stay open for the next version, and a version's record closes as superseded only once a final above it is tagged. **The floor binds the machine, not a person who answers for the release (#627).** On a route whose final is automatic (`rapid-app`, `public-tool`), a human may finalize the **newest** candidate before its period elapses — the human bar plus an explicit early flag (`COLAB_HUMAN=1 colab release finalize --tag <rc> --answered-by <name> --early`). Only the period is lifted: trunk must have stayed green over the part of the window that has elapsed, and every other condition applies unchanged — no open regression, no `release-hold`, schema-additive, on-trunk. The tag message, the tracking issue and every "Released in" comment record the early final: who answered, and how much of the period had elapsed. The automatic walk still waits the full period, and nothing an agent sets alone shortens it. **What publishes an early final** (or any final a person tags): the run that tags it publishes its Release page itself, marked latest, notes built like an automatic final's (the grouped summary plus GitHub's generated notes, #803, #813), on GitHub as on a forge — a person's final has no run to publish it, and `release-auto.yml`'s downloads sweep exits at "No downloads: block" before it looks, so a repo needs no `downloads:` block to get the page; a page another publisher already made is left as it is (and a create that races one is the same skip), and a failure is reported with the by-hand command, never an undo of the final. The next daily run (or a dispatch) of [`release-auto.yml`](../../templates/release-auto.yml) still sweeps it — onto npm `latest` when npm's is older (#612), and, on a repo declaring `downloads:`, to its build and downloads jobs when the site's `latest.json` is older (#669, [`docs/downloads.md`](../../docs/downloads.md#which-finals-reach-the-site--every-one-a-persons-too-669)). Routes whose final is already a human act (`deploy-tag`, including one automatic only by an operator's grant) are unchanged — the period does not bind their human final in the first place.
+is automatic (`rapid-app`, `public-tool`); `library-fast` and `deploy-tag-fast` have none — save a `v1.0.0` candidate on `library-fast`, which runs the default 3-day period when `release.first-stable` is live (#869). A route may lengthen it, never shorten it — save that a repo whose final is a human act may declare `test-period: 0d`, no period at all, since the human's finalize is the test (#549). A human vetoes by holding the candidate during it; a held candidate is not finalized. A human final may name **any open candidate, not only the newest** (`--tag`). Where the final is a person's act, their yes counts for the older candidate it names — also before its test period ends: the period is reported, not required, while trunk must still be green from the start of its window up to the final, and the verdict names the newer open candidates and how many commits on `main` the final leaves out (#866, [ADR 866](../../docs/adr/866-a-persons-yes-names-its-candidate.md)). On an automatic-final row an older one is still finalized only once its **own** test period elapsed clean — its own window, read exactly as the automatic walk reads it (#548). Either way a release never needs trunk to stop merging; the newer candidates stay open for the next version, and a version's record closes as superseded only once a final above it is tagged. **The floor binds the machine, not a person who answers for the release (#627).** On a route whose final is automatic (`rapid-app`, `public-tool`), a human may finalize the **newest** candidate before its period elapses — the human bar plus an explicit early flag (`COLAB_HUMAN=1 colab release finalize --tag <rc> --answered-by <name> --early`). Only the period is lifted: trunk must have stayed green over the part of the window that has elapsed, and every other condition applies unchanged — no open regression, no `release-hold`, schema-additive, on-trunk. The tag message, the tracking issue and every "Released in" comment record the early final: who answered, and how much of the period had elapsed. The automatic walk still waits the full period, and nothing an agent sets alone shortens it. **What publishes an early final** (or any final a person tags): the run that tags it publishes its Release page itself, marked latest, notes built like an automatic final's (the grouped summary plus GitHub's generated notes, #803, #813), on GitHub as on a forge — a person's final has no run to publish it, and `release-auto.yml`'s downloads sweep exits at "No downloads: block" before it looks, so a repo needs no `downloads:` block to get the page; a page another publisher already made is left as it is (and a create that races one is the same skip), and a failure is reported with the by-hand command, never an undo of the final. The next daily run (or a dispatch) of [`release-auto.yml`](../../templates/release-auto.yml) still sweeps it — onto npm `latest` when npm's is older (#612), and, on a repo declaring `downloads:`, to its build and downloads jobs when the site's `latest.json` is older (#669, [`docs/downloads.md`](../../docs/downloads.md#which-finals-reach-the-site--every-one-a-persons-too-669)). Routes whose final is already a human act (`deploy-tag`, including one automatic only by an operator's grant) are unchanged — the period does not bind their human final in the first place.
 **Finalizing re-checks every condition above at the moment it runs** — a candidate that
 was clean when cut and is not now stays a candidate. Where the final tag is a human act,
 the agent's work ends with the candidate, its release notes, and the one click — number
 pre-filled — that finalizes it.
+
+## The first stable version — `release.first-stable` (#869)
+
+The rule: [CONVENTIONS.md §6, Versioning](../../CONVENTIONS.md#6-releases) and
+[`project.schema.md`](../../project.schema.md#release--the-release-contract). Every version number
+is computed except the one fixed step from `0.x` to `v1.0.0`, which a repo owner may decide on the
+record ([ADR 869](../../docs/adr/869-first-stable-version-is-decided.md)).
+
+- **Recording it.** Open a decision issue whose body carries exactly one
+  `First stable version: v1.0.0` line, record it with the normal decision label and a live trusted
+  `⚖ Decision recorded` comment, and name its number in `project.yml`: `release.first-stable: 123`.
+  The key is valid only where the cut makes a candidate: `public-tool`, `rapid-app`, `deploy-tag`,
+  and `library-fast` with `final: auto`. On `deploy-tag-fast`, `none`, `live`, `candidates: off`,
+  and `library-fast` with `final: human` it is a **failure**.
+- **What it does.** While the record is live — not reopened, not deleted, readable — a `0.x` repo's
+  next cut is `v1.0.0-rc.N` on every route that cuts candidates; on `library-fast` that one version
+  makes a candidate instead of tagging the final. The candidate carries every usual check, including
+  the 3-day test period on `library-fast` and `MIGRATION.md`'s `v1.0.0` section with its measured
+  cost when a breaking change is present. `colab release cut --json` and `colab release finalize
+  --json` carry `versionDecision: {issue, ruledBy}`; the tag message records
+  `Version decided by: release.first-stable -> decision #N, ruled by …`.
+- **The final is always a person's go.** Every route stops at `candidate-ready` once the candidate
+  is clean and hands over `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by
+  "<your name>"`; `--auto` never finalizes `v1.0.0`. On `deploy-tag` the human bar is as it always
+  was.
+- **Without a live record.** A `0.x` → `v1.0.0` cut refuses (`release-policy`), an audit fails
+  (`release.first-stable #N has no resolvable first stable version — <detail>`, skipped as not
+  checked under `--offline`), and an existing `v1.0.0-rc.N` candidate is left unfinalized: withdrawn
+  candidates are left out of the open set (listed in `skipped`), an unread record refuses the run, and
+  a reopened or deleted decision after `rc.1` stops the cut from computing `v1.0.0` (it refuses or
+  resumes `0.x`) while earlier `0.x` candidates finalize as before. Deleting the line or the key, or
+  `colab decision <N> --reopen`, revokes it.
+- **Spent.** Once a final or any tag at or above `1.0.0` exists, the decision is spent and the
+  computed bump resumes.
+- **Never by an agent.** An agent never records the decision or gives the final go; it may run the
+  cut once the record is live and relays the handoff.
+- **Rollout.** An older CLI rejects the unknown `release.first-stable` key, so the key lands only
+  once the handbook reference carries this change. A library whose publish workflow runs on any
+  `v*` tag could publish `v1.0.0-rc.N` on a hand cut. A repo without `trust-humans` treats
+  write-access accounts as human, the same limit as `final-grant`.
 
 ## The release workflow — a trigger runs it
 
