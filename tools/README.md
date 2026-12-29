@@ -1327,6 +1327,9 @@ patch, feat → minor, a breaking change → minor pre-1.0 and a refusal from 1.
 override it to patch or minor with a `--reason`; the chosen bump, the override and every condition's
 detail are recorded in the annotated tag's message. The tag is pushed to origin; if the push fails
 the local tag is deleted again, so a refusal or a failure never leaves a candidate behind.
+**Accepted, not built (#869):** the owner of a repo will be able to decide the step from `0.x` to `1.0.0`,
+once per repo and on record; the candidate and the final keep all their checks
+([ADR 869](../docs/adr/869-first-stable-version-is-decided.md)).
 
 **Every cut publishes its GitHub pre-release** (#443) — before, only the release workflow's own
 publish step made one, so a `release cut` run by hand left a bare tag with no release page. The
