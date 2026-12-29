@@ -93,8 +93,8 @@ The hard set is short:
 | Evidence on the issue | `colab close` refuses an issue with no evidence comment |
 | Publication guards | the secret-scan and identity-scan pre-commit hooks; the npm pack allowlist |
 
-The rest of `colab ship`'s preconditions (trunk CI green and its cure rule and ci-grant
-doors, core-path review), the place-claim and `writes: isolated` refusals, and a few
+The rest of `colab ship`'s preconditions (trunk CI green and its cure rule, ci-grant and
+documentation-only doors, core-path review), the place-claim and `writes: isolated` refusals, and a few
 `colab adopt` refusals are gated too, and each is marked where it is stated. An older marker,
 `**[Hard — gate: …]**`, names the command that refuses; it passes until its section is
 rewritten. How a rule is enforced moves with the tool that enforces it: the `colab` CLI's
@@ -521,7 +521,7 @@ Why, with the measurement: [ADR 345](docs/adr/345-docs-only-autonomy-exception-r
 - any symlink change;
 - an empty diff.
 
-**[Hard C2.autonomy.01 — refuse: using the docs-only exception to skip any precondition other than the autonomy gate]** The exception relaxes the autonomy gate and only that gate: grade, trunk CI, migrations, writes, claims and the push stay as they are, and it grants nothing past the trunk merge, so promotion, deploys and tags stay human. Nothing widens the allowlist: no field, flag or variable can add to it, and widening it is a reviewed handbook change. Where the lists are silent the exclusions read at the strict end. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
+**[Hard C2.autonomy.01 — refuse: using the docs-only exception to skip any precondition other than the autonomy gate]** The exception relaxes the autonomy gate and only that gate: grade, trunk CI, migrations, writes, claims and the push stay as they are, and it grants nothing past the trunk merge, so promotion, deploys and tags stay human. The #867 documentation-only door is a separate rule and does not widen this exception. Nothing widens the allowlist: no field, flag or variable can add to it, and widening it is a reviewed handbook change. Where the lists are silent the exclusions read at the strict end. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 ### Autonomy — the tuning-only class (#561)
 
@@ -876,9 +876,8 @@ by grouping on these prefixes. A commit with no prefix is invisible in release n
   `(#N)` — GitHub auto-closes only on the keyword. Why: [ADR 539](docs/adr/539-branches-and-commits-rationale.md).
 - **Before merging to trunk, trunk's CI must have run at its head commit and be green there** —
   invariants 1 and 2 of [the CI contract](#what-ship-reads--the-ci-contract-607); a genuinely red
-  trunk takes only its fix, through the *Red-trunk exemption* or the *Cure rule* below. How the CLI
-  reads that verdict (which runs count, the newest run per workflow, cancelled runs, the bounded
-  wait): [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#trunk-ci--by-commit-not-by-recency).
+  trunk takes only its fix, through the *Red-trunk exemption* or *Cure rule*, or a
+  [documentation-only landing](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867) (#867). How the CLI reads that verdict (which runs count, the newest run per workflow, cancelled runs, the bounded wait): [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#trunk-ci--by-commit-not-by-recency).
 
 **The landing contract (#638).** Whatever tooling a repo uses, landing a branch on trunk keeps these
 rules. How this repo's CLI carries them out — the squash it composes, the close gates and the doors
@@ -931,7 +930,7 @@ classes, the bounded wait, the one re-run) is the CLI's:
 
 A change that touches only documentation does not wait for CI — an exception to
 invariant 3 of [the CI contract](#what-ship-reads--the-ci-contract-607). Which paths count, and
-how the CLI decides: [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#docs-only--no-ci-wait-606).
+how the CLI decides: [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#docs-only--no-ci-wait-606). **Documentation has its own line to trunk (#867, owner ruling 2026-12-29):** a documentation-only branch with a clean secret scan lands over a red trunk without a cure or grant, and the landing is not a cure; a docs-only range since the last final also cuts no release. How: [`red-trunk.md`](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867), [`releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867).
 
 ### Who may touch a branch — the coordinator never edits implementer work (#409)
 
@@ -1107,7 +1106,7 @@ disposition marker, the decision record and the grants — is documented with th
    asks again because time has passed.
 9. **[Hard C5.contract.09 — refuse: landing a migration that carries no valid grant]**
    Some acts only a person decides: landing a migration (or a declared reviewer, where the repo opts
-   in), landing onto a red trunk without a proven cure (or a declared release-only red), a promotion or a final that deploys,
+   in), landing onto a red trunk outside a door that opens for it (a cure, a documentation-only landing under #867, a declared release-only red, or a valid grant), a promotion or a final that deploys,
    production access, credentials, and destructive or non-undoable operations. A grant is bound to
    one branch and expires with its issue, an agent never mints one, and "a person is behind this" is
    transcribed from that person in a live conversation, never inferred.
@@ -1525,8 +1524,7 @@ accepted issue for it, or a re-run in flight, must exist. How triage and the CLI
 
 #### Red-trunk exemption — the one-shot door through trunk-CI-green (#105)
 
-Onto a red trunk only its fix lands (invariant 1 of
-[the CI contract](#what-ship-reads--the-ci-contract-607)). One door is a recorded grant, bound to
+Onto a red trunk only its fix lands (invariant 1 of [the CI contract](#what-ship-reads--the-ci-contract-607)), or a documentation-only change under the [documentation-only door](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867). One door is a recorded grant, bound to
 one branch and the red commit, given by a person or — where a repo opts in with
 [`ci-grant`](project.schema.md#ci-grant--optional) — by a reviewer. The mechanics:
 [`tools/docs/red-trunk.md`](tools/docs/red-trunk.md#red-trunk-exemption--the-one-shot-door-through-trunk-ci-green-105).
@@ -1561,7 +1559,7 @@ these rules, whatever tool runs it:
   trunk only where the repo granted it that autonomy, or where the landing route itself measures the
   change as documentation only, and under the same gates as any other caller. A red trunk with no
   proven cure and no valid grant is human-gated, not self-clearing: the driver parks, says so once and
-  stops, and never mints a grant.
+  stops, and never mints a grant — save a documentation-only change the #867 door admits, which asks for neither and is still not a cure.
 - **[Hard C5c.drivers.36 — refuse: a driver promoting or tagging outside the release routes]** It
   never promotes and never tags, except the release workflow's two route commands, each of which
   refuses on any failed condition; a refusal is the run's whole output, never a reason to retry around
@@ -2091,6 +2089,7 @@ channels, publishing and deploys — is documented with the CLI, in
    and only by the release step.
 8. Every tag gets a release summary grouped by commit type, owed even when the release automation
    cannot run; and the gap between merged and released is measured, never noticed by eye.
+9. A range since the last final that holds only documentation cuts nothing — no candidate, no version — on every route; the next change that is not documentation cuts as usual (documentation commits in its notes), and a manual cut with an explicit bump and reason still works. How: [`tools/docs/releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867) (#867).
 
 **Versioning** — SemVer. Patch for fixes, minor for features, major for breaking changes.
 Pre-1.0 repos use `v0.x.y`, treating minor as "meaningful increment".
@@ -2170,10 +2169,10 @@ trunk moves, updating the CI triggers is part of the move, and the audit checks 
 **The handbook holds a CI contract, not a CI.** What a repo's CI runs, and on which runners, is
 the repo's business; these four invariants hold whatever it runs (#635):
 
-1. **[Hard C7.contract.01 — refuse: a merge onto a red trunk unless the change is that red's fix, or the red is only on declared release-only checks whose paths it does not touch]**
+1. **[Hard C7.contract.01 — refuse: a merge onto a red trunk unless the change is that red's fix, a documentation-only change whose secret check is clean, or the red is only on declared release-only checks whose paths it does not touch]**
    Never merge onto a red trunk; only its fix lands
    ([*Red-trunk exemption*](#red-trunk-exemption--the-one-shot-door-through-trunk-ci-green-105),
-   [*Cure rule*](#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)) — or, where the
+   [*Cure rule*](#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)) — or a documentation-only change under the [documentation-only door](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867) (#867, not a cure), or, where the
    red is only on checks the owner declared release-only, a branch that touches none of their paths
    ([*Release-only checks*](#release-only-checks--a-red-only-a-release-reads-736)).
 2. **[Hard C7.contract.02 — refuse: a CI result read from any commit other than the one judged]**

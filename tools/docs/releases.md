@@ -80,6 +80,24 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 4. **[Hard — gate: colab release cut refuses]** **Switch dependencies are satisfied**
    ([*Switched epics*](../../CONVENTIONS.md#switched-epics--concurrent-unfinished-features-336), rule 3).
 
+## Documentation-only ranges cut nothing (#867)
+
+The rule: [CONVENTIONS.md §6](../../CONVENTIONS.md#6-releases), item 9 of the release contract.
+**⚖ Ruled by the repo owner, 2026-12-29 ([#867](https://github.com/futurelastic/colab-handbook/issues/867)).**
+Documentation has its own line to trunk; a release is cut for code. When `colab release cut --auto`
+measures the range since the last final as documentation only — using the same #606 classification,
+narrowed by `ci-docs-skip` and widened by `docs-only-paths` — every route cuts nothing: no candidate,
+no version, no tag. The verdict is `docsOnly` on the candidate route and on `library-fast` (manifest
+version source); `--auto` refuses `--bump` as before. `--dry` and the real cut print the no-op line
+naming the documentation-only range, and JSON carries `noop: true, docsOnly: true`.
+
+The next change that is not documentation cuts as usual, and its notes include the documentation
+commits (`docs` is a commit type; `buildReleaseNotes` reads the whole range). A manual cut with an
+explicit `--bump` and reason still works on a documentation-only range. A documentation-only landing
+over a red trunk (#867) is not a cure: trunk still reads red, so its release cut still refuses until
+a real cure lands. How ship measures the range: `tools/lib/release-cut.js` `docsOnlyRangeVerdict`,
+`decideAutoVersion` and `decide`; the range classification is `tools/lib/docs-only.js` `rangeDocsOnly`.
+
 ## The test period, and finalizing
 
 The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-releases). (items 2 and 3)

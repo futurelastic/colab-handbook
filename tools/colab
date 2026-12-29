@@ -2246,7 +2246,15 @@ function measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trun
   const signals = releaseCut.autoSignals({ cc, guard, exports, switchRemovals });
   if (switchesUnread) { signals.unread.push(switchesUnread); signals.lines.push(`switches: UNREAD — ${switchesUnread}`); }
   const migrationText = at(sha, releaseCut.MIGRATION_FILE);
-  return { signals, migration: (v) => releaseCut.parseMigrationSection(migrationText, v) };
+  // #867: the range since the last final is classified with the same #606 rule ship uses (the
+  // `ci-docs-skip` narrowing and `docs-only-paths` widening included). A docs-only range cuts
+  // nothing; an unreadable diff or no final tag is not docs-only, so the cut refuses as before.
+  const setting = docsOnly.parseCiDocsSkip(doc);
+  const declared = docsOnly.parseDocsOnlyPaths(doc);
+  const docsOnlyRange = lastFinal && sha && setting.on
+    ? docsOnly.rangeDocsOnly(git, repoAbs, lastFinal, sha, { exclude: setting.exclude, include: declared.include })
+    : { docsOnly: false, files: 0, paths: [], offenders: [], reason: setting.on ? 'no final tag yet' : setting.reason };
+  return { signals, migration: (v) => releaseCut.parseMigrationSection(migrationText, v), docsOnly: docsOnlyRange };
 }
 
 /** #446: every final `vX.Y.Z` tag as [{ name, date }] — what release.final-spacing counts. A human's final counts too. #617: only the push remote's (`onlyTags`). */
@@ -2272,7 +2280,7 @@ function measureFastRoute(repoAbs, { policy, remote, issues, lastFinal, tags, au
   const holds = releaseCut.holdsVerdict(issues);
   let tracking = null;
   let grant = null;
-  const v = auto ? releaseCut.decideAutoVersion({ lastFinal, signals: auto.signals, migration: auto.migration, tags }) : null;
+  const v = auto ? releaseCut.decideAutoVersion({ lastFinal, signals: auto.signals, migration: auto.migration, tags, docsOnly: auto.docsOnly || null }) : null;
   if (v && v.ok && issues) {
     const open = issues.filter((i) => String(i.state || '').toUpperCase() === 'OPEN' && releaseFinalize.parseReleaseMarker(i.body) === v.version);
     if (open.length) tracking = { number: open[0].number };
@@ -2421,9 +2429,9 @@ function releaseCutRun(argv) {
 
   let auto = null; // #422
   if (opts.auto) {
-    const { signals, migration } = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk });
+    const { signals, migration, docsOnly: docsOnlyRange } = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk });
     const cadence = releaseCut.cadenceVerdict({ candidates: cutCandidates(repoAbs, remoteTags), perDay: policy.effective.candidatesPerDay, now: new Date().toISOString() });
-    auto = { signals, migration, cadence, promotion: offTrunk ? measurePromotion(repoAbs, { sha, trunk, remote, fetched: trunkFetch }) : null };
+    auto = { signals, migration, docsOnly: docsOnlyRange, cadence, promotion: offTrunk ? measurePromotion(repoAbs, { sha, trunk, remote, fetched: trunkFetch }) : null };
   }
 
   // #446: route deploy-tag-fast — the grant, the human veto, the migration gate and the spacing are
@@ -2579,7 +2587,7 @@ function releaseCutRun(argv) {
   if (opts.json) {
     process.stdout.write(JSON.stringify({
       repo: shortRepo(repoAbs), sha, ...(sha !== head ? { head } : {}), ...(offTrunk ? { trunk } : {}), lastFinal, suggestion, dry: !!opts.dry, auto: !!opts.auto,
-      ok: verdict.ok, noop: !!verdict.noop, standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
+      ok: verdict.ok, noop: !!verdict.noop, ...(verdict.docsOnly ? { docsOnly: true } : {}), standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
       // #849: when the spacing alone holds the cut, the moment it ends — the release workflow waits it out.
       heldUntil: verdict.heldUntil || null,
       overridden: verdict.overridden, signals: verdict.signals ? verdict.signals.lines : null, checks: verdict.checks,
@@ -2601,7 +2609,8 @@ function releaseCutRun(argv) {
   for (const c of verdict.checks) print(`  ${c.checked === false ? '·' : c.ok ? '✓' : '✗'} ${c.condition.padEnd(width)}  ${c.detail}`);
   print('');
   if (verdict.noop) {
-    print(fast
+    if (verdict.docsOnly) print('· no-op — documentation-only range since the last final: nothing is cut (no candidate, no version); the next change that is not documentation cuts as usual.');
+    else print(fast
       ? '· no-op — nothing owed, inside release.final-spacing, or main\'s head already carries a final; nothing tagged.'
       : library
         ? '· no-op — nothing owed (the manifest still says the last final), or main\'s head already carries a final; nothing tagged.'
@@ -13266,11 +13275,11 @@ function shipCiCheck(repoAbs, gh, target, trunk, grantThunk, cureThunk, branch =
   // so neither the cure rule nor a ci-grant nor the release-only door was ever asked.
   const forge = !!forgeCi(repoAbs);
   const nw = forge ? null : noWorkflowTrunkDoor(repoAbs, r, target, trunk, branch, docsOnlyThunk);
-  if (nw && nw.ok) return { name, ...nw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null };
+  if (nw && nw.ok) return { name, ...nw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null, docsOnlyRedTrunkVerdict: null };
   // #826: after #482/#711 (an answer they did not need is neither used nor spent), and ahead of trunk's
   // grace window — a trunk that defines no CI never draws a run.
   const nc = noChecksThunk ? noChecksThunk(r) : null;
-  if (nc && nc.ok) return { name, ok: true, class: null, detail: nc.detail, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null, noChecksVerdict: nc };
+  if (nc && nc.ok) return { name, ok: true, class: null, detail: nc.detail, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null, docsOnlyRedTrunkVerdict: null, noChecksVerdict: nc };
   const shut = (res) => (!nc ? res : { ...res, noChecksVerdict: nc, ...(res.ok ? {} : {
     class: nc.class === SELF_CLEARING ? SELF_CLEARING : res.class,
     detail: `${res.detail}; the no-checks door (#826) stayed shut: ${nc.reason}` }) });
@@ -13279,7 +13288,7 @@ function shipCiCheck(repoAbs, gh, target, trunk, grantThunk, cureThunk, branch =
   // #736: the release-only door is built here, not passed in — it needs only the branch, so every
   // caller (the table, --dry, B1) gets it without a new parameter, and a call with no branch never does.
   const releaseOnlyThunk = branch ? (redSha) => shipReleaseOnly(repoAbs, target, trunk, redSha, branch) : null;
-  return shut(applyRedTrunkExemptions({ name, ...r.verdict }, target, trunk, r.run.sha, grantThunk, cureThunk, releaseOnlyThunk));
+  return shut(applyRedTrunkExemptions({ name, ...r.verdict }, target, trunk, r.run.sha, grantThunk, cureThunk, releaseOnlyThunk, docsOnlyThunk));
 }
 
 /**
@@ -13945,7 +13954,10 @@ function shipDocsOnlyCi(repoAbs, doc, target, branch) {
 function docsOnlyEvidence(dc, ci) {
   if (!dc || !dc.applies) return '';
   const tip = ci && ci.docsOnlyTip;
-  const read = tip ? ` — trunk CI read at ${shortSha(tip.read)}, the newest code commit below the docs-only tip ${shortSha(tip.tip)}` : ' — trunk CI read at its tip';
+  const red = ci && ci.docsOnlyRedTrunkVerdict && ci.docsOnlyRedTrunkVerdict.ok ? ci.docsOnlyRedTrunkVerdict : null;
+  const read = red
+    ? ` — trunk was red at ${shortSha(red.redSha)}; the landing is not a cure and trunk still reads red`
+    : (tip ? ` — trunk CI read at ${shortSha(tip.read)}, the newest code commit below the docs-only tip ${shortSha(tip.tip)}` : ' — trunk CI read at its tip');
   return ` — docs-only: CI not required (${dc.files} files)${read}; secret check clean`;
 }
 
@@ -14112,19 +14124,38 @@ function dirtyOwnerDetail(baseDetail, advisory) {
  * on a human, or on the tracker read; a branch that does not falls through to the grant exactly as
  * it always has, unaffected by this rule's existence.
  */
-function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThunk, releaseOnlyThunk = null) {
-  if (target !== trunk) return { ...raw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null };
+function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThunk, releaseOnlyThunk = null, docsOnlyThunk = null) {
+  if (target !== trunk) return { ...raw, grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null, docsOnlyRedTrunkVerdict: null };
 
-  // #736: the release-only door goes FIRST — no tracker read and no evidence to measure, only which
-  // workflow is red and what the branch touches. It admits a branch over a red the repo declared
-  // release-only; a refusal falls through to the cure rule and the grant exactly as before (a branch
-  // that touches a red check's paths must show that check green itself — which is the cure rule).
+  // #867: documentation has its own line to trunk. A branch `docsOnly.shipDocsOnly` classifies as
+  // documentation-only (the same measurement, secret scan included, that decides "CI not required"
+  // under #606 — `ci-docs-skip` and `docs-only-paths` included) lands over a red trunk without a
+  // cure, a grant or a release-only red: it changes no code, so no trunk CI is required. This is a
+  // LANDING door only — the landing is not a cure, the trunk still reads red, and the release cut
+  // still refuses on it. It goes FIRST so no other door's verdict or trailer is recorded; a branch
+  // touching a `ci-docs-skip` path, or one whose secret check refused, falls through and refuses as
+  // before.
+  const dc = docsOnlyThunk ? docsOnlyThunk() : null;
+  if (dc && dc.applies && dc.scan && dc.scan.ok) {
+    return {
+      name: raw.name, ok: true, class: null,
+      detail: `PRECONDITION OVERRIDDEN by the documentation-only door (#867) — ${trunk}@${shortSha(redSha)} is red, but the branch is documentation only (${dc.files} files, secret check clean — #606), so CI is not required; the landing is not a cure and ${trunk} still reads red at ${shortSha(redSha)} (raw: ${raw.detail})`,
+      grantVerdict: null, cureVerdict: null, releaseOnlyVerdict: null,
+      docsOnlyRedTrunkVerdict: { ok: true, redSha, trunk, files: dc.files }, redSha,
+    };
+  }
+
+  // #736: the release-only door goes FIRST among the red-specific doors — no tracker read and no
+  // evidence to measure, only which workflow is red and what the branch touches. It admits a branch
+  // over a red the repo declared release-only; a refusal falls through to the cure rule and the grant
+  // exactly as before (a branch that touches a red check's paths must show that check green itself —
+  // which is the cure rule).
   const releaseOnlyVerdict = releaseOnlyThunk ? releaseOnlyThunk(redSha) : null;
   if (releaseOnlyVerdict && releaseOnlyVerdict.ok) {
     return {
       name: raw.name, ok: true, class: null,
       detail: `PRECONDITION OVERRIDDEN by the release-only door (#736) — ${trunk}@${shortSha(redSha)} is red only on release-only check(s), IGNORED for this merge: ${releaseOnly.ignoredList(releaseOnlyVerdict.ignored)}; the branch touches none of their paths. The red still blocks a release cut (raw: ${raw.detail})`,
-      grantVerdict: null, cureVerdict: null, releaseOnlyVerdict, redSha,
+      grantVerdict: null, cureVerdict: null, releaseOnlyVerdict, docsOnlyRedTrunkVerdict: null, redSha,
     };
   }
 
@@ -14140,7 +14171,7 @@ function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThu
     return {
       name: raw.name, ok: true, class: null,
       detail: `PRECONDITION OVERRIDDEN by the cure rule (#281) — branch contains red ${shortSha(redSha)} and is green at its own head${via}${viaDry} (raw: ${raw.detail})`,
-      grantVerdict: null, cureVerdict, releaseOnlyVerdict, redSha,
+      grantVerdict: null, cureVerdict, releaseOnlyVerdict, docsOnlyRedTrunkVerdict: null, redSha,
     };
   }
 
@@ -14155,13 +14186,13 @@ function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThu
     return {
       name: raw.name, ok: true, class: null,
       detail: `PRECONDITION OVERRIDDEN by ${who} on ${by} — trunk was red at ${shortSha(redSha)} (raw: ${raw.detail})`,
-      grantVerdict, cureVerdict, releaseOnlyVerdict, redSha,
+      grantVerdict, cureVerdict, releaseOnlyVerdict, docsOnlyRedTrunkVerdict: null, redSha,
     };
   }
   // #534: both doors were consulted and both refused — say WHY on the row itself, so the prose table,
   // `--dry`, and B1's abort line all tell "needs a grant" from "missing evidence" from "stacked". The
   // JSON payload already carried `ciCure.reason`; the prose detail used to end at the raw trunk read.
-  return { ...raw, detail: `${raw.detail}${doorRefusalNote(cureVerdict, grantVerdict, releaseOnlyVerdict)}`, grantVerdict, cureVerdict, releaseOnlyVerdict, redSha };
+  return { ...raw, detail: `${raw.detail}${doorRefusalNote(cureVerdict, grantVerdict, releaseOnlyVerdict)}`, grantVerdict, cureVerdict, releaseOnlyVerdict, docsOnlyRedTrunkVerdict: null, redSha };
 }
 
 /**
@@ -14170,6 +14201,7 @@ function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThu
  */
 function doorThatAdmitted(ciResult) {
   if (!ciResult || !ciResult.ok) return null;
+  if (ciResult.docsOnlyRedTrunkVerdict && ciResult.docsOnlyRedTrunkVerdict.ok) return 'docs-only door';
   if (ciResult.releaseOnlyVerdict && ciResult.releaseOnlyVerdict.ok) return 'release-only door';
   if (ciResult.cureVerdict && ciResult.cureVerdict.ok) return 'cure rule';
   if (ciResult.grantVerdict && ciResult.grantVerdict.ok) return 'ci-grant';
@@ -16979,6 +17011,8 @@ function cmdShip(argv) {
     } else if (ciResultB1.grantVerdict && ciResultB1.grantVerdict.ok) {
       warn(`  ✓ trunk CI green ONLY because of a human ci-grant — this merge carries a CI-Grant: trailer.`);
       ciGrantForTrailer = ciResultB1.grantVerdict;
+    } else if (ciResultB1.docsOnlyRedTrunkVerdict && ciResultB1.docsOnlyRedTrunkVerdict.ok) {
+      warn(`  ✓ trunk CI required nothing because this branch is documentation only (#867) — the landing is not a cure; ${target}@${shortSha(ciResultB1.docsOnlyRedTrunkVerdict.redSha)} still reads red and blocks a release cut.`);
     }
   }
   // #581: re-read the lane right before the merge — B0 sits between the table and here, and a batch

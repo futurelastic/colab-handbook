@@ -412,11 +412,24 @@ function parseMigrationSection(text, version) {
  *   migration  (version) => parseMigrationSection result — asked only when the bump is a major
  * Returns decideVersion's shape plus { signals, migration }.
  */
-function decideAutoVersion({ lastFinal, signals, migration, tags }) {
+/**
+ * #867: the range since the last final is documentation only — the release workflow cuts nothing.
+ * The next change that is not documentation cuts as usual, and the release notes include the
+ * documentation commits.
+ */
+function docsOnlyRangeVerdict(lastFinal, range) {
+  return {
+    ok: false, nothing: true, docsOnly: true,
+    detail: `documentation-only range — ${range.reason} since ${lastFinal}: nothing is cut, and the next change that is not documentation cuts as usual`,
+  };
+}
+
+function decideAutoVersion({ lastFinal, signals, migration, tags, docsOnly = null }) {
   const refuse = (detail, extra = {}) => ({ ok: false, detail, ...extra });
   const s = signals || { total: 0, breaking: [], minor: [], patch: [], unread: [] };
-  if (s.unread && s.unread.length) return refuse(`a bump signal could not be read — fail closed: ${s.unread.join('; ')}`, { unread: true });
   if (!lastFinal) return refuse('no final release tag (vX.Y.Z) on main yet — the first version is a human decision, not a computed bump');
+  if (docsOnly && docsOnly.docsOnly) return docsOnlyRangeVerdict(lastFinal, docsOnly);
+  if (s.unread && s.unread.length) return refuse(`a bump signal could not be read — fail closed: ${s.unread.join('; ')}`, { unread: true });
   const last = parseVersion(lastFinal);
   if (!last) return refuse(`the last release tag ${lastFinal} is not vX.Y.Z — cannot compute a bump from it`);
   if (!s.total && !s.breaking.length && !s.minor.length) return refuse(`nothing merged since ${lastFinal} — nothing to cut`, { nothing: true });
@@ -1501,10 +1514,15 @@ function decide(facts) {
   else add('prerelease-trigger', true, 'no deploy workflow fires on a pre-release tag');
 
   const computed = () => (f.auto
-    ? decideAutoVersion({ lastFinal: f.lastFinal, signals: f.auto.signals, migration: f.auto.migration, tags: f.tags })
+    ? decideAutoVersion({ lastFinal: f.lastFinal, signals: f.auto.signals, migration: f.auto.migration, tags: f.tags, docsOnly: f.auto.docsOnly || null })
     : decideVersion({ lastFinal: f.lastFinal, suggestion: f.suggestion, override: f.override, tags: f.tags }));
+  const docsRange = f.auto && f.auto.docsOnly && f.auto.docsOnly.docsOnly ? f.auto.docsOnly : null;
   let v;
-  if (library && versionSourceOf(p) === 'manifest') {
+  if (docsRange) {
+    // #867: a documentation-only range cuts nothing on EVERY route — the manifest route and the
+    // deploy/final routes too, where a manifest or route would otherwise compute a version.
+    v = docsOnlyRangeVerdict(f.lastFinal, docsRange);
+  } else if (library && versionSourceOf(p) === 'manifest') {
     // #590: the manifest is the version; the signals only decide whether it under-declares a break.
     if (f.override && f.override.bump) v = { ok: false, detail: `--bump ${f.override.bump} has nothing to override — on route library-fast with release.version-source: manifest the version is the manifest's; bump it on trunk` };
     else {
@@ -1644,6 +1662,7 @@ function decide(facts) {
     versionSourceDeclared: !!(p && p.effective && p.effective.versionSourceDeclared),
     final: finalRoute, route: finalRoute ? (fast ? 'deploy-tag-fast' : 'library-fast') : null, grant, handoff,
     healthGate: fast ? p.effective.healthGate : null,
+    docsOnly: !!(v.ok === false && v.docsOnly),
   };
 }
 
@@ -1709,7 +1728,7 @@ module.exports = {
   CONDITIONS, FAST_CONDITIONS, STANDING_CONDITIONS, BUMPS, MIGRATION_FILE, RELEASE_BRANCH, HOLD_LABEL,
   isFastRoute, isLibraryRoute, decideManifestVersion, spacingVerdict, holdsVerdict, migrationHandoff,
   parseVersion, formatVersion, candidateNumbers, nextCandidateNumber, decideVersion,
-  parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, cadenceVerdict, qualifiedShaVerdict,
+  parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, docsOnlyRangeVerdict, cadenceVerdict, qualifiedShaVerdict,
   fullSuiteVerdict, withoutOwnWorkflow, withoutSkippedOnlyWorkflows, verifyingRunsForCut, verifyingNote, isMigrationPath, schemaVerdict, addedLinesFromDiff,
   parseSwitchMarkers, switchVerdict,
   promotionVerdict, decide, tagMessage, cutRunFromEnv, versionSourceOf,
