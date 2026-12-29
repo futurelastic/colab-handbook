@@ -643,6 +643,64 @@ test('#867: a `ci-docs-skip` path in the range is not documentation-only — the
   assert.strictEqual(r.body.docsOnly, undefined);
 });
 
+test('#867 --auto: a candidate then documentation only cuts nothing; a later code commit cuts the next candidate with the docs in its notes', () => {
+  const fx = fixture();
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1']);
+
+  commit(fx, 'README.md', 'docs: after candidate');
+  const none = cut(fx, ['--auto']);
+  assert.strictEqual(none.code, 0, none.out + none.err);
+  assert.ok(none.body, `no JSON: ${none.out}${none.err}`);
+  assert.strictEqual(none.body.ok, false);
+  assert.strictEqual(none.body.noop, true);
+  assert.strictEqual(none.body.docsOnly, true);
+  assert.strictEqual(none.body.docsOnlyBase, 'v1.2.1-rc.1');
+  assert.strictEqual(none.body.tag, null);
+  assert.strictEqual(none.body.version, null);
+  assert.match(check(none, 'version').detail, /since v1\.2\.1-rc\.1/);
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1'], 'nothing is cut or tagged');
+
+  commit(fx, 'fix3.js', 'fix: later code');
+  const second = cut(fx, ['--auto']);
+  assert.strictEqual(second.code, 0, second.out + second.err);
+  assert.strictEqual(second.body.ok, true, JSON.stringify(second.body.checks, null, 2));
+  assert.strictEqual(second.body.tag, 'v1.2.1-rc.2');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1', 'v1.2.1-rc.2'], 'exactly one next candidate');
+  assert.strictEqual(second.body.bump, 'patch', 'version and bump stay measured from the last final');
+  const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
+  assert.match(notes, /- docs: after candidate/);
+  assert.match(notes, /- fix: later code/);
+});
+
+test('#867 --auto: a candidate then a `ci-docs-skip` path still cuts the next candidate', () => {
+  const fx = fixture({ projectYml: `${RELEASED_YML}ci-docs-skip: [docs/api]\n` });
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  commit(fx, 'docs/api/schema.md', 'docs: generated api docs');
+  const r = cut(fx, ['--auto']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.2');
+  assert.strictEqual(r.body.docsOnly, undefined);
+});
+
+test('#867: a manual cut after a candidate and documentation only still works, next candidate', () => {
+  const fx = fixture();
+  const first = cut(fx, ['--auto']);
+  assert.strictEqual(first.code, 0, first.out + first.err);
+  assert.strictEqual(first.body.tag, 'v1.2.1-rc.1');
+  commit(fx, 'README.md', 'docs: after candidate');
+  const r = cut(fx, ['--bump', 'patch', '--reason', 'documentation release']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(r.body.ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(r.body.tag, 'v1.2.1-rc.2');
+  assert.deepStrictEqual(originTags(fx), ['v1.2.0', 'v1.2.1-rc.1', 'v1.2.1-rc.2']);
+});
+
 test('--auto: a breaking guard result on >=1.0 is a major only with MIGRATION.md\'s measured cost', () => {
   const guard = 'release:\n  guard-run: echo \'{"breaking": true, "findings": ["config key renamed"]}\'\n';
   const fx = fixture({ projectYml: RELEASED_YML + guard });

@@ -2188,10 +2188,32 @@ function cutCandidates(repoAbs, onlyTags = null) {
 }
 
 /**
+ * #867: is the range from the newest release tag `sha` contains documentation only? The base is the
+ * newest candidate on the push remote that is newer than `lastFinal` and an ancestor of `sha`, else
+ * `lastFinal` (releaseCut.docsOnlyBase — the pure choice shared with release-status). Classified
+ * with the same #606 rule ship uses (`ci-docs-skip` narrowing and `docs-only-paths` widening
+ * included). An unreadable diff or no final tag is not documentation only, so the cut refuses as
+ * before. `base` names the tag the range was measured from.
+ */
+function measureDocsOnlyRange(repoAbs, { doc, sha, lastFinal, tags }) {
+  const setting = docsOnly.parseCiDocsSkip(doc);
+  const declared = docsOnly.parseDocsOnlyPaths(doc);
+  if (!setting.on) return { base: lastFinal, docsOnly: false, files: 0, paths: [], offenders: [], reason: setting.reason };
+  if (!lastFinal) return { base: null, docsOnly: false, files: 0, paths: [], offenders: [], reason: 'no final tag yet' };
+  if (!sha) return { base: lastFinal, docsOnly: false, files: 0, paths: [], offenders: [], reason: 'no commit to measure' };
+  const base = releaseCut.docsOnlyBase({
+    lastFinal,
+    candidates: tags || [],
+    isAncestor: (tag) => git.git(['merge-base', '--is-ancestor', tag, sha], repoAbs).ok,
+  });
+  return { ...docsOnly.rangeDocsOnly(git, repoAbs, base, sha, { exclude: setting.exclude, include: declared.include }), base };
+}
+
+/**
  * --auto's bump inputs (#422) at `sha` since `lastFinal`: commit types, the declared guard, the
  * exports diff, switch-removal children, and the migration-section reader for a major.
  */
-function measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk }) {
+function measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk, tags }) {
   const rel = (doc && doc.release && typeof doc.release === 'object') ? doc.release : {};
   const at = (ref, file) => { const r = git.git(['show', `${ref}:${file}`], repoAbs); return r.ok ? r.stdout : null; };
   const cc = lastFinal ? ccSummary(repoAbs, `${lastFinal}..${sha}`) : { total: 0, counts: {}, breaking: false };
@@ -2246,14 +2268,7 @@ function measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trun
   const signals = releaseCut.autoSignals({ cc, guard, exports, switchRemovals });
   if (switchesUnread) { signals.unread.push(switchesUnread); signals.lines.push(`switches: UNREAD — ${switchesUnread}`); }
   const migrationText = at(sha, releaseCut.MIGRATION_FILE);
-  // #867: the range since the last final is classified with the same #606 rule ship uses (the
-  // `ci-docs-skip` narrowing and `docs-only-paths` widening included). A docs-only range cuts
-  // nothing; an unreadable diff or no final tag is not docs-only, so the cut refuses as before.
-  const setting = docsOnly.parseCiDocsSkip(doc);
-  const declared = docsOnly.parseDocsOnlyPaths(doc);
-  const docsOnlyRange = lastFinal && sha && setting.on
-    ? docsOnly.rangeDocsOnly(git, repoAbs, lastFinal, sha, { exclude: setting.exclude, include: declared.include })
-    : { docsOnly: false, files: 0, paths: [], offenders: [], reason: setting.on ? 'no final tag yet' : setting.reason };
+  const docsOnlyRange = measureDocsOnlyRange(repoAbs, { doc, sha, lastFinal, tags });
   return { signals, migration: (v) => releaseCut.parseMigrationSection(migrationText, v), docsOnly: docsOnlyRange };
 }
 
@@ -2429,7 +2444,7 @@ function releaseCutRun(argv) {
 
   let auto = null; // #422
   if (opts.auto) {
-    const { signals, migration, docsOnly: docsOnlyRange } = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk });
+    const { signals, migration, docsOnly: docsOnlyRange } = measureAutoSignals(repoAbs, { doc, sha, lastFinal, remote, issues, trunk, tags });
     const cadence = releaseCut.cadenceVerdict({ candidates: cutCandidates(repoAbs, remoteTags), perDay: policy.effective.candidatesPerDay, now: new Date().toISOString() });
     auto = { signals, migration, docsOnly: docsOnlyRange, cadence, promotion: offTrunk ? measurePromotion(repoAbs, { sha, trunk, remote, fetched: trunkFetch }) : null };
   }
@@ -2587,7 +2602,7 @@ function releaseCutRun(argv) {
   if (opts.json) {
     process.stdout.write(JSON.stringify({
       repo: shortRepo(repoAbs), sha, ...(sha !== head ? { head } : {}), ...(offTrunk ? { trunk } : {}), lastFinal, suggestion, dry: !!opts.dry, auto: !!opts.auto,
-      ok: verdict.ok, noop: !!verdict.noop, ...(verdict.docsOnly ? { docsOnly: true } : {}), standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
+      ok: verdict.ok, noop: !!verdict.noop, ...(verdict.docsOnly ? { docsOnly: true, docsOnlyBase: verdict.docsOnlyBase } : {}), standing: verdict.standing || [], tag: verdict.tag, created, published, channel, version: verdict.version, bump: verdict.bump,
       // #849: when the spacing alone holds the cut, the moment it ends — the release workflow waits it out.
       heldUntil: verdict.heldUntil || null,
       overridden: verdict.overridden, signals: verdict.signals ? verdict.signals.lines : null, checks: verdict.checks,
@@ -2609,7 +2624,7 @@ function releaseCutRun(argv) {
   for (const c of verdict.checks) print(`  ${c.checked === false ? '·' : c.ok ? '✓' : '✗'} ${c.condition.padEnd(width)}  ${c.detail}`);
   print('');
   if (verdict.noop) {
-    if (verdict.docsOnly) print('· no-op — documentation-only range since the last final: nothing is cut (no candidate, no version); the next change that is not documentation cuts as usual.');
+    if (verdict.docsOnly) print(`· no-op — documentation-only range since ${verdict.docsOnlyBase || lastFinal}: nothing is cut (no candidate, no version); the next change that is not documentation cuts as usual.`);
     else print(fast
       ? '· no-op — nothing owed, inside release.final-spacing, or main\'s head already carries a final; nothing tagged.'
       : library
@@ -8718,7 +8733,9 @@ function inspectReleaseStatus(repoAbs) {
     suggestion = semverSuggestion(cc);
   }
 
-  const headCandidate = measureHeadCandidate(repoAbs, { candidatesAuto, mainRef, lastRelease, owed: unreleased.commits, dualTrunk, trunk, remote, fetchTrunk });
+  const remoteTagR = releaseTag.remoteTagNames(repoAbs, remote);
+  const statusTags = remoteTagR.ok ? [...remoteTagR.names] : [];
+  const headCandidate = measureHeadCandidate(repoAbs, { candidatesAuto, mainRef, lastRelease, owed: unreleased.commits, dualTrunk, trunk, remote, fetchTrunk, doc, tags: statusTags });
   // The fix-lag flag is the tag-gated question (a fix waiting on a human's final). Where the final is
   // automatic and nothing deploys, a fix under a candidate is the test period working, not lag — only
   // the head-candidate guarantee flags there.
@@ -8729,14 +8746,18 @@ function inspectReleaseStatus(repoAbs) {
 
 /**
  * #443: does the newest candidate name main's head? The decision is release-cut.js
- * headCandidateVerdict (pure); this reads the tags at head and the suite runs there.
+ * headCandidateVerdict (pure); this reads the tags at head, the suite runs there, and (for #867)
+ * the same documentation-only range helper the release cut uses.
  */
-function measureHeadCandidate(repoAbs, { candidatesAuto, mainRef, lastRelease, owed, dualTrunk, trunk, remote, fetchTrunk }) {
+function measureHeadCandidate(repoAbs, { candidatesAuto, mainRef, lastRelease, owed, dualTrunk, trunk, remote, fetchTrunk, doc, tags }) {
   const shaR = git.git(['rev-parse', `${mainRef}^{commit}`], repoAbs);
   const sha = shaR.ok ? shaR.stdout.trim() : null;
   if (!candidatesAuto || !sha) return releaseCut.headCandidateVerdict({ candidatesAuto: candidatesAuto && !!sha, sha, now: nowISO() });
   const tagsR = git.git(['tag', '--points-at', sha], repoAbs);
   const tagsAtSha = tagsR.ok ? tagsR.stdout.split('\n').map((t) => t.trim()).filter(Boolean) : [];
+  const docsRange = lastRelease && owed !== 0 && owed !== null && owed !== undefined
+    ? measureDocsOnlyRange(repoAbs, { doc, sha, lastFinal: lastRelease, tags })
+    : null;
   let runs = null;
   if (isGhUsable(repoAbs)) {
     const r = tracker.forRepo(repoAbs).runList({
@@ -8746,7 +8767,7 @@ function measureHeadCandidate(repoAbs, { candidatesAuto, mainRef, lastRelease, o
   }
   const promotion = dualTrunk ? measurePromotion(repoAbs, { sha, trunk, remote, fetched: fetchTrunk }) : null;
   return releaseCut.headCandidateVerdict({
-    candidatesAuto, sha, tagsAtSha, owed: lastRelease ? owed : null, runs, promotion, now: nowISO(),
+    candidatesAuto, sha, tagsAtSha, owed: lastRelease ? owed : null, runs, promotion, docsOnly: docsRange, now: nowISO(),
   });
 }
 
@@ -8776,12 +8797,15 @@ Per tag-gated repo:
                      of commit CONVENTIONS §6 already singles out ("an unreleased production fix ...
                      has bitten before").
   headCandidate     #443, where candidates are automatic: { state, flag, detail } — whether the newest
-                     candidate names main's head. Flags (state untagged, "head not a candidate") when
-                     head has been green for longer than one CI cycle — the longest suite run at that
-                     sha — and carries no tag. Also flags (state no-final, #467) when there is no final tag
-                     at all: \`release cut --auto\` refuses every run until a human tags the first version,
-                     a stall that otherwise reads green. Other states: named · nothing-owed · not-green ·
-                     pending (inside one cycle) · not-promotion (trunk: dev, a hotfix head) · unread · off.
+                     candidate names the newest commit on main that is not documentation only. Flags
+                     (state untagged, "head not a candidate") when head has been green for longer than
+                     one CI cycle — the longest suite run at that sha — and carries no tag. Also flags
+                     (state no-final, #467) when there is no final tag at all: \`release cut --auto\`
+                     refuses every run until a human tags the first version, a stall that otherwise reads
+                     green. A documentation-only head after a final or candidate is state docs-only and
+                     not flagged: nothing is owed for documentation. Other states: named · nothing-owed ·
+                     not-green · pending (inside one cycle) · not-promotion (trunk: dev, a hotfix head) ·
+                     unread · off.
   semverSuggestion  from Conventional-Commit types since the last tag: a breaking change (! or a
                      BREAKING CHANGE: footer) -> major, else feat -> minor, else fix -> patch,
                      else no suggestion. An input the coordinator confirms or overrides with a

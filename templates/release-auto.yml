@@ -14,10 +14,12 @@
 #   `promotion: main-loop` only; a no-op                                       main (#440)
 #   everywhere else)
 #   a push workflow finished green on main    colab release cut --auto       → vX.Y.Z-rc.N
-#   (CI, instruction-files, …; on `trunk:     (#443: the newest candidate always names main's
-#   dev`: the promotion's push), and daily     head; a head already carrying one is a no-op.
-#                                              #622: a CI-fired run cuts the sha that run
-#                                              tested — `--sha` — even once main moved on)
+#   (CI, instruction-files, …; on `trunk:     (#443: the newest candidate always names the
+#   dev`: the promotion's push), and daily     newest commit that is not documentation only;
+#                                              a docs-only range cuts nothing; a head already
+#                                              carrying one is a no-op. #622: a CI-fired run cuts
+#                                              the sha that run tested — `--sha` — even once main
+#                                              moved on)
 #   your heavy lane (`CI (heavy)`, #785)      colab release cut --auto, again — a final route's
 #   finished green, on a run a dispatch       cut refuses until the heavy lane is green at the sha,
 #   started                                   dispatches it, and ends green; the run's completion

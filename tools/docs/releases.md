@@ -30,8 +30,8 @@ what both sessions were trying to publish.
 
 The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-releases).
 
-**The newest candidate always names trunk's head (#443).** Wherever candidates are automatic, once trunk CI is green
-on `main`'s head, the newest candidate is that head: every green trunk run whose head carries no candidate cuts one, and
+**The newest candidate always names the newest commit that is not documentation only (#443, #867).** Wherever candidates are automatic, once trunk CI is green
+on `main`'s head, the newest candidate is that head unless the range from the newest release tag the head contains is documentation only: every green trunk run whose head carries no candidate cuts one, and
 no route caps how many a day. A repo may still declare `release.candidates-per-day` as a **narrowing**, and it keeps the
 guarantee: inside the window the run is a no-op, and the first run after the window closes — the next green CI, or the
 daily scheduled run, which cuts too — cuts **the head**, never an older commit. A head that already carries a candidate is
@@ -40,7 +40,8 @@ during most suite runs, so the run a green CI fires cuts that run's sha (`releas
 its run is green, an out-of-order run (a later commit already a candidate) is a no-op, and a capped or final route cuts
 only the head. **Finals are unchanged:** a final is still the newest candidate whose own test period is clean, so a final
 lags head by at least the test period, by design. `colab release-status` reads the guarantee back and flags *head not a
-candidate* when a green head has stayed untagged for longer than one CI cycle (the longest suite run at that sha). And
+candidate* when a green head has stayed untagged for longer than one CI cycle (the longest suite run at that sha); a
+documentation-only head after a final or candidate is state `docs-only` and not flagged. And
 every candidate has a release page however it was cut: `colab release cut` publishes the GitHub pre-release itself,
 notes = the summary since the last final plus the tag's own message, so a cut run outside the workflow no longer leaves a bare tag. Why, with the measurement: [ADR 539](../../docs/adr/539-releases-routes-rationale.md).
 
@@ -85,18 +86,27 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 The rule: [CONVENTIONS.md §6](../../CONVENTIONS.md#6-releases), item 9 of the release contract.
 **⚖ Ruled by the repo owner, 2026-12-29 ([#867](https://github.com/futurelastic/colab-handbook/issues/867)).**
 Documentation has its own line to trunk; a release is cut for code. When `colab release cut --auto`
-measures the range since the last final as documentation only — using the same #606 classification,
-narrowed by `ci-docs-skip` and widened by `docs-only-paths` — every route cuts nothing: no candidate,
-no version, no tag. The verdict is `docsOnly` on the candidate route and on `library-fast` (manifest
-version source); `--auto` refuses `--bump` as before. `--dry` and the real cut print the no-op line
-naming the documentation-only range, and JSON carries `noop: true, docsOnly: true`.
+measures the range from the newest release tag the cut commit contains as documentation only — the
+newest candidate on the push remote that is newer than the last final and an ancestor of the cut
+commit, else the last final — using the same #606 classification, narrowed by `ci-docs-skip` and
+widened by `docs-only-paths`, every route cuts nothing: no candidate, no version, no tag. The
+candidate base is used only for this docs-only question: version, bump signals and release notes are
+still measured from the last final, so the next code commit after a candidate cuts exactly one next
+`-rc.N`, never skipping a candidate number. An unreadable diff is not documentation only.
+
+The verdict is `docsOnly` on the candidate route and on `library-fast` (manifest version source);
+`--auto` refuses `--bump` as before. `--dry` and the real cut print the no-op line naming the tag
+the documentation-only range was measured from, and JSON carries `noop: true, docsOnly: true` and
+`docsOnlyBase`. `colab release-status` reads the same range helper; a documentation-only head after
+a final or candidate is state `docs-only` and not flagged.
 
 The next change that is not documentation cuts as usual, and its notes include the documentation
 commits (`docs` is a commit type; `buildReleaseNotes` reads the whole range). A manual cut with an
 explicit `--bump` and reason still works on a documentation-only range. A documentation-only landing
 over a red trunk (#867) is not a cure: trunk still reads red, so its release cut still refuses until
-a real cure lands. How ship measures the range: `tools/lib/release-cut.js` `docsOnlyRangeVerdict`,
-`decideAutoVersion` and `decide`; the range classification is `tools/lib/docs-only.js` `rangeDocsOnly`.
+a real cure lands. How ship measures the range: `tools/lib/release-cut.js` `docsOnlyBase`,
+`docsOnlyRangeVerdict`, `decideAutoVersion` and `decide`; `tools/colab` `measureDocsOnlyRange`, shared
+with `measureHeadCandidate`; the range classification is `tools/lib/docs-only.js` `rangeDocsOnly`.
 
 ## The test period, and finalizing
 

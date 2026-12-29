@@ -80,6 +80,7 @@ const { stripCode } = require('./instruction-file');
 const verifyRuns = require('./verify-runs');
 
 const VERSION_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const CANDIDATE_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.([1-9][0-9]*)$/;
 const BUMPS = Object.freeze(['patch', 'minor']);
 
 /**
@@ -149,7 +150,40 @@ function parseVersion(tag) {
   return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) } : null;
 }
 
+/** `vX.Y.Z-rc.N` -> { major, minor, patch, rc }, or null for anything else. */
+function parseCandidate(tag) {
+  const m = CANDIDATE_RE.exec(String(tag || ''));
+  return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), rc: Number(m[4]) } : null;
+}
+
 function formatVersion(v) { return `v${v.major}.${v.minor}.${v.patch}`; }
+
+function compareCore(a, b) { return (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch); }
+
+function compareCandidate(a, b) { return compareCore(a, b) || (a.rc - b.rc); }
+
+/**
+ * #867: the base for the documentation-only question — NOT for the version, bump signals or notes,
+ * which stay measured from `lastFinal`. The newest candidate on the push remote that is newer than
+ * the last final and that the cut commit contains; otherwise the last final.
+ *
+ *   lastFinal    the final release tag
+ *   candidates   release tag names (the cut passes only the push remote's)
+ *   isAncestor   (tag) => whether that tag's commit is an ancestor of the commit being cut
+ */
+function docsOnlyBase({ lastFinal, candidates, isAncestor }) {
+  if (!lastFinal) return null;
+  const last = parseVersion(lastFinal);
+  if (!last) return lastFinal;
+  let best = null;
+  for (const name of candidates || []) {
+    const c = parseCandidate(name);
+    if (!c || compareCore(c, last) <= 0) continue;
+    if (!isAncestor || !isAncestor(name)) continue;
+    if (!best || compareCandidate(c, best.c) > 0) best = { name, c };
+  }
+  return best ? best.name : lastFinal;
+}
 
 function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -413,14 +447,16 @@ function parseMigrationSection(text, version) {
  * Returns decideVersion's shape plus { signals, migration }.
  */
 /**
- * #867: the range since the last final is documentation only — the release workflow cuts nothing.
- * The next change that is not documentation cuts as usual, and the release notes include the
- * documentation commits.
+ * #867: the range from the newest release tag the cut contains is documentation only — the release
+ * workflow cuts nothing. `range.base` names that tag (the newest candidate newer than the last final
+ * and an ancestor of the cut commit, else the last final). The next change that is not documentation
+ * cuts as usual, and the release notes include the documentation commits.
  */
 function docsOnlyRangeVerdict(lastFinal, range) {
+  const base = (range && range.base) || lastFinal;
   return {
-    ok: false, nothing: true, docsOnly: true,
-    detail: `documentation-only range — ${range.reason} since ${lastFinal}: nothing is cut, and the next change that is not documentation cuts as usual`,
+    ok: false, nothing: true, docsOnly: true, base,
+    detail: `documentation-only range — ${range.reason} since ${base}: nothing is cut, and the next change that is not documentation cuts as usual`,
   };
 }
 
@@ -605,8 +641,9 @@ function migrationHandoff(tracking, version) {
 const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_dispatch', 'repository_dispatch']); // #849: the spacing wait
 
 /**
- * #443's guarantee, read back: once main's head is green, the newest candidate names it. `colab
- * release-status` flags a head that has been green for longer than one CI cycle and carries no tag.
+ * #443's guarantee, read back: once main's head is green, the newest candidate names the newest
+ * commit that is not documentation only. `colab release-status` flags a head that has been green for
+ * longer than one CI cycle and carries no tag.
  *
  *   candidatesAuto   the effective policy says candidates: auto (else nothing is owed: 'off')
  *   sha              main's head
@@ -616,6 +653,8 @@ const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_d
  *                    updatedAt}; null when the read failed
  *   promotion        on `trunk:` other than main, measurePromotion's verdict — a head that is not a
  *                    promotion is cut by hand, never by --auto, so it is not flagged (null elsewhere)
+ *   docsOnly         #867 — the shared range verdict: when its range from the newest release tag the
+ *                    head contains is documentation only, nothing is owed for documentation
  *   now              ISO timestamp (the module stays clock-free)
  *
  * "One CI cycle" is measured, not configured: the longest suite run at this sha (updatedAt -
@@ -623,13 +662,15 @@ const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_d
  * whole suite-duration after it went green is one the release run did not tag.
  *
  * Returns { state, flag, detail, greenAt, cycleMs } — state is one of: off · named · nothing-owed ·
- * no-final · not-promotion · unread · not-green · pending · untagged. `untagged` and `no-final` flag.
+ * no-final · docs-only · not-promotion · unread · not-green · pending · untagged. `untagged` and
+ * `no-final` flag; `docs-only` does not — a documentation-only landing after a final or candidate is
+ * left untagged on purpose.
  *
  * `no-final` (#467): candidates are automatic but there is no final tag to compute a bump from, so
  * `release cut --auto` refuses on every run, forever, until a human tags the first version. That is a
  * stall, not "nothing owed" — reading it as nothing-owed is how a repo sat green for days with no tag.
  */
-function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, promotion, now }) {
+function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, promotion, docsOnly = null, now }) {
   const at = `main@${String(sha || '').slice(0, 7)}`;
   const out = (state, detail, extra = {}) => ({ state, flag: state === 'untagged' || state === 'no-final', detail, greenAt: null, cycleMs: null, ...extra });
   if (!candidatesAuto) return out('off', 'candidates are not automatic here — nothing names the head by itself');
@@ -638,6 +679,9 @@ function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, prom
   if (owed === 0) return out('nothing-owed', `nothing merged on main since the last final — no candidate is owed`);
   if (owed === null || owed === undefined) {
     return out('no-final', 'no final tag yet — `release cut --auto` refuses every run until a human tags the first version (CONVENTIONS.md §6, Versioning); release stalled');
+  }
+  if (docsOnly && docsOnly.docsOnly) {
+    return out('docs-only', `${at} is documentation only since ${docsOnly.base || 'the last final'} — nothing is owed for documentation, and no candidate is cut until a change that is not documentation`, { base: docsOnly.base || null });
   }
   if (promotion && !promotion.ok) return out('not-promotion', `${at} is not a promotion of trunk — --auto never cuts it (${promotion.detail})`);
   if (!Array.isArray(runs)) return out('unread', `gh run list failed — cannot tell whether ${at} is green`);
@@ -1654,6 +1698,7 @@ function decide(facts) {
   // owed, a head already final) is not something time clears.
   const heldOnlyBySpacing = !ok && refusals.length === 1 && refusals[0].condition === 'spacing';
   const heldUntil = heldOnlyBySpacing ? (f.auto.spacing && f.auto.spacing.nextAt) || null : null;
+  const docsOnly = !!(v.ok === false && v.docsOnly);
   return {
     ok, noop: !ok && noop, standing, heldUntil, checks, refusals, version: v.ok ? v.version : null, tag: ok ? tag : null,
     bump: v.ok ? v.bump : (v.bump || null), overridden: v.ok ? v.overridden : null,
@@ -1662,7 +1707,7 @@ function decide(facts) {
     versionSourceDeclared: !!(p && p.effective && p.effective.versionSourceDeclared),
     final: finalRoute, route: finalRoute ? (fast ? 'deploy-tag-fast' : 'library-fast') : null, grant, handoff,
     healthGate: fast ? p.effective.healthGate : null,
-    docsOnly: !!(v.ok === false && v.docsOnly),
+    docsOnly, ...(docsOnly ? { docsOnlyBase: v.base || (f.auto.docsOnly && f.auto.docsOnly.base) || f.lastFinal } : {}),
   };
 }
 
@@ -1727,7 +1772,7 @@ module.exports = {
   sqlRebuilds, sqlUpText,
   CONDITIONS, FAST_CONDITIONS, STANDING_CONDITIONS, BUMPS, MIGRATION_FILE, RELEASE_BRANCH, HOLD_LABEL,
   isFastRoute, isLibraryRoute, decideManifestVersion, spacingVerdict, holdsVerdict, migrationHandoff,
-  parseVersion, formatVersion, candidateNumbers, nextCandidateNumber, decideVersion,
+  parseVersion, parseCandidate, formatVersion, compareCore, compareCandidate, docsOnlyBase, candidateNumbers, nextCandidateNumber, decideVersion,
   parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, docsOnlyRangeVerdict, cadenceVerdict, qualifiedShaVerdict,
   fullSuiteVerdict, withoutOwnWorkflow, withoutSkippedOnlyWorkflows, verifyingRunsForCut, verifyingNote, isMigrationPath, schemaVerdict, addedLinesFromDiff,
   parseSwitchMarkers, switchVerdict,

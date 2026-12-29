@@ -2089,7 +2089,7 @@ channels, publishing and deploys — is documented with the CLI, in
    and only by the release step.
 8. Every tag gets a release summary grouped by commit type, owed even when the release automation
    cannot run; and the gap between merged and released is measured, never noticed by eye.
-9. A range since the last final that holds only documentation cuts nothing — no candidate, no version — on every route; the next change that is not documentation cuts as usual (documentation commits in its notes), and a manual cut with an explicit bump and reason still works. How: [`tools/docs/releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867) (#867).
+9. A range from the newest release tag the cut commit contains (a newer candidate if it contains one, else the last final) that holds only documentation cuts nothing — no candidate, no version — on every route; the next change that is not documentation cuts as usual (version, bump signals and notes still from the last final), and a manual cut with an explicit bump and reason still works. How: [`tools/docs/releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867) (#867).
 
 **Versioning** — SemVer. Patch for fixes, minor for features, major for breaking changes.
 Pre-1.0 repos use `v0.x.y`, treating minor as "meaningful increment".
