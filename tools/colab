@@ -3030,8 +3030,12 @@ function cmdReleaseFinalize(argv) {
     const sch = conditions.schema;
     const schemaDestructive = !forge && !!(sch && !sch.ok && sch.destructive && !sch.unread) && issues !== null;
     const schemaGrant = schemaDestructive ? measureSchemaGrant(repoAbs, { remote, issues, version: cand.version }).grant : null;
+    // #866: an older pinned candidate's verdict says how many commits on main the final leaves out.
+    const leftOutR = sel.older ? git.git(['rev-list', '--count', `${cand.sha}..${mainSha}`], repoAbs) : null;
+    const leftOut = leftOutR && leftOutR.ok ? Number.parseInt(String(leftOutR.stdout).trim(), 10) : null;
+    const selection = sel.older ? { ...sel, leftOut: Number.isFinite(leftOut) ? leftOut : null } : sel;
     const verdict = releaseFinalize.decide({
-      policy, selection: sel, tracking, supersededHeld, period, trunk, regressions, schemaGrant,
+      policy, selection, tracking, supersededHeld, period, trunk, regressions, schemaGrant,
       ci: conditions.ci, suite: conditions.suite, cutRun, deployReport, schema: conditions.schema, switches: conditions.switches,
       heavy: releaseHeavyFact(repoAbs, doc, cand), // #610
       manifests, ancestry, tags: tagNames, finalGrant, migrations,

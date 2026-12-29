@@ -598,22 +598,64 @@ test('#548 human row: --tag on an OLDER candidate whose own period elapsed clean
   assert.ok(!byVersion['v1.3.0'].comments.some((c) => /Superseded/.test(c.body)));
 });
 
-test('#548 human row: --tag on an older candidate still testing, or red inside its own window, is not finalized', () => {
+test('#866 human row: --tag on an older candidate before its period ends finalizes under the human bar; without the bar it is not finalized', () => {
+  const fx = fixture(HUMAN_YML);
+  const oldSha = fx.g('rev-parse', 'HEAD');
+  const old = cutCandidate(fx, 1); // v1.2.1-rc.1, one day into its 3d period
+  finalize(fx); // opens release: v1.2.1
+  greenAt(fx, [oldSha, commit(fx, 'feat.txt', 'feat: a newer feature')]);
+  const newer = cutCandidate(fx); // v1.3.0-rc.1, minutes old
+  assert.deepStrictEqual([old, newer], ['v1.2.1-rc.1', 'v1.3.0-rc.1']);
+  finalize(fx); // opens release: v1.3.0
+
+  const noBar = finalize(fx, ['--tag', old]);
+  assert.strictEqual(noBar.code, 1);
+  assert.strictEqual(noBar.body.state, 'testing');
+  assert.ok(!originTags(fx).includes('v1.2.1'), 'without the bar an older candidate is not finalized');
+  const noBarTp = noBar.body.checks.find((c) => c.condition === 'test-period');
+  assert.strictEqual(noBarTp.required, true);
+  const noBarCand = noBar.body.checks.find((c) => c.condition === 'candidate');
+  assert.match(noBarCand.detail, /newer, still open: v1\.3\.0-rc\.1/);
+  assert.match(noBarCand.detail, /leaves out 1 commit on main since it was cut/);
+
+  const dry = finalize(fx, ['--tag', old, '--answered-by', 'Ops', '--dry'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(dry.code, 0, dry.out + dry.err);
+  assert.strictEqual(dry.body.state, 'finalized', JSON.stringify(dry.body.checks, null, 2));
+  assert.strictEqual(dry.body.tagged, false);
+  assert.strictEqual(dry.body.candidate.tag, old);
+  const tp = dry.body.checks.find((c) => c.condition === 'test-period');
+  assert.deepStrictEqual([tp.ok, tp.required], [false, false]);
+  assert.match(tp.detail, /reported, not required:.*#866/);
+  assert.strictEqual(dry.body.checks.find((c) => c.condition === 'trunk-green').required, true);
+  assert.match(dry.body.checks.find((c) => c.condition === 'candidate').detail, /leaves out 1 commit on main since it was cut/);
+
+  const done = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(originTags(fx).includes('v1.2.1'));
+  assert.strictEqual(fx.g('rev-parse', 'v1.2.1^{commit}'), fx.g('rev-parse', `${old}^{commit}`));
+  fx.g('fetch', '-q', '--tags', 'origin');
+  const msg = fx.g('tag', '-l', '--format=%(contents)', 'v1.2.1');
+  assert.match(msg, /older candidate, judged on its own clock \(newer, still open: v1\.3\.0-rc\.1\) — leaves out 1 commit on main since it was cut/);
+  assert.match(msg, /- test-period: informational/);
+  const byVersion = Object.fromEntries(tracking(fx).map((i) => [/version=(\S+)/.exec(i.body)[1], i]));
+  assert.strictEqual(byVersion['v1.2.1'].state, 'CLOSED');
+  assert.strictEqual(byVersion['v1.3.0'].state, 'OPEN', 'the newer version is not superseded by an older final');
+});
+
+test('#866 human row: an older candidate before its period ends still stops on a red trunk inside its window', () => {
   const fx = fixture(HUMAN_YML);
   const oldSha = fx.g('rev-parse', 'HEAD');
   const old = cutCandidate(fx, 2);
   greenAt(fx, [oldSha, commit(fx, 'more.txt', 'fix: another')]);
   cutCandidate(fx);
   finalize(fx);
-  ageTracking(fx, 7);
-  const testing = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
-  assert.strictEqual(testing.code, 1);
-  assert.strictEqual(testing.body.state, 'testing', 'the human bar never shortens an older candidate\'s own period');
-  assert.strictEqual(testing.body.periodEndsAt > new Date().toISOString(), true);
-
+  ageTracking(fx, 7); // the older candidate's own period runs 2d ago -> tomorrow (unfinished)
   writeState(fx, (s) => { s.runsSince = [{ headSha: 'd'.repeat(40), status: 'completed', conclusion: 'failure', workflowName: 'ci', event: 'push', createdAt: ago(1), databaseId: 71 }]; });
   const red = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(red.code, 1);
   assert.strictEqual(red.body.state, 'needs-new-candidate', JSON.stringify(red.body.checks, null, 2));
+  assert.strictEqual(red.body.checks.find((c) => c.condition === 'trunk-green').required, true);
   assert.ok(!originTags(fx).includes('v1.2.1'));
 });
 

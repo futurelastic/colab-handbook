@@ -1205,7 +1205,7 @@ Run `colab <cmd> --help` for full detail.
 | `doctor [--prune] [--ttl H] [--json] [--sync]` | heal dead worktrees / orphan + stale claims / orphan ports; report records whose branch or path cannot be resolved, including a zero-claim `pending` stub (no TTL — see *Records that cannot be acted on*); flip + sweep **merged** worktrees (see *Worktree lifecycle*); **list** shipped branches awaiting deletion (never deletes them); `--sync` also flags a worktree-less claim the tracker no longer shows assigned+in-progress (no TTL either), spent `group:<key>` labels, and open PRs whose head commit already landed in trunk (#584 — report-only, `--prune` never closes a PR) |
 | `release-notes [<range>] [--repo P] [--out F] [--headline "..."]` | grouped Markdown release summary from git history (see below) |
 | `release cut [--repo P] [--sha S] [--auto \| --bump patch\|minor --reason "..."] [--dry] [--json]` | cut a release **candidate** `vX.Y.Z-rc.N` on `origin/main` (its head, or the commit `--sha` names, #622) where §6's routes allow it and all four conditions plus the three pre-tag checks hold on that commit; `--auto` computes the bump (majors included) and honours the route's cadence; never a final tag — except on route `library-fast`, where the cut (by hand or `--auto`) tags the final once a first final exists (#590), and route `deploy-tag-fast`, where `--auto` tags the final itself (#446) (see *Release cut*, below) |
-| `release finalize [--repo P] [--auto \| --tag RC [--answered-by N [--early]]] [--dry] [--json]` | a candidate's next step under §6's routes; `--auto` finalizes the newest candidate clean on its own clock, `--tag` any open one (an older one on its own clean clock, #548), `--early` the newest one before its period elapses on an automatic-final route, as a human act (#627) — `testing` / `held` / `needs-new-candidate` / `refused` / `candidate-ready` / `finalized`, re-checked every run, one tracking issue per version; tags the final only where the rung row makes it automatic, or behind the human bar (see *Release finalize*, below) |
+| `release finalize [--repo P] [--auto \| --tag RC [--answered-by N [--early]]] [--dry] [--json]` | a candidate's next step under §6's routes; `--auto` finalizes the newest candidate clean on its own clock, `--tag` any open one (an older one on its own clean clock, #548, or — on a human-final row behind the human bar — before its period ends, #866), `--early` the newest one before its period elapses on an automatic-final route, as a human act (#627) — `testing` / `held` / `needs-new-candidate` / `refused` / `candidate-ready` / `finalized`, re-checked every run, one tracking issue per version; tags the final only where the rung row makes it automatic, or behind the human bar (see *Release finalize*, below) |
 | `release npm [--repo P] [--json]` | whether release-auto.yml's `npm` job publishes this repo, and what: the package, its directory and the gate, read from `release.npm` / `release.npm-gate`; read-only (see *Release npm*, below) |
 | `template [<name>] [--dest F] [--repo P] [--force]` | copy a handbook workflow template into a repo, **stamped** with the handbook version (see below) |
 | `update [<repo>...] [--apply] [--json] [--quiet]` | sweep the fleet registry for stamped copies that fell behind a changed template; `--apply` refreshes the **pristine** ones. Never commits; never touches a hand-edited copy (see below) |
@@ -1456,12 +1456,12 @@ daemon: every run re-measures from git and GitHub, and the decision is `tools/li
 | condition | what it checks | blocks |
 |---|---|---|
 | `release-policy` | the rung row is a `released-*` row and the `release:` block is valid | always |
-| `candidate` | a candidate exists, made by `colab release cut`, on `origin/main`; `--tag` names an open one (an older one is marked so, #548) | always |
+| `candidate` | a candidate exists, made by `colab release cut`, on `origin/main`; `--tag` names an open one (an older one is marked so, #548, and named with how many commits on `main` the final leaves out, #866) | always |
 | `tracking-issue` | exactly one findable record for the version | always |
 | `release-hold` | no hold on it or on a superseded open record | always |
 | `regressions` | as above | always |
-| `test-period` | the period has ended | automatic-final row, or an older `--tag` (#548) — reported, not required, on an early human final (#627) |
-| `trunk-green` | every run created since the period began on `main` — and on `trunk:` too where that is another branch (`trunk: dev`, #437: there `main` gets CI only at promotions, so a `main`-only window is close to vacuous) — of the workflows that ran at the candidate (not `pull_request`), finished without going red — a `cancelled` one needs a later success; a read that hit its limit fails closed | automatic-final row, an older `--tag`, and an early human final (read up to now, #627) |
+| `test-period` | the period has ended | automatic-final row, or an older `--tag` (#548) unless the human bar names it on a human-final row — reported, not required, on an early human final (#627) or that older `--tag` (#866) |
+| `trunk-green` | every run created since the period began on `main` — and on `trunk:` too where that is another branch (`trunk: dev`, #437: there `main` gets CI only at promotions, so a `main`-only window is close to vacuous) — of the workflows that ran at the candidate (not `pull_request`), finished without going red — a `cancelled` one needs a later success; a read that hit its limit fails closed | automatic-final row, an older `--tag`, an early human final (read up to now, #627), and an older `--tag` under the human bar on a human-final row (read up to the final, #866) |
 | `ci-green` · `full-suite` · `schema-additive` · `switch-dependencies` | §6's four candidate conditions, re-measured at the candidate's commit by the same code `release cut` uses | always |
 | `heavy-lane` | #610, under every `integration-profile`: the heavy workflow (`heavy-workflow:`, default `ci-heavy.yml`) has a green run at the candidate's exact commit. Red refuses; not yet run or still running keeps the candidate `testing` (the release workflow starts it at each candidate). No heavy workflow at the commit → passes, nothing to gate | always, where a heavy lane exists |
 | `cut-run` | #566: the run that cut the candidate — every workflow run at its commit in progress at the tag's date, minus the calling run, a cancelled one with zero jobs (a pending run displaced from the concurrency group), and a skipped one whose every job skipped (#749: a post-cut workflow gated off by its own `if: vars.<LANE>_CI` — neutral, named once as *skipped by its own gate*) — concluded `success`. A cancelled cutter is a failure: what it publishes after the cut (an image, a package) may not exist. An earlier green run at the same commit that cut nothing never vouches for it — `full-suite` sets the cancelled run aside as superseded (#461), this does not. A skipped cutter whose jobs ran or could not be read still refuses, without a re-run hint — the same `if:` skips a re-run again. #819: `release cut` writes the run that pushed the tag into its message (`Cut-Run: <id>`, or `Cut-Run: none` for a cut by hand), and a run of a `ship-ignore-workflows` workflow that is neither that run nor on the candidate's own tag is named and set aside, so a run that began at the same commit but cut nothing no longer refuses. A tag with no such record — cut before #819, or an id it could not read — sets nothing aside (refuse when unsure, as before), and the recorded cutter is counted even where it falls outside the window around the tag's date. No run around the cut (cut by hand) passes | always |
@@ -1472,8 +1472,8 @@ daemon: every run re-measures from git and GitHub, and the decision is `tools/li
 | `early-final` | #627, present only with `--early`: the human bar is met, the final is automatic by the row (not by `final-grant`), and the candidate is the newest open one. Its detail says how much of the period had elapsed | always, when `--early` is passed |
 | `human` | human-final row only (and an early final): `COLAB_HUMAN=1` + `--answered-by` + `--tag` (the `adopt` gate's precedent) | reported; absent → `candidate-ready` |
 
-The human bar never shortens a test period and never overrides a hold — on a human-final row the
-period is informational, and `release: test-period: 0d` declares none (#549). Where it is met, the final's
+The human bar never overrides a hold — on a human-final row the period is informational, also for an
+older `--tag` candidate it names (#866), and `release: test-period: 0d` declares none (#549). Where it is met, the final's
 annotated message records who answered. On a granted `deploy-tag` repo (#441) the final is automatic
 only while both grant checks pass; the tag message then names the grant and its decision issue
 (`Automatic final granted by: …`), and `--json` carries it as `grant: {issue, ruledBy}`. A human bar
@@ -1490,8 +1490,9 @@ tag message carries an `Early final:` line and `Finalized by: <name> (human bar:
 `Early final: answered by <name> after <N>h of the <M>h test period.`; `--json` carries
 `early: {answeredBy, elapsedHours, periodHours, at}`. Refused (`early-final` fails) on a human-final
 row, on a `final-grant` row (a human final there already skips the period), and on an older
-candidate (#548's own-clock rule stands). Run once the period has elapsed, it is an ordinary human
-final with no early record.
+candidate on an automatic-final row (#548's own-clock rule stands there; on a human-final row the
+bar alone finalizes an older `--tag` candidate, #866). Run once the period has elapsed, it is an
+ordinary human final with no early record.
 
 **The final's Release page (#803).** The run that tags a final also publishes its Release page
 itself — on GitHub as on a forge, marked latest, with or without a `downloads:` block — because a
@@ -1505,18 +1506,22 @@ creates, so it never fails or overwrites a page that is already there. `--json` 
 `published: {ok, detail}` — `null` when no final was tagged this run; a failure is a warning naming
 the by-hand `gh release create` command, never an undo of the final.
 
-**An older candidate by `--tag` (#548).** On an active trunk every merge cuts a candidate, and each
-starts its own clock — so a final that may only name the newest needs trunk to stop merging for a
-whole test period. `--tag` therefore names **any open candidate**. An older one is judged exactly as
-`--auto` judges it: `test-period` and `trunk-green` become required on every row (read over its own
-window `[start, endsAt)`, so a red run after it closed is about newer code), and `release-hold`,
-`regressions` and every pre-tag check apply as always — still testing → `testing`, red inside its
-window → `needs-new-candidate`; the human bar never shortens its period. The newest candidate keeps
-the human row's rule (period informational, `0d` allowed). The newer candidates stay open for the
-next version: a final closes only the records of versions below it.
-**Accepted, not built (#866):** where the final is a person's act, the human bar will finalize the older
-candidate it names before its period ends; `trunk-green` stays required up to the final, and `--auto`
-does not change ([ADR 866](../docs/adr/866-a-persons-yes-names-its-candidate.md)).
+**An older candidate by `--tag` (#548/#866).** On an active trunk every merge cuts a candidate, and
+each starts its own clock — so a final that may only name the newest needs trunk to stop merging for
+a whole test period. `--tag` therefore names **any open candidate**. An older one on an
+automatic-final row is judged exactly as `--auto` judges it: `test-period` and `trunk-green` become
+required on every row (read over its own window `[start, endsAt)`, so a red run after it closed is
+about newer code), and `release-hold`, `regressions` and every pre-tag check apply as always — still
+testing → `testing`, red inside its window → `needs-new-candidate`. On a human-final row, without
+the bar the same own-clock rule applies; with the human bar a person's yes counts for the exact
+candidate it names (#866): the older candidate is finalized also before its period ends,
+`test-period` is reported not required, and `trunk-green` stays required over its window from start
+up to the final (red inside it → `needs-new-candidate`, pending → `testing`); a hold, a regression
+and every pre-tag check still stop it. The candidate verdict names the newer open candidates and how
+many commits on `main` the final leaves out; `--auto` does not change
+([ADR 866](../docs/adr/866-a-persons-yes-names-its-candidate.md)). The newest candidate keeps the
+human row's rule (period informational, `0d` allowed). The newer candidates stay open for the next
+version: a final closes only the records of versions below it.
 
 **`--auto` (#423)** is the release workflow's daily run, and changes only *which* candidate is
 judged. Without it, the newest candidate is the one judged — so on a repo cutting a candidate every
