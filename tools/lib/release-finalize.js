@@ -41,9 +41,13 @@
  *
  * `--tag` (#548) may name ANY open candidate, not only the newest, so a human can release what
  * finished testing without trunk freezing for a whole period. An older one is held to the same rule
- * --auto applies to it: its own test period and its own trunk window are required on every row
- * (selectCandidate marks it `older`; decide() reads that). Newer candidates stay open, and a
- * version's record closes as superseded only once a final ABOVE it is tagged.
+ * --auto applies to it — its own test period and its own trunk window are required — EXCEPT (#866)
+ * on a route whose final is a person's act, where the human bar's yes counts for the candidate it
+ * names before that test period ends: the period is reported, not required, while trunk-green stays
+ * required over its window up to the final, and the candidate detail names the newer open candidates
+ * and how many commits on main the final leaves out (selectCandidate marks it `older`; decide() reads
+ * that). Newer candidates stay open, and a version's record closes as superseded only once a final
+ * ABOVE it is tagged.
  *
  * Before ANY final, the three #424 pre-tag checks (release-tag.js preTagChecks) are required:
  * manifest-version, on-trunk, outranks-final.
@@ -776,7 +780,15 @@ function decide(facts) {
   if (s.kind === 'none') { add('candidate', false, s.detail); return out('no-candidate'); }
   if (s.kind === 'already-final') { add('candidate', true, s.detail); return out('already-final', { version: s.version }); }
   if (s.kind !== 'candidate') { add('candidate', false, s.detail); return out('refused'); }
-  add('candidate', true, s.detail);
+  // #866: when an older candidate is pinned, the verdict names what the final leaves out — the
+  // newer open candidates (in selection.detail) and how many commits on main it does not contain
+  // (selection.leftOut, measured by the CLI).
+  const leftOutNote = s.older
+    ? (Number.isFinite(s.leftOut)
+      ? ` — leaves out ${s.leftOut} commit${s.leftOut === 1 ? '' : 's'} on main since it was cut`
+      : ' — leaves out an unknown number of commits on main since it was cut')
+    : '';
+  add('candidate', true, `${s.detail}${leftOutNote}`);
   const cand = s.candidate;
 
   const t = f.tracking || {};
@@ -835,12 +847,20 @@ function decide(facts) {
   // #548: an older candidate pinned by --tag is finalized only on its own clean clock — the rule
   // --auto applies to it — whatever the row: a newer candidate exists, so "the human is the test"
   // no longer explains why THIS one, and its own clean period is what does.
-  const ownClock = auto || !!s.older;
-  add('test-period', per.elapsed, s.older && !auto ? `${per.detail} — required: an older candidate is finalized only once its own period elapsed clean (#548)` : early && !per.elapsed ? `${per.detail} — reported, not required: an early human final (#627)` : per.detail, ownClock);
+  // #866: on a route where the final is a person's act, a person's yes counts for the exact
+  // candidate they were asked about, also before its test period ends. The bar's older `--tag`
+  // reports the period instead of requiring it, while trunk-green stays required over its window.
+  // `--auto` (and an automatic final) is unchanged: there the older candidate's period stays required.
+  const humanOlder = !!s.older && !auto && !!h.bar;
+  const ownClock = auto || (!!s.older && !humanOlder);
+  add('test-period', per.elapsed, humanOlder
+    ? `${per.detail} — reported, not required: a person's yes names the candidate it was asked about, also before its test period ends (#866)`
+    : s.older && !auto ? `${per.detail} — required: an older candidate is finalized only once its own period elapsed clean (#548)` : early && !per.elapsed ? `${per.detail} — reported, not required: an early human final (#627)` : per.detail, ownClock);
   const tr = f.trunk || { ok: false, permanent: false, pending: false, detail: 'not measured' };
-  // #627: an early final keeps trunk-green REQUIRED — over the elapsed part of the window.
-  const trunkRequired = ownClock || !!early;
-  add('trunk-green', tr.ok, early ? `${tr.detail} (the elapsed part of the window, up to the early final)` : tr.detail, trunkRequired);
+  // #627/#866: an early or human-bar older final keeps trunk-green REQUIRED — over the elapsed
+  // part of the window, up to the moment of the final.
+  const trunkRequired = ownClock || !!early || humanOlder;
+  add('trunk-green', tr.ok, early ? `${tr.detail} (the elapsed part of the window, up to the early final)` : humanOlder ? `${tr.detail} (required from the start of its window up to this final, #866)` : tr.detail, trunkRequired);
   // #565: a run that failed only in deploy jobs is a report on a human final (the human who decides
   // sees it), and stays a gate on an automatic one. `deployReport` carries the verdicts re-read with
   // those runs counted as passed; it is absent when no such run exists.
@@ -889,7 +909,7 @@ function decide(facts) {
     if (!tr.ok && !tr.pending) return out('refused');
     if (!per.elapsed || tr.pending) return out('testing');
   }
-  if (early) {
+  if (early || humanOlder) {
     if (!tr.ok && !tr.pending) return out('refused');
     if (tr.pending) return out('testing');
   }

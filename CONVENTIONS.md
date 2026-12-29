@@ -2066,7 +2066,10 @@ channels, publishing and deploys — is documented with the CLI, in
    An automatic final waits out its candidate's test period — three days unless a route lengthens
    it, clean only if trunk stayed green throughout and no regression against the candidate is open —
    and every condition is checked again at the moment the final is tagged. Only a person who answers
-   for the release may finalize early, and the release records who answered.
+   for the release may finalize early, and the release records who answered. A person's yes names the
+   candidate it was asked about: where the final is a person's act it counts for an older candidate
+   too — also before its test period ends — while trunk stayed green up to the final, and the
+   verdict names newer open candidates and the commits on `main` the final leaves out (#866).
 3. **[Hard C6.contract.03 — refuse: finalizing a candidate a person has held]**
    A person may hold any candidate; only a person releases the hold, and a held candidate is never
    finalized.

@@ -1315,7 +1315,7 @@ direction only, measured against the route — declared, or derived:
   **failure**. On `library-fast` and `deploy-tag-fast`, which have no test period, it is a
   failure too. **One exception: `0d`, where the final is a human act** (`final: human`,
   `deploy-tag`'s own default included) — no test period at all, because the human's finalize
-  is the test: `colab release finalize --tag <newest rc> --answered-by <name>` tags it as soon
+  is the test: `colab release finalize --tag <any open rc> --answered-by <name>` tags it as soon
   as every other check passes, and `--auto` posts `candidate-ready` on its first run (#549).
   Where the final is automatic, `0d` is a failure: the period is the only look a candidate
   gets there, and no human looked. No value shortens it for one version — a person does (#627): `--early` with the human bar ([CONVENTIONS §6](CONVENTIONS.md#6-releases)) finalizes the newest candidate before the period elapses, every other check intact; the declared period still binds every automatic final.

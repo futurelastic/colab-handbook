@@ -301,29 +301,31 @@ test('#549 decide, human row with test-period 0d: no period — the bar finalize
   assert.strictEqual(rf.decide(facts({ policy: ZERO, period, human: { bar: true, answeredBy: 'Ops' }, tracking: { number: 12, createdAt: T0, held: true } })).state, 'held', 'no period never lifts a hold');
 });
 
-test('#548 decide, human row, older --tag: its own clean period -> candidate-ready / finalized; still testing, a regression or red in its window -> no final', () => {
-  const selection = rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1');
+test('#548 decide, human row, older --tag: its own clean clock without the bar; a regression or red in its window -> no final', () => {
+  const selection = { ...rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1'), leftOut: 4 };
   const bar = { bar: true, answeredBy: 'Ops' };
   const elapsed = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(4) });
   const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) });
   const older = (over) => rf.decide(facts({ policy: HUMAN, selection, period: elapsed, ...over }));
 
-  // older eligible
+  // older eligible without the bar
   const ready = older();
   assert.strictEqual(ready.state, 'candidate-ready');
   assert.match(ready.handoff, /--tag v1\.2\.1-rc\.1 /, 'the handoff names the older candidate, not the newest');
   const tp = ready.checks.find((c) => c.condition === 'test-period');
-  assert.strictEqual(tp.required, true, 'an older pin is held to its own period, on a human row too');
+  assert.strictEqual(tp.required, true, 'without the bar an older pin is held to its own period, on a human row too');
   assert.match(tp.detail, /#548/);
   assert.strictEqual(ready.checks.find((c) => c.condition === 'trunk-green').required, true);
+  const cand = ready.checks.find((c) => c.condition === 'candidate');
+  assert.match(cand.detail, /newer, still open: v1\.2\.1-rc\.2/);
+  assert.match(cand.detail, /leaves out 4 commits on main since it was cut/);
+  // without the bar an unfinished period is not handed over
+  assert.strictEqual(older({ period: young }).state, 'testing');
   const done = older({ human: bar });
   assert.strictEqual(done.state, 'finalized');
   assert.strictEqual(done.finalTag, 'v1.2.1');
 
-  // older still testing — the human bar does not shorten its period
-  assert.strictEqual(older({ period: young, human: bar }).state, 'testing');
-  assert.strictEqual(older({ human: bar, trunk: { ok: false, permanent: false, pending: true, detail: 'in flight' } }).state, 'testing');
-  // older with a regression
+  // older with a regression or a hold
   assert.strictEqual(older({ human: bar, regressions: { ok: false, permanent: false, detail: 'open #7' } }).state, 'refused');
   assert.strictEqual(older({ human: bar, regressions: { ok: false, permanent: true, detail: 'fixed after start' } }).state, 'needs-new-candidate');
   // red inside its own window
@@ -336,10 +338,46 @@ test('#548 decide, human row, older --tag: its own clean period -> candidate-rea
   assert.strictEqual(rf.decide(facts({ policy: HUMAN, selection: newest, period: young, human: bar })).state, 'finalized');
 });
 
+test('#866 decide, human row, older --tag before its period ends: the human bar finalizes it; period reported, trunk-green required', () => {
+  const selection = { ...rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2')], 'v1.2.1-rc.1'), leftOut: 3 };
+  const bar = { bar: true, answeredBy: 'Ops' };
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1.25) });
+  const f = (over) => rf.decide(facts({ policy: HUMAN, selection, period: young, human: bar, ...over }));
+
+  const done = f();
+  assert.strictEqual(done.state, 'finalized');
+  assert.strictEqual(done.finalTag, 'v1.2.1');
+  const tp = done.checks.find((c) => c.condition === 'test-period');
+  assert.deepStrictEqual([tp.ok, tp.required], [false, false]);
+  assert.match(tp.detail, /reported, not required:.*#866/);
+  const tg = done.checks.find((c) => c.condition === 'trunk-green');
+  assert.deepStrictEqual([tg.ok, tg.required], [true, true]);
+  const cand = done.checks.find((c) => c.condition === 'candidate');
+  assert.match(cand.detail, /newer, still open: v1\.2\.1-rc\.2/);
+  assert.match(cand.detail, /leaves out 3 commits on main since it was cut/);
+
+  // everything else stays required
+  assert.strictEqual(f({ regressions: { ok: false, permanent: false, detail: 'open #7' } }).state, 'refused');
+  assert.strictEqual(f({ regressions: { ok: false, permanent: true, detail: 'fixed after start' } }).state, 'needs-new-candidate');
+  assert.strictEqual(f({ supersededHeld: [9] }).state, 'held');
+  assert.strictEqual(f({ schema: { ok: false, detail: 'drop column' } }).state, 'refused');
+  assert.strictEqual(f({ ci: { ok: false, detail: 'red' } }).state, 'refused');
+  assert.strictEqual(f({ heavy: { ok: false, pending: true, detail: 'in flight' } }).state, 'testing');
+
+  // trunk-green stays required over the elapsed part of its window, up to this final
+  assert.strictEqual(f({ trunk: { ok: false, permanent: false, pending: true, detail: 'in flight' } }).state, 'testing');
+  assert.strictEqual(f({ trunk: { ok: false, permanent: true, pending: false, detail: 'red' } }).state, 'needs-new-candidate');
+  assert.strictEqual(f({ trunk: { ok: false, permanent: false, pending: false, detail: 'unread' } }).state, 'refused');
+  // without the bar it is not finalized
+  assert.strictEqual(rf.decide(facts({ policy: HUMAN, selection, period: young })).state, 'testing');
+});
+
 test('#548 decide, auto row, older --tag: same rule as the newest — its own clean period finalizes', () => {
   const selection = rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1');
   assert.strictEqual(rf.decide(facts({ selection })).state, 'finalized');
-  assert.strictEqual(rf.decide(facts({ selection, period: rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) }) })).state, 'testing');
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) });
+  assert.strictEqual(rf.decide(facts({ selection, period: young })).state, 'testing');
+  assert.strictEqual(rf.decide(facts({ selection, period: young, human: { bar: true, answeredBy: 'Ops' } })).state, 'testing', 'the human bar does not shorten the period on an automatic-final row');
 });
 
 test('decide: rows with nothing to finalize refuse; no candidate and already-final are their own states', () => {

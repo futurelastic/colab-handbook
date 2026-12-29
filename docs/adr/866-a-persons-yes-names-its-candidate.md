@@ -1,7 +1,7 @@
 # A person's yes counts for the candidate it names
 
-Status: Accepted, not built (#866). Until #866 lands, `colab release finalize` still refuses an older
-candidate whose own test period is running.
+Status: Accepted, built (#866). `colab release finalize` now finalizes an older candidate named by
+`--tag` under the human bar on a human-final row, also before its own test period ends.
 
 Ruled by the owner on 2026-12-29. It replaces one part of #548: that a person's final on an **older**
 candidate waits until that candidate's own test period has ended. The rest of #548 stands.
