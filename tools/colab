@@ -13946,8 +13946,12 @@ function docsOnlyTipDoor(repoAbs, trunk, tipSha, readOpts) {
 function shipDocsOnlyCi(repoAbs, doc, target, branch) {
   const ref = shipRefFor(repoAbs, branch);
   const d = docsOnly.shipDocsOnly(git, repoAbs, target, ref, doc);
-  if (!d.docsOnly) return { applies: false, files: d.files, reason: d.reason, scan: null };
-  return { applies: true, files: d.files, reason: d.reason, scan: secretScan.scanBranch(git, repoAbs, target, ref) };
+  if (!d.docsOnly) return { applies: false, files: d.files, reason: d.reason, scan: null, onRemote: false };
+  // #711/#867: the red-trunk door is for a pushed candidate only — the same precondition as the
+  // branch-run read. A local-only branch may be classified here for #606's autonomy/row reporting,
+  // but it must not open a trunk-CI door `gh` has never seen.
+  const onRemote = !!git.branchRefs(repoAbs, branch).remoteSha;
+  return { applies: true, files: d.files, reason: d.reason, scan: secretScan.scanBranch(git, repoAbs, target, ref), onRemote };
 }
 
 /** #606: the 🚢 comment's evidence clause for a docs-only ship — files, and the trunk sha CI was read at. */
@@ -14136,7 +14140,7 @@ function applyRedTrunkExemptions(raw, target, trunk, redSha, grantThunk, cureThu
   // touching a `ci-docs-skip` path, or one whose secret check refused, falls through and refuses as
   // before.
   const dc = docsOnlyThunk ? docsOnlyThunk() : null;
-  if (dc && dc.applies && dc.scan && dc.scan.ok) {
+  if (dc && dc.applies && dc.onRemote && dc.scan && dc.scan.ok) {
     return {
       name: raw.name, ok: true, class: null,
       detail: `PRECONDITION OVERRIDDEN by the documentation-only door (#867) — ${trunk}@${shortSha(redSha)} is red, but the branch is documentation only (${dc.files} files, secret check clean — #606), so CI is not required; the landing is not a cure and ${trunk} still reads red at ${shortSha(redSha)} (raw: ${raw.detail})`,
