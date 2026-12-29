@@ -1327,10 +1327,12 @@ patch, feat → minor, a breaking change → minor pre-1.0 and a refusal from 1.
 override it to patch or minor with a `--reason`; the chosen bump, the override and every condition's
 detail are recorded in the annotated tag's message. The tag is pushed to origin; if the push fails
 the local tag is deleted again, so a refusal or a failure never leaves a candidate behind.
-**The step from `0.x` to `1.0.0` is a recorded decision (#869).** The repo owner records a
-decision issue whose body carries exactly one `First stable version: v1.0.0` line and names its
-number in `release.first-stable: <N>`. While the record is live — `decision-recorded` label, a
-live trusted `⚖ Decision recorded` comment, not reopened — a `0.x` repo's next cut is
+**The step from `0.x` to `1.0.0` is a recorded decision (#869).** On an open issue, the repo owner
+writes `decision.md` with exactly one `First stable version: v1.0.0` line plus the reasoning, then
+records it with `colab decision <N> --record --ruled-by "<owner's name>" --body-file decision.md`.
+The line is read from the recorded `⚖ Decision recorded` comment (not the issue body). The repo
+names the issue in `release.first-stable: <N>`. While the record is live — `decision-recorded` label,
+a live trusted `⚖ Decision recorded` comment, not reopened — a `0.x` repo's next cut is
 `v1.0.0-rc.N` on every route that cuts candidates, with the same checks (a breaking change still
 needs `MIGRATION.md` for `v1.0.0`); on `library-fast` the cut makes a candidate for this one
 version. Without a live decision (or with an unread or reopened one) the `0.x` → `1.0.0` step is

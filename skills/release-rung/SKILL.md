@@ -114,8 +114,7 @@ and the release would never finalize.
 - No bump owed (docs/chore only).
 - A major, in any form — except the `v1.0.0` candidate under a live `release.first-stable`
   decision (`release-policy` passes; the final stays a person's go).
-- No final tag yet: the first version is a human's to choose — unless a live
-  `release.first-stable` decision records `v1.0.0` (`release.first-stable: <N>`).
+- No final tag yet: the first version is a human's to choose.
 
 ## 2. Candidate — cut it, open its record, draft its notes
 

@@ -1203,6 +1203,18 @@ test('#869 a live v1.0.0 candidate on an automatic route stops at candidate-read
   assert.match(msg, /^Version decided by: release\.first-stable -> decision #7, ruled by Boss$/m);
 });
 
+test('#869 a live final-grant on deploy-tag still stops the v1.0.0 candidate at candidate-ready', () => {
+  const v = rf.decide(fsFacts({ policy: GRANTED, finalGrant: GRANT_OK, migrations: NO_MIGRATION }));
+  assert.strictEqual(v.state, 'candidate-ready');
+  assert.strictEqual(v.finalTag, null);
+  assert.strictEqual(v.grant, null);
+  assert.match(v.handoff, /COLAB_HUMAN=1 colab release finalize --tag v1\.0\.0-rc\.1 --answered-by/);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'final-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'migration-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'human').ok, false);
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+});
+
 test('#869 a withdrawn or unread first-stable decision refuses the v1.0.0 candidate on its own row', () => {
   for (const [state, reason, re] of [
     ['withdrawn', 'release.first-stable is not declared', /first-stable decision is not live — release\.first-stable is not declared/],
@@ -1217,6 +1229,19 @@ test('#869 a withdrawn or unread first-stable decision refuses the v1.0.0 candid
     assert.match(row.detail, re);
     assert.ok(!v.handoff, `no hand-off while the decision is ${state}`);
   }
+});
+
+test('#869 a v2.0.0 candidate on an automatic route still finalizes by itself', () => {
+  const selection = rf.selectCandidate([rcTag('v2.0.0-rc.1')]);
+  const v = rf.decide(facts({
+    selection, tags: ['v1.0.0', 'v2.0.0-rc.1'],
+    firstStable: FS_FACT('withdrawn', { reason: 'key absent' }),
+  }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(v.finalTag, 'v2.0.0');
+  assert.ok(!v.checks.some((c) => c.condition === 'first-stable'));
+  assert.ok(!v.checks.some((c) => c.condition === 'human'));
+  assert.ok(!('versionDecision' in v));
 });
 
 test('#869 testPeriodDaysFor: a v1.0.0 candidate gets TEST_PERIOD_DAYS where the route has none; trackingBody says a human act', () => {

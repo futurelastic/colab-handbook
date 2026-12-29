@@ -2107,7 +2107,7 @@ number — save the one recorded step a repo owner may make to take `0.x` to `v1
 - **[Hard — gate: colab release cut refuses]** **A major must carry a migration section with the measured cost** — what an adopter or
   consumer has to change, and how much of it was measured — **or it is refused.** A major
   with no migration section is not cut, by the workflow or by hand.
-- **one recorded step is a person's: `0.x` → `v1.0.0`** (#869). The owner of a repo records a
+- **[Hard C6.rel.138 — refuse: the 0.x to v1.0.0 step without a live recorded decision]** **one recorded step is a person's: `0.x` → `v1.0.0`** (#869). The owner of a repo records a
   decision whose body carries exactly one `First stable version: v1.0.0` line and names it in
   `release.first-stable: <N>` (valid only where the cut makes a candidate: `public-tool`,
   `rapid-app`, `deploy-tag`, and `library-fast` with its automatic final). While that decision

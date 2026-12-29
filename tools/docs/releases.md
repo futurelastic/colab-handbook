@@ -129,9 +129,11 @@ The rule: [CONVENTIONS.md §6, Versioning](../../CONVENTIONS.md#6-releases) and
 is computed except the one fixed step from `0.x` to `v1.0.0`, which a repo owner may decide on the
 record ([ADR 869](../../docs/adr/869-first-stable-version-is-decided.md)).
 
-- **Recording it.** Open a decision issue whose body carries exactly one
-  `First stable version: v1.0.0` line, record it with the normal decision label and a live trusted
-  `⚖ Decision recorded` comment, and name its number in `project.yml`: `release.first-stable: 123`.
+- **Recording it.** On an open decision issue, the owner writes `decision.md` with exactly one
+  `First stable version: v1.0.0` line plus the reasoning, then runs
+  `colab decision <N> --record --ruled-by "<owner's name>" --body-file decision.md`. The line is
+  read from the recorded `⚖ Decision recorded` comment (not the issue body); the record must be
+  live and trusted. Name the issue in `project.yml`: `release.first-stable: 123`.
   The key is valid only where the cut makes a candidate: `public-tool`, `rapid-app`, `deploy-tag`,
   and `library-fast` with `final: auto`. On `deploy-tag-fast`, `none`, `live`, `candidates: off`,
   and `library-fast` with `final: human` it is a **failure**.
@@ -146,7 +148,7 @@ record ([ADR 869](../../docs/adr/869-first-stable-version-is-decided.md)).
   is clean and hands over `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by
   "<your name>"`; `--auto` never finalizes `v1.0.0`. On `deploy-tag` the human bar is as it always
   was.
-- **Without a live record.** A `0.x` → `v1.0.0` cut refuses (`release-policy`), an audit fails
+- **Without a live record.** A `0.x` → `v1.0.0` cut refuses (`version`), an audit fails
   (`release.first-stable #N has no resolvable first stable version — <detail>`, skipped as not
   checked under `--offline`), and an existing `v1.0.0-rc.N` candidate is left unfinalized: withdrawn
   candidates are left out of the open set (listed in `skipped`), an unread record refuses the run, and
