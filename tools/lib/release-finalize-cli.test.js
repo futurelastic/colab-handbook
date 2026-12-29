@@ -1016,3 +1016,21 @@ test('#827: a real finalize (no --dry) on a private repo still refuses — only 
   assert.match(r.err, /git fetch --tags origin main failed/);
   assert.deepStrictEqual(tracking(fx), [], 'a refused finalize writes nothing');
 });
+
+// ---- #868: the --tag help describes both older-candidate cases (#548/#866) -----------------------
+
+test('#868: release finalize --help describes both older --tag cases, names #866, and drops "on every row"', () => {
+  const r = spawnSync(process.execPath, [COLAB, 'release', 'finalize', '--help'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const m = /^  --tag <rc>[\s\S]*?(?=^  --answered-by)/m.exec(r.stdout);
+  assert.ok(m, 'the --tag entry is in the help text');
+  const tag = m[0];
+  assert.doesNotMatch(tag, /on every row/);
+  assert.match(tag, /#866/);
+  assert.match(tag, /automatic-final row/);
+  assert.match(tag, /without\s+the human bar/);
+  assert.match(tag, /reported, not\s+required/);
+  assert.match(tag, /trunk-green stays\s+required up to the final/);
+  assert.match(tag, /verdict names the newer open candidates/);
+  assert.match(tag, /commits on main the final leaves out/);
+});

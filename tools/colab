@@ -2815,10 +2815,15 @@ Conditions (--json checks[].condition; required:false means reported, not blocki
                       pre-filled. Never combines with --tag/--answered-by. testing / no-candidate /
                       already-final exit 0 (nothing to do yet is the ordinary output)
   --tag <rc>          pin the candidate a human reviewed — the newest one, or any OLDER open candidate
-                      (#548). An older one is judged on its own clock exactly as --auto judges it: its
-                      own test period must have elapsed and trunk-green is read over its own window, on
-                      every row; release-hold and regressions as always. Newer candidates stay open
-                      for the next version — only versions below the final are closed as superseded
+                      (#548). An older one on an automatic-final row, or on a human-final row without
+                      the human bar, is judged on its own clock exactly as --auto judges it: its own
+                      test period must have elapsed and trunk-green is read over its own window. On a
+                      human-final row with the human bar a person's yes names the candidate it was
+                      asked about (#866): the older candidate's own test period is reported, not
+                      required, while trunk-green stays required up to the final. Release-hold and
+                      regressions apply as always. The verdict names the newer open candidates and how
+                      many commits on main the final leaves out. Newer candidates stay open for the
+                      next version — only versions below the final are closed as superseded
   --answered-by <n>   with COLAB_HUMAN=1 and --tag: the human bar for a final that is a human act.
                       No field, flag or project.yml value lowers it, and on its own it never shortens a
                       test period. Where the final is a human act the period is informational anyway,
