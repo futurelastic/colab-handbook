@@ -1,6 +1,6 @@
 # The step from 0.x to 1.0.0 is decided, not computed
 
-Status: Accepted, not built (#869). Until it is built, `colab release cut` still refuses `v1.0.0`.
+Status: Accepted, built (#869). The recorded decision, candidate cut and human final handoff are in `colab release cut`, `colab release finalize` and the release audit.
 
 Ruled by the owner on 2026-12-30. It amends point 1 of the ruling on #420 (2026-10-02), "Every version
 number is computed, majors included. No human picks or approves a number": the step to `1.0.0` is the
@@ -9,10 +9,10 @@ one exception. Every other number stays computed.
 ## Context
 
 Below 1.0 a breaking change counts as a minor, so no commit can ever compute `v1.0.0`. The tool refuses
-the step for every flag and both version sources, and its messages call it "a human decision", or say
-to tag it by hand. No command takes that decision.
+the step for every flag and both version sources, and its messages called it "a human decision", or said
+the tag had to be pushed by hand. No command took that decision.
 
-The only way left is a tag pushed by hand. It skips the candidate, the full checks, the finalize checks
+The only way left was a hand-pushed tag. It skipped the candidate, the full checks, the finalize checks
 and the record of who said yes. The text and the tool also disagree: CONVENTIONS §6 says that every
 number is computed, and the refusal cites that same section for a human decision.
 

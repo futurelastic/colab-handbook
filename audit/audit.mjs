@@ -334,7 +334,7 @@ function parseFlatYaml(text) {
         if (indent.length === mapIndent && subTrimmed !== "" && !inlineList) {
           if (out[mapKey] === null || typeof out[mapKey] !== "object") out[mapKey] = {};
           // #439: an unquoted whole number under `release:` is a number, as the CLI's YAML reader
-          // reads it (`candidates-per-day: 1`, `final-grant: 7`) — kept a string, the one reading
+          // reads it (`candidates-per-day: 1`, `final-grant: 7`, `first-stable: 7`) — kept a string, the one reading
           // in release-policy.js failed a valid declaration that colab release cut accepts. A
           // quoted "1" stays a string on both readers, and fails on both.
           const scalar = parseScalarValue(subRaw);
@@ -1770,6 +1770,21 @@ function auditRepoInner(target, ctx) {
           fail(rel.effective.route === releasePolicy.FAST_ROUTE
             ? `route: deploy-tag-fast has no resolvable operator grant — ${v.detail} (CONVENTIONS.md §6, A final on every green head)`
             : `release.final: auto on deploy-tag has no resolvable operator grant — ${v.detail} (CONVENTIONS.md §6, An operator-granted automatic final)`);
+        }
+      }
+      // #869: release.first-stable points at a decision record whose body names the first stable
+      // version — a tracker fact, read the same way as final-grant. Unreadable fails closed; under
+      // --offline it is recorded, not judged.
+      const fsDecl = rel.effective.firstStable;
+      if (fsDecl && ctx.offline) {
+        info.releaseFirstStable = { issue: fsDecl.issue, ok: null, checked: false, reason: "--offline" };
+      } else if (fsDecl) {
+        const v = releasePolicy.firstStableVerdict(src.issue ? src.issue(fsDecl.issue) : null, {
+          issue: fsDecl.issue, trust: trustHumansLib.parseTrustHumans(cfg), version: releasePolicy.FIRST_STABLE_VERSION,
+        });
+        info.releaseFirstStable = { issue: fsDecl.issue, ok: v.ok, ruledBy: v.ruledBy };
+        if (!v.ok) {
+          fail(`release.first-stable #${fsDecl.issue} has no resolvable first stable version — ${v.detail} (CONVENTIONS.md §6, Versioning)`);
         }
       }
     }

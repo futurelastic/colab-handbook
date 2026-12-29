@@ -76,6 +76,10 @@ const { VERSION_RE } = releaseCodec;
 const CANDIDATE_RE = /^(v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-rc\.([1-9][0-9]*)$/;
 const CUT_SUBJECT_SUFFIX = '(colab release cut)';
 const HOLD_LABEL = 'release-hold';
+// #869: the one version whose step a recorded decision may take, and the period a v1.0.0 candidate
+// gets on a route that has none of its own (library-fast).
+const FIRST_STABLE_VERSION = 'v1.0.0';
+const TEST_PERIOD_DAYS = 3;
 
 const STATES = Object.freeze([
   'no-candidate', 'already-final', 'testing', 'held', 'needs-new-candidate', 'refused', 'candidate-ready', 'finalized',
@@ -84,7 +88,7 @@ const STATES = Object.freeze([
 const CONDITIONS = Object.freeze([
   'release-policy', 'candidate', 'tracking-issue', 'release-hold', 'regressions', 'test-period', 'trunk-green',
   'ci-green', 'full-suite', 'heavy-lane', 'cut-run', 'deploy-report', 'schema-additive', 'switch-dependencies',
-  ...releaseTag.PRE_TAG_CONDITIONS, 'final-grant', 'migration-grant', 'early-final', 'human',
+  ...releaseTag.PRE_TAG_CONDITIONS, 'final-grant', 'migration-grant', 'early-final', 'first-stable', 'human',
 ]);
 
 // A completed run with one of these conclusions does not make trunk red.
@@ -107,6 +111,41 @@ function parseCandidate(tag) {
   return m ? { version: m[1], n: Number(m[2]) } : null;
 }
 
+// ---- #869: the first-stable decision fact ------------------------------------------------------
+
+function isFirstStableVersion(version) { return version === FIRST_STABLE_VERSION; }
+
+/**
+ * #869: the test period a candidate of `version` runs for. A route with no period of its own
+ * (library-fast: null) gives a v1.0.0 candidate TEST_PERIOD_DAYS, so it is tested like any other.
+ */
+function testPeriodDaysFor(version, testPeriodDays) {
+  if (version === FIRST_STABLE_VERSION && (testPeriodDays === null || testPeriodDays === undefined)) return TEST_PERIOD_DAYS;
+  return testPeriodDays;
+}
+
+/**
+ * #869: the fact the CLI builds once before selecting (plan part 5):
+ *   undefined  no fact supplied — the caller predates #869 (or the version is not v1.0.0): unchanged
+ *   null       live — the owner's recorded decision stands
+ *   { version: 'v1.0.0', state: 'live' | 'withdrawn' | 'unread', reason?, issue?, ruledBy? }
+ * Returns null when the fact does not apply to this version.
+ */
+function firstStableFactOf(version, fact) {
+  if (version !== FIRST_STABLE_VERSION) return null;
+  if (fact === undefined) return null;
+  if (fact === null) return { state: 'live' };
+  return fact;
+}
+
+/** #869: why a v1.0.0 candidate cannot be taken (withdrawn or unread). */
+function firstStableRefusal(tag, fact) {
+  const f = fact || {};
+  const reason = f.reason || 'no live first-stable decision';
+  if (f.state === 'unread') return `${tag} is for ${FIRST_STABLE_VERSION} and its first-stable decision could not be read — ${reason}`;
+  return `${tag} is for ${FIRST_STABLE_VERSION}, whose first-stable decision is not live — ${reason}`;
+}
+
 // ---- the tracking issue -------------------------------------------------------------------------
 
 /** The version a tracking issue's body declares, or null. Only the marker counts, never the title. */
@@ -127,12 +166,17 @@ function trackingTitle(version) { return `release: ${version}`; }
 function trackingBody({ version, row, final, testPeriodDays, openedBy = 'colab release finalize' }) {
   // #733: `colab release cut` opens the same record when it refuses a destructive schema change, so the
   // migration grant has an issue to sit on before the first candidate exists; finalize then reuses it.
+  // #869: a v1.0.0 candidate is always a human act — the decision sets the version, never the final.
+  const days = testPeriodDaysFor(version, testPeriodDays);
+  const finalText = version === FIRST_STABLE_VERSION && (final === 'auto' || final === undefined)
+    ? `a human act after a clean ${days}-day test period — ${FIRST_STABLE_VERSION} is never tagged by --auto`
+    : final === 'auto' ? `automatic after a clean ${days}-day test period` : 'a human act';
   return [
     releaseMarker(version),
     '',
     `Release tracking record for **${version}** — opened by \`${openedBy}\` (CONVENTIONS.md §6, *The release rung*). A record, not a unit of work: never claimed, never started.`,
     '',
-    `- Rung row: \`${row}\` — the final tag is **${final === 'auto' ? `automatic after a clean ${testPeriodDays}-day test period` : 'a human act'}**.`,
+    `- Rung row: \`${row}\` — the final tag is **${finalText}**.`,
     `- **Veto:** add the \`${HOLD_LABEL}\` label. While it is present no final is tagged for this version; only a human removes it.`,
     `- **Regression against a candidate:** \`colab blocked <this issue> --by <regression issue>\`. An open one stops the final; one closed after the test period started means a new candidate is owed, and the test period restarts on it.`,
     '- Candidates are the `' + version + '-rc.N` tags; each one is announced below as it is picked up.',
@@ -151,7 +195,7 @@ function trackingBody({ version, row, final, testPeriodDays, openedBy = 'colab r
  *   { kind: 'candidate', older: true, newest: <tag>, … }   #548: `pin` names an open candidate that
  *     is not the newest — decide() then requires its own test period and trunk window, as --auto does
  */
-function selectCandidate(tags, pin, remote = 'origin') {
+function selectCandidate(tags, pin, remote = 'origin', firstStable) {
   const all = tags || [];
   const finals = new Set(all.filter((t) => parseVersion(t.name)).map((t) => t.name));
   const rcs = all.map((t) => ({ t, p: parseCandidate(t.name) })).filter((x) => x.p);
@@ -163,9 +207,22 @@ function selectCandidate(tags, pin, remote = 'origin') {
     if (finals.has(p.version)) return { kind: 'already-final', version: p.version, detail: `${p.version} is already a final tag` };
   }
 
-  const open = rcs.filter((x) => !finals.has(x.p.version));
+  const openAll = rcs.filter((x) => !finals.has(x.p.version));
+  // #869: a withdrawn first-stable decision leaves its v1.0.0 candidates out of the open set — they
+  // are not counted as superseded, an older 0.x pin stays newest, and a pin naming one is refused.
+  const factFor = (x) => firstStableFactOf(x.p.version, firstStable);
+  const withdrawn = openAll.filter((x) => { const fs = factFor(x); return !!(fs && fs.state === 'withdrawn'); });
+  const open = openAll.filter((x) => { const fs = factFor(x); return !(fs && fs.state === 'withdrawn'); });
+  if (pin) {
+    const hit = withdrawn.find((x) => x.t.name === pin);
+    if (hit) return { kind: 'refused', detail: firstStableRefusal(pin, factFor(hit)) };
+  }
   if (!open.length) {
     if (pin) return { kind: 'refused', detail: `--tag ${pin} is not an open candidate` };
+    if (withdrawn.length) {
+      const w = withdrawn[withdrawn.length - 1];
+      return { kind: 'refused', detail: firstStableRefusal(w.t.name, factFor(w)) };
+    }
     const done = rcs.map((x) => x.p.version).sort(compareVersions);
     return done.length
       ? { kind: 'already-final', version: done[done.length - 1], detail: `every candidate's version is already final (newest: ${done[done.length - 1]})` }
@@ -214,14 +271,16 @@ function selectCandidate(tags, pin, remote = 'origin') {
  * { tag, version, n, sha, cutAt, refused } where `refused` is null or why this one candidate can never
  * be finalized (hand-made, off main, no tagger date) — it is skipped, never finalized, and reported.
  */
-function openCandidates(tags, remote = 'origin') {
+function openCandidates(tags, remote = 'origin', firstStable) {
   const all = tags || [];
   const finals = new Set(all.filter((t) => parseVersion(t.name)).map((t) => t.name));
   const open = all.map((t) => ({ t, p: parseCandidate(t.name) })).filter((x) => x.p && !finals.has(x.p.version));
   open.sort((a, b) => compareVersions(b.p.version, a.p.version) || b.p.n - a.p.n);
   return open.map(({ t, p }) => {
     let refused = null;
-    if (!t.annotated || !String(t.subject || '').endsWith(CUT_SUBJECT_SUFFIX)) refused = `${t.name} was not made by \`colab release cut\` — a candidate cut by hand is never finalized`;
+    const fs = firstStableFactOf(p.version, firstStable);
+    if (fs && fs.state !== 'live') refused = firstStableRefusal(t.name, fs);
+    else if (!t.annotated || !String(t.subject || '').endsWith(CUT_SUBJECT_SUFFIX)) refused = `${t.name} was not made by \`colab release cut\` — a candidate cut by hand is never finalized`;
     else if (!t.onMain) refused = `${t.name} (${String(t.sha).slice(0, 7)}) is not on ${remote}/main`;
     else if (!t.date || Number.isNaN(Date.parse(t.date))) refused = `${t.name} has no readable tagger date — its test period cannot be placed`;
     return { tag: t.name, version: p.version, n: p.n, sha: t.sha, cutAt: refused ? null : new Date(t.date).toISOString(), refused };
@@ -262,7 +321,12 @@ function pickNewestClean(evaluations) {
   const ev = evaluations || [];
   if (!ev.length) return { candidate: null, verdict: null, skipped: [] };
   const held = ev.find((e) => e.verdict.state === 'held');
-  const pick = held || ev.find((e) => e.verdict.state === 'finalized') || ev[0];
+  // #869: a candidate waiting for a human's go (candidate-ready, e.g. a v1.0.0 candidate after its
+  // period) is handed over before falling back to a newer candidate still testing on a busy trunk.
+  const pick = held
+    || ev.find((e) => e.verdict.state === 'finalized')
+    || ev.find((e) => e.verdict.state === 'candidate-ready')
+    || ev[0];
   return {
     candidate: pick.candidate,
     verdict: pick.verdict,
@@ -758,7 +822,13 @@ function decide(facts) {
   const f = facts || {};
   const checks = [];
   const add = (condition, ok, detail, required = true) => checks.push({ condition, ok: !!ok, required, detail });
-  const out = (state, extra = {}) => ({ state, checks, finalTag: null, handoff: null, grant: null, ...extra });
+  let versionDecision = null;
+  let firstStableApplies = false;
+  const out = (state, extra = {}) => ({
+    state, checks, finalTag: null, handoff: null, grant: null,
+    ...(firstStableApplies ? { versionDecision } : {}),
+    ...extra,
+  });
 
   const p = f.policy;
   const finalMode = p && p.effective ? p.effective.final : 'human';
@@ -791,6 +861,26 @@ function decide(facts) {
   add('candidate', true, `${s.detail}${leftOutNote}`);
   const cand = s.candidate;
 
+  // #869: the first-stable decision fact. `undefined` = not supplied (the output is unchanged);
+  // `null` = live; an object says live (with issue/ruledBy) or why it is not (withdrawn/unread).
+  const fs = firstStableFactOf(cand.version, f.firstStable);
+  firstStableApplies = !!fs;
+  const firstStableLive = firstStableApplies && fs.state === 'live';
+  const fsIssue = firstStableLive && fs.issue !== undefined && fs.issue !== null ? fs.issue : null;
+  const fsRuledBy = fsIssue !== null ? (fs.ruledBy || null) : null;
+  // The CLI builds `null` for a live fact (plan part 5) and names the decision it read separately.
+  const named = firstStableLive && fsIssue === null && f.versionDecision && f.versionDecision.issue !== undefined
+    ? { issue: f.versionDecision.issue, ruledBy: f.versionDecision.ruledBy || null } : null;
+  versionDecision = firstStableLive
+    ? (fsIssue !== null ? { issue: fsIssue, ruledBy: fsRuledBy } : named)
+    : null;
+  if (firstStableApplies) {
+    // #869: the policy row states the period this candidate runs for (library-fast gives a v1.0.0
+    // candidate TEST_PERIOD_DAYS instead of none).
+    // The row index 0 is the release-policy row added above.
+    checks[0].detail = `${p.derived.axis} (${row}): final ${finalMode}, test period ${testPeriodDaysFor(cand.version, p.effective.testPeriodDays)}d — ${FIRST_STABLE_VERSION} is a first-stable candidate`;
+  }
+
   const t = f.tracking || {};
   if (t.error) { add('tracking-issue', false, t.error); return out('refused'); }
   // #681: `none` — a remote where no run opens a tracking record (a forge: the adopter's tracker).
@@ -800,6 +890,18 @@ function decide(facts) {
   add('release-hold', !held.length, held.length
     ? `${HOLD_LABEL} on ${held.map((n) => `#${n}`).join(', ')} — a human veto; not finalized while it is present, and no command removes it`
     : `no ${HOLD_LABEL} on the tracking issue${(f.supersededHeld || []).length ? '' : ' or any superseded open one'}`);
+
+  // #869: a v1.0.0 candidate exists only while the owner's recorded first-stable decision is live.
+  if (firstStableApplies) {
+    const liveIssue = fsIssue !== null ? fsIssue : (named ? named.issue : null);
+    const liveRuledBy = fsIssue !== null ? fsRuledBy : (named ? named.ruledBy : null);
+    const detail = firstStableLive
+      ? `live — the owner's recorded decision sets ${FIRST_STABLE_VERSION}${liveIssue !== null ? ` (release.first-stable #${liveIssue}${liveRuledBy ? `, ruled by ${liveRuledBy}` : ''})` : ''}`
+      : fs.state === 'unread'
+        ? `the first-stable decision could not be read — ${fs.reason || 'unread'}; an unread decision is not a live one`
+        : `the first-stable decision is not live — ${fs.reason || 'withdrawn'}`;
+    add('first-stable', firstStableLive, detail);
+  }
 
   const h = f.human || { bar: false };
   // #441: an automatic final that deploys production exists only by the operator's grant.
@@ -894,7 +996,7 @@ function decide(facts) {
   }
   // #424: before any final — the tag equals the manifests, the commit is on trunk, the version outranks the latest final.
   for (const c of releaseTag.preTagChecks({ tag: cand.version, manifests: f.manifests, ancestry: f.ancestry, tags: f.tags, trunk: 'main', versionSource: p.effective.versionSource === 'tag' ? 'tag' : 'manifest' })) add(c.condition, c.ok, c.detail);
-  if (!auto) {
+  if (!auto || firstStableApplies) {
     add('human', h.bar, h.bar
       ? `human bar met — answered by ${h.answeredBy}`
       : 'the final tag is a human act on this row: an agent run stops at candidate-ready and hands over the command');
@@ -914,6 +1016,9 @@ function decide(facts) {
     if (tr.pending) return out('testing');
   }
   if (hv && hv.pending) return out('testing'); // #610: the heavy lane is still to run or still running
+  // #869: a live first-stable candidate is still handed to a person before the final — on every route,
+  // including one whose final is automatic: the decision sets the version, never the final tag.
+  if (firstStableApplies && !h.bar) return out('candidate-ready', { handoff: handoffCommand(cand.tag) });
   if (auto) return out('finalized', { finalTag: cand.version, grant: grantUsed });
   if (!h.bar) return out('candidate-ready', { handoff: handoffCommand(cand.tag) });
   return out('finalized', { finalTag: cand.version, ...(early && !per.elapsed ? { early } : {}) });
@@ -977,6 +1082,7 @@ function tagMessage(verdict, { candidate, period, actor, checkedBy }) {
     period ? (period.days === 0 ? 'Test period: none (release.test-period: 0d — the human final is the test)' : `Test period: ${period.start} -> ${period.endsAt}`) : null,
     verdict.early ? `Early final: ${earlyLine(verdict.early)}` : null,
     `Finalized by: ${actor}`,
+    verdict.versionDecision ? `Version decided by: release.first-stable -> decision #${verdict.versionDecision.issue}${verdict.versionDecision.ruledBy ? `, ruled by ${verdict.versionDecision.ruledBy}` : ''}` : null,
     checkedBy ? `Checked by: ${checkedBy}` : null,   // #673: which colab decided
     verdict.grant ? `Automatic final granted by: release.final-grant -> decision #${verdict.grant.issue}${verdict.grant.ruledBy ? `, ruled by ${verdict.grant.ruledBy}` : ''} (an operator's per-repo grant; deleting it, or final: human, revokes it)` : null,
     '',
@@ -987,6 +1093,7 @@ function tagMessage(verdict, { candidate, period, actor, checkedBy }) {
 
 module.exports = {
   STATES, CONDITIONS, HOLD_LABEL, CUT_SUBJECT_SUFFIX,
+  FIRST_STABLE_VERSION, TEST_PERIOD_DAYS, isFirstStableVersion, testPeriodDaysFor, firstStableFactOf, firstStableRefusal,
   parseVersion, compareVersions, parseCandidate,
   parseReleaseMarker, releaseMarker, eventMarker, hasEvent, trackingTitle, trackingBody,
   selectCandidate, openCandidates, pickNewestClean, stateDetail, windowHasRed, whyNoFinal, periodVerdict, cutRunVerdict, parseCutRun, isDeployJob, deployOnlyFailures, deployReportDetail, trunkGreenVerdict, windowBranches, mergeWindowRuns, regressionVerdict,

@@ -1153,3 +1153,170 @@ test('#676: an unlistable tree with a declaration is unread (layout null), and t
   assert.strictEqual(v.ok, false);
   assert.strictEqual(v.unread, true);
 });
+
+// ---- #869: v1.0.0 always waits for a person -----------------------------------------------------
+
+const LIB = releasePolicy.evaluateRelease({ trunk: 'main', exposure: 'released', production: null, deploy: 'none', release: { route: 'library-fast' } });
+const FS_FACT = (state, extra = {}) => ({ version: 'v1.0.0', state, ...extra });
+const fsSelection = () => rf.selectCandidate([rcTag('v1.0.0-rc.1')]);
+const fsFacts = (over = {}) => facts({
+  policy: AUTO, selection: fsSelection(), tags: ['v1.0.0-rc.1'], firstStable: null,
+  versionDecision: { issue: 7, ruledBy: 'Boss' }, ...over,
+});
+
+test('#869 firstStableFactOf: absent/undefined applies to no version; null is live for v1.0.0 only', () => {
+  assert.strictEqual(rf.firstStableFactOf('v1.0.0', undefined), null);
+  assert.strictEqual(rf.firstStableFactOf('v1.2.0', FS_FACT('withdrawn')), null);
+  assert.strictEqual(rf.firstStableFactOf('v1.2.0', null), null);
+  assert.deepStrictEqual(rf.firstStableFactOf('v1.0.0', null), { state: 'live' });
+  assert.deepStrictEqual(rf.firstStableFactOf('v1.0.0', FS_FACT('withdrawn', { reason: 'x' })), { version: 'v1.0.0', state: 'withdrawn', reason: 'x' });
+  const daily = rf.decide(facts());
+  assert.ok(!('versionDecision' in daily), 'a non-v1.0.0 verdict is unchanged');
+  assert.ok(!daily.checks.some((c) => c.condition === 'first-stable'));
+});
+
+test('#869 a live v1.0.0 candidate on an automatic route stops at candidate-ready with the human row, after a clean period', () => {
+  const v = rf.decide(fsFacts());
+  assert.strictEqual(v.state, 'candidate-ready');
+  assert.strictEqual(v.finalTag, null);
+  assert.match(v.handoff, /COLAB_HUMAN=1 colab release finalize --tag v1\.0\.0-rc\.1 --answered-by/);
+  const fs = v.checks.find((c) => c.condition === 'first-stable');
+  assert.strictEqual(fs.ok, true);
+  assert.strictEqual(fs.required, true);
+  assert.match(fs.detail, /live — the owner's recorded decision sets v1\.0\.0 \(release\.first-stable #7, ruled by Boss\)/);
+  const human = v.checks.find((c) => c.condition === 'human');
+  assert.strictEqual(human.ok, false);
+  assert.strictEqual(human.required, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'test-period').required, true, 'the period stays required');
+  assert.strictEqual(v.checks.find((c) => c.condition === 'trunk-green').required, true);
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  assert.match(rf.stateDetail(v), /human: the final tag is a human act/);
+  // before the period ends it is still testing, not handed over
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1) });
+  assert.strictEqual(rf.decide(fsFacts({ period: young })).state, 'testing');
+  // the human bar finalizes it
+  const done = rf.decide(fsFacts({ human: { bar: true, answeredBy: 'Ops' } }));
+  assert.strictEqual(done.state, 'finalized');
+  assert.strictEqual(done.finalTag, 'v1.0.0');
+  assert.deepStrictEqual(done.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  const msg = rf.tagMessage(done, { candidate: { version: 'v1.0.0', tag: 'v1.0.0-rc.1', sha: 'abc' }, period: null, actor: 'Ops' });
+  assert.match(msg, /^Version decided by: release\.first-stable -> decision #7, ruled by Boss$/m);
+});
+
+test('#869 a live final-grant on deploy-tag still stops the v1.0.0 candidate at candidate-ready', () => {
+  const v = rf.decide(fsFacts({ policy: GRANTED, finalGrant: GRANT_OK, migrations: NO_MIGRATION }));
+  assert.strictEqual(v.state, 'candidate-ready');
+  assert.strictEqual(v.finalTag, null);
+  assert.strictEqual(v.grant, null);
+  assert.match(v.handoff, /COLAB_HUMAN=1 colab release finalize --tag v1\.0\.0-rc\.1 --answered-by/);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'final-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'migration-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'human').ok, false);
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+});
+
+test('#869 a withdrawn or unread first-stable decision refuses the v1.0.0 candidate on its own row', () => {
+  for (const [state, reason, re] of [
+    ['withdrawn', 'release.first-stable is not declared', /first-stable decision is not live — release\.first-stable is not declared/],
+    ['unread', 'the issue could not be read', /first-stable decision could not be read — the issue could not be read/],
+  ]) {
+    const v = rf.decide(fsFacts({ firstStable: FS_FACT(state, { reason }) }));
+    assert.strictEqual(v.state, 'refused', state);
+    assert.strictEqual(v.finalTag, null);
+    const row = v.checks.find((c) => c.condition === 'first-stable');
+    assert.strictEqual(row.ok, false, state);
+    assert.strictEqual(row.required, true);
+    assert.match(row.detail, re);
+    assert.ok(!v.handoff, `no hand-off while the decision is ${state}`);
+  }
+});
+
+test('#869 a v2.0.0 candidate on an automatic route still finalizes by itself', () => {
+  const selection = rf.selectCandidate([rcTag('v2.0.0-rc.1')]);
+  const v = rf.decide(facts({
+    selection, tags: ['v1.0.0', 'v2.0.0-rc.1'],
+    firstStable: FS_FACT('withdrawn', { reason: 'key absent' }),
+  }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(v.finalTag, 'v2.0.0');
+  assert.ok(!v.checks.some((c) => c.condition === 'first-stable'));
+  assert.ok(!v.checks.some((c) => c.condition === 'human'));
+  assert.ok(!('versionDecision' in v));
+});
+
+test('#869 testPeriodDaysFor: a v1.0.0 candidate gets TEST_PERIOD_DAYS where the route has none; trackingBody says a human act', () => {
+  assert.strictEqual(rf.TEST_PERIOD_DAYS, 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', null), 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', undefined), 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', 5), 5);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.2.1', null), null);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.2.1', 3), 3);
+  const body = rf.trackingBody({ version: 'v1.0.0', row: 'released-no-production', final: 'auto', testPeriodDays: null });
+  assert.match(body, /a human act after a clean 3-day test period — v1\.0\.0 is never tagged by --auto/);
+  assert.doesNotMatch(body, /automatic after a clean/);
+  const cut = rf.trackingBody({ version: 'v1.0.0', row: 'released-no-production', final: 'auto', testPeriodDays: null, openedBy: 'colab release cut' });
+  assert.match(cut, /a human act after a clean 3-day test period/);
+  const older = rf.trackingBody({ version: 'v1.2.1', row: 'released-no-production', final: 'auto', testPeriodDays: 3 });
+  assert.match(older, /automatic after a clean 3-day test period/);
+  // library-fast's release-policy row states the 3d period for the first-stable candidate, and the verdict does too
+  const v = rf.decide(fsFacts({ policy: LIB, period: rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: rf.testPeriodDaysFor('v1.0.0', LIB.effective.testPeriodDays), now: at(4) }) }));
+  assert.match(v.checks[0].detail, /test period 3d — v1\.0\.0 is a first-stable candidate/);
+  assert.strictEqual(v.state, 'candidate-ready');
+});
+
+test('#869 openCandidates marks withdrawn/unread v1.0.0 candidates refused; selectCandidate leaves withdrawn out, keeps unread selectable', () => {
+  const tags = [rcTag('v1.0.0-rc.1'), rcTag('v0.9.1-rc.1')];
+  const withdrawn = FS_FACT('withdrawn', { reason: 'key absent' });
+  const unread = FS_FACT('unread', { reason: 'gh failed' });
+  const oW = rf.openCandidates(tags, 'origin', withdrawn);
+  assert.match(oW.find((x) => x.tag === 'v1.0.0-rc.1').refused, /v1\.0\.0, whose first-stable decision is not live — key absent/);
+  assert.strictEqual(oW.find((x) => x.tag === 'v0.9.1-rc.1').refused, null);
+  const oU = rf.openCandidates(tags, 'origin', unread);
+  assert.match(oU.find((x) => x.tag === 'v1.0.0-rc.1').refused, /first-stable decision could not be read — gh failed/);
+  const oL = rf.openCandidates(tags, 'origin', null);
+  assert.strictEqual(oL.find((x) => x.tag === 'v1.0.0-rc.1').refused, null);
+  assert.strictEqual(rf.openCandidates(tags, 'origin', undefined).find((x) => x.tag === 'v1.0.0-rc.1').refused, null, 'no fact: unchanged');
+
+  const sW = rf.selectCandidate(tags, null, 'origin', withdrawn);
+  assert.strictEqual(sW.kind, 'candidate');
+  assert.strictEqual(sW.candidate.tag, 'v0.9.1-rc.1');
+  assert.deepStrictEqual(sW.superseded, []);
+  const pinW = rf.selectCandidate(tags, 'v1.0.0-rc.1', 'origin', withdrawn);
+  assert.strictEqual(pinW.kind, 'refused');
+  assert.match(pinW.detail, /first-stable decision is not live/);
+  const only = rf.selectCandidate([rcTag('v1.0.0-rc.1')], null, 'origin', withdrawn);
+  assert.strictEqual(only.kind, 'refused');
+  assert.match(only.detail, /not live/);
+  // unread stays selectable (a hand run reports the failed read on the first-stable row, not as a refusal)
+  assert.strictEqual(rf.selectCandidate([rcTag('v1.0.0-rc.1')], null, 'origin', unread).candidate.tag, 'v1.0.0-rc.1');
+  assert.strictEqual(rf.selectCandidate([rcTag('v1.0.0-rc.1')], 'v1.0.0-rc.1', 'origin', unread).candidate.tag, 'v1.0.0-rc.1');
+});
+
+test('#869 pickNewestClean hands over a candidate-ready v1.0.0 before falling back to a newer testing candidate', () => {
+  const evals = [
+    { candidate: { tag: 'v1.3.0-rc.2' }, verdict: { state: 'testing', checks: [{ condition: 'test-period', ok: false, detail: 'pending' }] }, period: { endsAt: at(5) } },
+    { candidate: { tag: 'v1.0.0-rc.1' }, verdict: { state: 'candidate-ready', checks: [{ condition: 'human', ok: false, detail: 'a human act' }] }, period: { endsAt: at(4) } },
+  ];
+  const pick = rf.pickNewestClean(evals);
+  assert.strictEqual(pick.candidate.tag, 'v1.0.0-rc.1');
+  assert.deepStrictEqual(pick.skipped.map((s) => [s.tag, s.state]), [['v1.3.0-rc.2', 'testing']]);
+  // held still wins over candidate-ready, finalized over candidate-ready
+  assert.strictEqual(rf.pickNewestClean([{ candidate: { tag: 'a' }, verdict: { state: 'held' }, period: null }, ...evals]).candidate.tag, 'a');
+  assert.strictEqual(rf.pickNewestClean([{ candidate: { tag: 'b' }, verdict: { state: 'finalized' }, period: null }, ...evals]).candidate.tag, 'b');
+});
+
+test('#869 --early keeps its meaning for a v1.0.0 candidate under the human bar', () => {
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1) });
+  const v = rf.decide(fsFacts({ period: young, now: at(1), human: { bar: true, answeredBy: 'Boss', early: true } }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(v.finalTag, 'v1.0.0');
+  assert.strictEqual(v.checks.find((c) => c.condition === 'early-final').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'test-period').required, false);
+  assert.ok(v.early && v.early.answeredBy === 'Boss');
+  const msg = rf.tagMessage(v, { candidate: { version: 'v1.0.0', tag: 'v1.0.0-rc.1', sha: 'abc' }, period: { ...young, days: 3 }, actor: 'Boss' });
+  assert.match(msg, /^Early final: answered by Boss after 24h of the 72h test period/m);
+  // an agent run alone cannot carry the bar
+  const noBar = rf.decide(fsFacts({ period: young, now: at(1), human: { bar: false, early: true } }));
+  assert.strictEqual(noBar.checks.find((c) => c.condition === 'early-final').ok, false);
+  assert.notStrictEqual(noBar.state, 'finalized');
+});

@@ -106,11 +106,14 @@ and the release would never finalize.
 - **Reads the diff since the last final, not only its subjects**, for the breaking change the
   types don't reveal: a destructive schema change, a config-format change, an API contract
   change. A breaking change pre-1.0 ships as a minor. On a ≥1.0 repo it means **stop**: a
-  major is a human decision, so report what you found and cut nothing.
+  major is a human decision, so report what you found and cut nothing. The one `0.x` exception
+  is a live `release.first-stable` decision, whose recorded ruling sets the fixed step to
+  `v1.0.0` (its candidate still owes `MIGRATION.md`'s `v1.0.0` section when breaking).
 
 **Refuses:**
 - No bump owed (docs/chore only).
-- A major, in any form.
+- A major, in any form — except the `v1.0.0` candidate under a live `release.first-stable`
+  decision (`release-policy` passes; the final stays a person's go).
 - No final tag yet: the first version is a human's to choose.
 
 ## 2. Candidate — cut it, open its record, draft its notes
@@ -129,7 +132,8 @@ and the release would never finalize.
    - `switch-dependencies`
 2. Run `colab release finalize --json`. On a new version this opens the tracking issue and
    posts the candidate's "test period starts" event. Its `state` will be `testing` (or
-   `candidate-ready` on a human-final row, once everything else passes).
+   `candidate-ready` on a human-final row, or for a `v1.0.0` candidate on any route,
+   once everything else passes).
 3. Post the release-notes draft on the tracking issue, as one comment:
    - the output of `colab release-notes <last final>..<candidate>`;
    - the bump chosen and why;
@@ -150,8 +154,8 @@ and the release would never finalize.
 | `held` | Report who holds it and on which issue (the `release-hold` check names it). Stop. **Never remove the label, never comment asking for it to be removed.** A hold ends when a human lifts it. |
 | `needs-new-candidate` | A regression was fixed after the period began, or trunk went red during it. Once the fix is on main and trunk is green, go back to stage 2. `cut` issues `-rc.N+1` of the same version (or a new version if the bump changed), and its period starts afresh. If the fix is not on main yet, report the blocker and stop. |
 | `refused` | Report every failed required check. A later run may clear it (a trunk run re-run, an open regression closed). Nothing to force. |
-| `candidate-ready` | Stage 4, human branch. |
-| `finalized` | Stage 4, automatic branch. |
+| `candidate-ready` | Stage 4, human branch. For `v1.0.0` this is every route, automatic rows included — report the handoff command verbatim and stop. |
+| `finalized` | Stage 4, automatic branch (never a `v1.0.0` final, #869). |
 | `already-final` | Report it. The command has closed a stale tracking issue. |
 | `no-candidate` | Back to stage 1. |
 
@@ -163,6 +167,8 @@ names the candidate. It **never clears one**.
 
 **Automatic row** (`final: auto`, only `exposure: released` with `production: null` and
 `deploy: none`):
+- **A `v1.0.0` candidate is never automatic (#869):** `release finalize` stops at
+  `candidate-ready` and hands over the human command — follow the human row below.
 - **Does:** when stage 3 reads `finalized` in a `--dry` run, run `colab release finalize --json`
   for real. It re-checks everything at that moment. Then it tags an annotated `vX.Y.Z` on the
   candidate's commit, pushes it, and closes the tracking issue.
@@ -227,7 +233,9 @@ Without such a card answer, nothing changes: relay the handoff, stop.
 - Set the human flag yourself, or finalize a human-final row on a human's behalf — the owner's
   own decision-card answer in this same session (§4) is the one exception.
 - Remove `release-hold`, clear a `blocked_by` edge, or close a tracking issue by hand.
-- Cut a major, including the pre-1.0 → `1.0.0` step.
+- Cut a major — the one exception is cutting the `v1.0.0-rc.N` candidate while a recorded
+  `release.first-stable` decision is live; never record or revoke that decision, and never give
+  the `v1.0.0` final go yourself.
 - Cut a new candidate while the current one is `testing`.
 - Run as part of `code-ship`, `code-wrap` or `code-sweep`, or promote anything.
 
