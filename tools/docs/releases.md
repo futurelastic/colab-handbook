@@ -125,7 +125,7 @@ pre-filled — that finalizes it.
 ## The first stable version — `release.first-stable` (#869)
 
 The rule: [CONVENTIONS.md §6, Versioning](../../CONVENTIONS.md#6-releases) and
-[`project.schema.md`](../../project.schema.md#release--the-release-contract). Every version number
+[`project.schema.md`](../../project.schema.md#release--optional). Every version number
 is computed except the one fixed step from `0.x` to `v1.0.0`, which a repo owner may decide on the
 record ([ADR 869](../../docs/adr/869-first-stable-version-is-decided.md)).
 
