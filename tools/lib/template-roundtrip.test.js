@@ -79,13 +79,19 @@ test('refusal: heavy lanes refused (R reads the shipped head), laravel always on
 
 // --- the real CLI ---------------------------------------------------------------------------------
 
-function scratch(descriptor, { machinePolicy } = {}) {
+function scratch(descriptor, { machinePolicy, forge = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-rt-'));
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tpl-rt-home-'));
   spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
   fs.mkdirSync(path.join(dir, '.github', 'workflows'), { recursive: true });
   fs.writeFileSync(path.join(dir, '.github', 'project.yml'), descriptor);
-  if (machinePolicy) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ policy: { 'migration-grant': { value: machinePolicy } } }));
+  const cfg = {};
+  if (machinePolicy) cfg.policy = { 'migration-grant': { value: machinePolicy } };
+  if (forge) {
+    cfg.forges = { 'git.forge.test': { engine: 'forgejo' } };
+    spawnSync('git', ['remote', 'add', 'origin', 'https://git.forge.test/acme/app.git'], { cwd: dir });
+  }
+  if (machinePolicy || forge) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(cfg));
   const run = (...args) => spawnSync(process.execPath, [COLAB, 'template', ...args],
     { cwd: dir, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', COLAB_HOME: home } });
   const read = (rel) => fs.readFileSync(path.join(dir, rel), 'utf8');
@@ -171,6 +177,29 @@ test('a repo whose other workflow already carries the job gets no warning; ci-la
     assert.strictEqual(l.status, 0, l.stderr + l.stdout);
     assert.match(l.stdout, /always on — nothing to enable/);
   } finally { s.done(); }
+});
+
+test('#872 template copy finds the job in the forge workflow folder and warns when only .github has it', () => {
+  const job = 'name: M\non:\n  push:\njobs:\n  m:\n    name: Migration round-trip (pg)\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n';
+  // .forgejo/workflows carries the job: the first forge folder is checked, no warning
+  const s1 = scratch(REVIEWER, { forge: true });
+  try {
+    fs.mkdirSync(path.join(s1.dir, '.forgejo', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(s1.dir, '.forgejo', 'workflows', 'migrate.yml'), job);
+    const r = s1.run('ci-node', '--dest', '.forgejo/workflows/ci.yml');
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    assert.doesNotMatch(r.stdout, WARN);
+  } finally { s1.done(); }
+  // .forgejo/workflows exists without the job; a .github job does not count
+  const s2 = scratch(REVIEWER, { forge: true });
+  try {
+    fs.mkdirSync(path.join(s2.dir, '.forgejo', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(s2.dir, '.forgejo', 'workflows', 'build.yml'), 'name: B\non:\n  push:\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n');
+    fs.writeFileSync(path.join(s2.dir, '.github', 'workflows', 'migrate.yml'), job);
+    const r = s2.run('ci-node', '--dest', '.forgejo/workflows/ci.yml');
+    assert.strictEqual(r.status, 0, r.stderr + r.stdout);
+    assert.match(r.stdout, WARN);
+  } finally { s2.done(); }
 });
 
 test('enableRoundtrip still fills a pre-#724 copy, whose ROUNDTRIP_APPLY sits in the workflow env (#724 fallback)', () => {

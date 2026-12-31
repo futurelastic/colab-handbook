@@ -1916,9 +1916,13 @@ Required properties, and how each is met:
   was reviewed for.
 - **Visible from any machine.** Both the label and the comment live on the tracker, exactly like
   the `deps-checked` readiness marker — `ship` may run on a different machine than the one that
-  granted, so nothing here is written or read local-only. Without a usable `gh`, every
-  `migration-grant` subcommand refuses rather than write (or read) something invisible to the
-  machine that will later run `ship`.
+  granted, so nothing here is written or read local-only. Without a usable `gh` and not on a
+  configured forge remote, every `migration-grant` subcommand refuses rather than write (or read)
+  something invisible to the machine that will later run `ship`. On a Forgejo/Gitea forge remote
+  (#872), `ship` reads grants through the forge engine, while `migration-grant` writes nothing: it
+  prints the exact comment body (stdout) and the applying steps (stderr) — the forged grant and
+  `migration-granted` label are added by hand in the forge UI. `--revoke` prints the label removal
+  and receipt. `--list` and release-version bindings refuse on a forge; grant a branch instead.
 - **Covers the whole ship set, not one member of it (requirement 5).** `ship` validates the grant
   over **every issue the branch carries** (`--issues`, never narrowed by `--refs`) — a migration
   cannot be mechanically attributed to one member of a group branch, so if any claimed issue
@@ -1929,6 +1933,15 @@ Required properties, and how each is met:
   schema change, when, and for which branch, straight from the issue's own comment history.
 - **Reviewable while outstanding.** `colab migration-grant --list` shows every issue with a live
   grant right now, the branch it is bound to, who granted it, and when.
+
+**Round-trip proof on a forge (#872).** A Forgejo commit status alone cannot prove a job ran
+(skipped maps to `success` with `Has been skipped`, and any write token can post a status). R reads
+the run, raw statuses and `/actions/tasks`; only a runner task at the head whose run is finished,
+whose status is clean (or absent with a successful run), and whose job is not a reusable `uses:`
+call can pass. A dispatch-only repo defines no leg and cannot pass R; an unread result or page-cap
+hit refuses. A branch editing any workflow folder (`.forgejo/workflows/`, `.gitea/workflows/`,
+`.github/workflows/`) cannot pass R and ships on a human grant. The ACL and grant readers use the
+forge's label actors, permissions and UTC-normalised comment timestamps.
 
 **Nothing else changes.** CI green, claim corroboration, the trunk-checkout check, and the
 hand-merge conflict check all still run in full on a granted branch — a grant only ever widens

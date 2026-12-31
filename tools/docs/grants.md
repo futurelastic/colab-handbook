@@ -182,7 +182,8 @@ properties hold it together:
   and never trusts the recorded `ci-roundtrip:` value. The job is found by the name
   prefix `Migration round-trip` (the legs of `templates/ci-laravel.yml`, or of the opt-in
   block in `templates/ci-node.yml` / `ci-python.yml`, #494, #625). A skipped leg fails R. Every leg
-  needs a run that completed with success and ran at least one step. The template's job
+  needs a run that completed with success and ran at least one step; on a forge remote a runner
+  task must prove it ran (#872, below). The template's job
   rolls back to the oldest migration the branch **adds or modifies** (#507), so a branch
   that only repairs an existing `down()` gets a round-trip that actually runs it, and the
   run's log names every file it exercised. A copy older than that counts added files only:
@@ -192,13 +193,49 @@ properties hold it together:
   and each schema must equal the first: a forward-only runner has no `down()` to exercise,
   and an edit to an applied migration shows up as a differing schema instead. A repo without
   that job cannot pass R — the audit warns when one declares `reviewer` anyway — and a branch
-  that edits `.github/workflows/` cannot pass it either. Those branches ship on a human grant.
+  that edits any workflow folder (`.github/workflows/`, `.forgejo/workflows/` or
+  `.gitea/workflows/`) cannot pass it either. Those branches ship on a human grant.
 
 If any condition fails, the gate behaves exactly as it does without a reviewer grant: a
 human grant, or a human running Phase B. The refusal says which condition failed
 (`reviewer grant [HEAD]: …`). One function makes this decision for every ship path —
 `--dry`, `--dry --json`, a real ship and the auto-trunk path — so no path can accept a
 grant another refuses.
+
+## Forgejo/Gitea remotes — grants and round-trip proof (#872)
+
+On a remote whose host the machine config's `forges` map names, a migration grant is read through
+the forge engine, never `gh`: the issue state, its comments and labels, who applied the label
+(permission/association checks as on GitHub) and the live CI round-trip. `colab ship` accepts a
+valid human grant and a valid reviewer grant there, and refuses the same untrusted authors, label
+actors, permissions, revoked grants and changed migration content it refuses on GitHub.
+`forgeGrantRecord` normalises Forgejo's local-offset timestamps to UTC before sorting, so a revoke
+cannot sort before its grant; an unparseable timestamp makes the record unreadable (fail closed).
+
+**Mint and revoke only print on a forge.** `colab migration-grant <N> --branch <branch>` still runs
+the local checks, reads the issue (must be OPEN), requires the `migration-granted` label to exist
+(repository or organisation labels) and, for a reviewer record with `ci-roundtrip: pass`, checks CI
+at the recorded head. It writes nothing to the forge: the exact grant comment body is alone on
+stdout, and stderr says who must post it, then add the label — both are required before the grant
+is live. `--revoke` prints the label removal first, then the revoke receipt body. `--list` and
+release-version bindings (`--branch vX.Y.Z`) are not supported on a forge and refuse; grant a branch
+instead. Nothing is written to the forge's tracker (`#678`).
+
+**Condition R on a forge reads runner task rows.** A commit status alone cannot prove the job ran:
+Forgejo maps a skipped job to `success` with description `Has been skipped`, and any write token
+can post a status. The forge reader therefore reads the runs at the head, the raw (unfolded)
+statuses, and `GET /repos/{owner}/{repo}/actions/tasks` newest-first until a row is older than the
+earliest run's `created`. A task counts only when its `head_sha` and `run_number` match a run at
+this head; per run and job only the newest task counts. A leg is defined by a status that points at
+an Actions run at this head; a `workflow_dispatch` run posts no status, so its tasks may satisfy a
+leg but can never define one. An instance passes only when its task is `success`, its run is
+finished, and the status for that run and job is `success` without `Has been skipped` (or no
+status exists and the run concluded `success`). A skipped or `Has been skipped` task, a failed or
+pending task, a reusable-workflow call (`uses:` at job level — Forgejo writes a placeholder task
+with no runner), a missing/unread run, status or task page, a page-cap hit, an unfinished run, a
+status naming no run at the head, or a workflow-folder edit all make R refuse. A dispatch-only
+repository has no status-defined leg and cannot pass R — fail-closed. `ci-run` may cite the forge
+run number (`index_in_repo`) or a `/runs/<N>/...` URL of a run at the head that carries the job.
 
 **`needs-migration-grant` is this gate's plan-time half, not a second gate (#230).**
 It is provisioned in `CONVENTION_LABELS` alongside `migration-granted`, but nothing in this repo's own tooling reads it — a

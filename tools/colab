@@ -430,7 +430,31 @@ function branchEvidenceRun(repoAbs, branch) {
  */
 function releaseWorkflowDir(repoAbs, sha, forge) {
   if (!forge) return '.github/workflows';
-  return git.git(['cat-file', '-e', `${sha}:.forgejo/workflows`], repoAbs).ok ? '.forgejo/workflows' : '.github/workflows';
+  for (const dir of ['.forgejo/workflows', '.gitea/workflows', '.github/workflows']) {
+    if (git.git(['cat-file', '-e', `${sha}:${dir}`], repoAbs).ok) return dir;
+  }
+  return '.github/workflows';
+}
+
+/**
+ * #872: which workflow folder carries a repo's jobs. On a forge remote the first present of the
+ * module's order (`.forgejo/workflows`, `.gitea/workflows`, `.github/workflows`); GitHub keeps
+ * `.github/workflows`. `sha` reads the tree at a commit, otherwise the working tree.
+ */
+function roundtripWorkflowDir(repoAbs, { sha = null } = {}) {
+  const forge = forgeEngine(repoAbs).engine !== 'github';
+  if (!forge) return '.github/workflows';
+  for (const dir of ['.forgejo/workflows', '.gitea/workflows', '.github/workflows']) {
+    if (sha) { if (git.git(['cat-file', '-e', `${sha}:${dir}`], repoAbs).ok) return dir; }
+    else if (fs.existsSync(path.join(repoAbs, dir))) return dir;
+  }
+  return '.github/workflows';
+}
+
+/** #872: did a diff touch any workflow folder? Shared cure-diff helper; unreadable diff fails closed. */
+function workflowsTouchedBetween(repoAbs, base, head) {
+  const d = git.git(['diff', '-z', '--no-renames', '--name-only', `${base}...${head}`], repoAbs);
+  return cureDiff.workflowsTouched(d.stdout, d.ok);
 }
 
 /** #681: how a human publishes a release object the run could not — the forge's page, or the gh command.
@@ -4939,6 +4963,11 @@ against the version. Any other version — a typo, or one #N does not track — 
 There is deliberately no local-only fallback: without a usable \`gh\`, every subcommand here REFUSES
 rather than write (or read) something invisible to the machine \`ship\` might later run on.
 
+FORGE (Forgejo/Gitea): when the remote host is in this machine's \`forges\` map (#872), reading uses
+the forge API and the command never writes: it prints the exact grant comment (stdout) and the
+steps to post it and apply the \`${labels.MIGRATION_GRANT_LABEL}\` label (stderr). --revoke prints the
+label removal first, then the receipt. Release-version grants and --list are not supported there.
+
 ROLE-TAGGED GRANTS (#397). --role defaults to \`human\` — the grant above, unchanged. With
 --role ${migrationGrant.REVIEWER_ROLE} the comment is a \`${migrationGrant.REVIEW_GRANT_MARK}\` instead:
 it names the declared reviewer and carries a REVIEW RECORD (a \`\`\`${migrationGrant.REVIEW_RECORD_FENCE}
@@ -5046,12 +5075,70 @@ function cmdMigrationGrant(argv) {
   // No local fallback, on purpose — same reasoning as `colab readiness`: the grant lives on
   // GitHub, visible from any machine to the gate that reads it (ship may run on a DIFFERENT
   // machine than the one that granted). Writing or reading it local-only would be invisible to
-  // the one reader it exists for.
-  if (!isGhUsable(repoAbs)) {
+  // the one reader it exists for. #872: on a forge remote the grant is read through the forge,
+  // and this command prints the exact tracker comment + steps instead of writing (the forge's
+  // tracker writes are frozen, #678).
+  const fc = forgeCi(repoAbs);
+  if (!isGhUsable(repoAbs) && !fc) {
     throw new UserError(`gh not usable here (${ghUnusableWhy(repoAbs)}) — a migration grant lives on the tracker, visible from any machine to the gate that reads it, and there is deliberately no local-only fallback`);
+  }
+  if (fc) {
+    if (opts.versionBinding) {
+      throw new UserError(`release-version migration grants are not supported on a forge remote — the release gate reads them through gh only; grant a branch instead: \`colab migration-grant ${num} --branch <branch>\``);
+    }
+    return opts.revoke ? cmdMigrationGrantForgeRevoke(repoAbs, num, fc) : cmdMigrationGrantForgeCreate(repoAbs, num, opts, fc);
   }
 
   return opts.revoke ? cmdMigrationGrantRevoke(repoAbs, num) : cmdMigrationGrantCreate(repoAbs, num, opts);
+}
+
+/**
+ * #872: the forge path of `colab migration-grant` — checks the same facts as create, then PRINTS
+ * the exact comment body (stdout) and the steps to apply it (stderr). Writes nothing to the forge.
+ */
+function cmdMigrationGrantForgeCreate(repoAbs, num, opts, fc) {
+  // --branch and branch existence were already validated by cmdMigrationGrant, ahead of this path.
+  if (typeof fc.issueView !== 'function') {
+    throw new UserError(`could not read #${num} from the forge — nothing was printed; retry once the forge answers: \`colab migration-grant ${num} --branch ${opts.branch}\``);
+  }
+  const info = fc.issueView(num, ['state', 'labels', 'comments', 'body']);
+  if (!info) throw new UserError(`could not read #${num} from the forge — nothing was printed; retry once the forge answers: \`colab migration-grant ${num} --branch ${opts.branch}\``);
+  if (info.state !== 'OPEN') {
+    throw new UserError(`#${num} is ${info.state} on the forge — a grant expires the instant its issue closes, so granting a closed one would do nothing; reopen it and re-run: \`colab migration-grant ${num} --branch ${opts.branch}\``);
+  }
+  const present = typeof fc.labelNames === 'function' ? fc.labelNames() : null;
+  if (present && !present.includes(labels.MIGRATION_GRANT_LABEL)) {
+    const hint = labels.migrationGrantMissingLabelHint(present);
+    throw new UserError(hint || `this repo has no \`${labels.MIGRATION_GRANT_LABEL}\` label on the forge — run handbook-sync to create the convention label set, then re-run: \`colab migration-grant ${num} --branch ${opts.branch}\``);
+  }
+  if (opts.reviewRecord) migrationGrantRoundtripCheck(repoAbs, opts.branch, opts.reviewRecord);
+  const iso = nowISO();
+  const body = opts.reviewRecord
+    ? migrationGrant.reviewGrantCommentBody(opts.branch, commentHost(repoAbs), iso, opts.reviewRecord)
+    : migrationGrant.grantCommentBody(opts.branch, commentHost(repoAbs), iso);
+  process.stdout.write(body.endsWith('\n') ? body : body + '\n');
+  const who = opts.reviewRecord
+    ? 'an owner/member/collaborator of this repository'
+    : 'an account this repo\'s trust-humans lists, or an owner/member/collaborator';
+  process.stderr.write(`  next: post the comment above on #${num} in the forge UI as ${who}, then add the \`${labels.MIGRATION_GRANT_LABEL}\` label.\n`);
+  process.stderr.write(`  not granted until BOTH the comment and the label are on the issue; nothing was written to the forge.\n`);
+  return 0;
+}
+
+/** #872: the forge path of revoke — print label-removal first, then the receipt body; writes nothing. */
+function cmdMigrationGrantForgeRevoke(repoAbs, num, fc) {
+  if (typeof fc.issueView !== 'function') throw new UserError(`could not read #${num} from the forge — nothing was printed; retry once the forge answers: \`colab migration-grant ${num} --revoke\``);
+  const info = fc.issueView(num, ['state', 'labels', 'comments']);
+  if (!info) throw new UserError(`could not read #${num} from the forge — nothing was printed; retry once the forge answers: \`colab migration-grant ${num} --revoke\``);
+  const labelNames = (info.labels || []).map((l) => (l && typeof l === 'object' ? l.name : l));
+  const live = migrationGrant.liveGrantRecords(info.comments);
+  const branch = live.length ? live[live.length - 1].branch : '(no live grant found)';
+  const body = migrationGrant.revokeCommentBody(branch, commentHost(repoAbs), nowISO());
+  process.stderr.write(`  step 1: remove the \`${labels.MIGRATION_GRANT_LABEL}\` label from #${num}${labelNames.includes(labels.MIGRATION_GRANT_LABEL) ? '' : ' (it is not present now)'}.\n`);
+  process.stderr.write('  step 2: post this revoke receipt comment on the issue:\n');
+  process.stdout.write(body.endsWith('\n') ? body : body + '\n');
+  process.stderr.write('  nothing was written to the forge.\n');
+  return 0;
 }
 
 /**
@@ -5168,15 +5255,22 @@ function migrationGrantRoundtripCheck(repoAbs, branch, rec) {
   if (rec['ci-roundtrip'] !== 'pass') return;
   const trunk = resolveTrunk(repoAbs, projectDoc(repoAbs));
   const remote = git.remoteInfo(repoAbs).name || 'origin';
-  let d = trunk ? git.git(['diff', '--name-only', `${remote}/${trunk}...${rec.head}`], repoAbs) : { ok: false };
-  if (!d.ok && trunk) d = git.git(['diff', '--name-only', `${trunk}...${rec.head}`], repoAbs);
-  const workflowsTouched = !d.ok || d.stdout.split('\n').some((f) => f.startsWith('.github/workflows/'));
-  let runs = null;
-  const list = git.ghRunsForCommit(repoAbs, branch, rec.head, 20);
-  if (Array.isArray(list)) {
-    runs = list.map((r) => ({ databaseId: r.databaseId, workflowName: r.workflowName || null, jobs: git.ghRunJobs(repoAbs, r.databaseId) }));
+  let base = trunk ? `${remote}/${trunk}` : null;
+  let touched = workflowsTouchedBetween(repoAbs, base, rec.head);
+  if (base && !git.git(['rev-parse', '--verify', '--quiet', `${base}^{commit}`], repoAbs).ok && trunk) {
+    touched = workflowsTouchedBetween(repoAbs, trunk, rec.head);
   }
-  const c = migrationGrant.mintRoundtripCheck(rec, runs, { workflowsTouched });
+  let runs = null;
+  const fc = forgeCi(repoAbs);
+  if (fc) {
+    if (typeof fc.roundtripRunsAt === 'function') runs = fc.roundtripRunsAt(rec.head);
+  } else {
+    const list = git.ghRunsForCommit(repoAbs, branch, rec.head, 20);
+    if (Array.isArray(list)) {
+      runs = list.map((r) => ({ databaseId: r.databaseId, workflowName: r.workflowName || null, jobs: git.ghRunJobs(repoAbs, r.databaseId) }));
+    }
+  }
+  const c = migrationGrant.mintRoundtripCheck(rec, runs, { workflowsTouched: touched });
   if (!c.ok) throw new UserError(`${c.reason}; nothing was posted`);
 }
 
@@ -11312,12 +11406,13 @@ function cmdTemplate(argv) {
   if (ext === 'yml' && /^ci-/.test(stem) && repoForCopy && !opts.roundtrip) {
     const pol = migrationGrantPolicyFor(repoDescriptorDoc(repoForCopy));
     if (pol && pol.policy === 'reviewer') {
-      const wfDir = path.join(repoForCopy, '.github', 'workflows');
+      const wfFolder = roundtripWorkflowDir(repoForCopy);
+      const wfDir = path.join(repoForCopy, wfFolder);
       let wfs = [];
       try { wfs = fs.readdirSync(wfDir).filter((f) => /\.ya?ml$/.test(f)); } catch (_) { wfs = []; }
       const readFile = (rel) => { try { return fs.readFileSync(path.join(repoForCopy, rel), 'utf8'); } catch (_) { return null; } };
       const destText = fs.readFileSync(destFile, 'utf8');
-      const live = migrationGrant.roundtripJobWorkflows({ readFile, workflows: wfs }).length
+      const live = migrationGrant.roundtripJobWorkflows({ readFile, workflows: wfs, folder: wfFolder }).length
         || migrationGrant.roundtripJobWorkflows({ readFile: () => destText, workflows: ['dest'] }).length;
       if (!live) {
         const fix = roundtrip.hasRoundtripFence(fs.readFileSync(srcFile, 'utf8'))
@@ -12013,12 +12108,13 @@ function shipMigrationGate(repoAbs, gh, target, branch, issues, opts = {}) {
   if (exhausted) {
     grants = { ok: false, granted: [],
       missing: [{ issue: null, reason: `every carried issue (${dropped.map((n) => '#' + n).join(' ')}) was closed before the hand-off — none is left to carry a migration grant` }] };
-  } else if (!gh) {
+  } else if (!gh && !forgeCi(repoAbs)) {
     grants = { ok: false, granted: [],
       missing: [{ issue: null, reason: `gh not usable (${ghUnusableWhy(repoAbs)}) — a migration grant lives on the tracker and cannot be confirmed` }] };
   } else {
+    const fc = forgeCi(repoAbs);
     const records = {};
-    for (const n of needGrant) records[n] = git.ghIssueView(repoAbs, n, ['state', 'labels', 'comments']);
+    for (const n of needGrant) records[n] = fc ? forgeGrantRecord(fc, n) : git.ghIssueView(repoAbs, n, ['state', 'labels', 'comments']);
     ctx = shipMigrationCtx(repoAbs, gh, target, branch, migrations);
     grants = migrationGrant.evaluateShipSet(needGrant, records, branch, labels.MIGRATION_GRANT_LABEL, ctx);
   }
@@ -12112,22 +12208,34 @@ function shipMigrationCtx(repoAbs, gh, target, branch, migrations) {
   else headSha = remoteSha;
   // #508: what the branch's migration files ARE at the shipped head, for a content-bound grant.
   const contentId = headSha ? migrationContentAt(repoAbs, migrations, headSha) : null;
+  const fc = forgeCi(repoAbs);
   const ctx = { policy, headSha, contentId, headNote, roundtripResult: null, trust,
     policySource: pres.source, policyRes: pres,
     // Only where the machine level is in play: the default/repo refusal text stays byte-identical.
     policyReason: pres.source === 'machine' || pres.optedOut || pres.machineNote ? pres.reason : null,
-    labelActors: (n) => git.ghIssueLabelActors(repoAbs, n, labels.MIGRATION_GRANT_LABEL) };
+    labelActors: (n) => (fc && typeof fc.labelActors === 'function'
+      ? fc.labelActors(n, labels.MIGRATION_GRANT_LABEL)
+      : git.ghIssueLabelActors(repoAbs, n, labels.MIGRATION_GRANT_LABEL)) };
   ctx.roundtrip = () => {
-    const d = git.git(['diff', '--name-only', `${target}...${branch}`], repoAbs);
-    const workflowsTouched = !d.ok || d.stdout.split('\n').some((f) => f.startsWith('.github/workflows/'));
+    const workflowsTouched = workflowsTouchedBetween(repoAbs, target, branch);
     let jobs = null;
-    const runs = git.ghRunsForCommit(repoAbs, branch, headSha, 20);
-    if (Array.isArray(runs)) {
-      jobs = [];
-      for (const r of runs) {
-        const js = git.ghRunJobs(repoAbs, r.databaseId);
-        if (!js) { jobs = null; break; }
-        for (const j of js) jobs.push({ ...j, workflowName: r.workflowName || null });
+    if (fc) {
+      if (typeof fc.roundtripRunsAt === 'function') {
+        const runs = fc.roundtripRunsAt(headSha);
+        if (Array.isArray(runs)) {
+          jobs = [];
+          for (const r of runs) for (const j of (r.jobs || [])) jobs.push({ ...j, workflowName: j.workflowName || r.workflowName || null });
+        }
+      }
+    } else {
+      const runs = git.ghRunsForCommit(repoAbs, branch, headSha, 20);
+      if (Array.isArray(runs)) {
+        jobs = [];
+        for (const r of runs) {
+          const js = git.ghRunJobs(repoAbs, r.databaseId);
+          if (!js) { jobs = null; break; }
+          for (const j of js) jobs.push({ ...j, workflowName: r.workflowName || null });
+        }
       }
     }
     ctx.roundtripResult = migrationGrant.roundtripVerdict(jobs, { headSha, workflowsTouched });
@@ -14417,7 +14525,18 @@ function forgeGrantRecord(fc, num) {
     if (!assoc.has(login)) assoc.set(login, typeof fc.authorAssociation === 'function' ? fc.authorAssociation(login) : '');
     return assoc.get(login);
   };
-  const comments = (info.comments || []).map((c) => ({ ...c, authorAssociation: of((c.author && c.author.login) || '') }));
+  const comments = [];
+  for (const c of info.comments || []) {
+    // #872: liveGrants sorts createdAt strings; Forgejo may send local offsets, so normalize to UTC.
+    // An unparseable non-empty timestamp makes the whole record unreadable (fail closed).
+    let createdAt = c.createdAt;
+    if (createdAt !== null && createdAt !== undefined && createdAt !== '') {
+      const t = Date.parse(createdAt);
+      if (Number.isNaN(t)) return null;
+      createdAt = new Date(t).toISOString();
+    }
+    comments.push({ ...c, createdAt, authorAssociation: of((c.author && c.author.login) || '') });
+  }
   return { ...info, comments };
 }
 
