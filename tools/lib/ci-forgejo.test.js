@@ -832,7 +832,7 @@ test('#872 roundtripRunsAt: a runner success proves a leg; a skipped status, no-
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-'));
   try {
     const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
-    git('init', '-q'); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+    git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
     fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), 'jobs:\n  m:\n    name: Migration round-trip (${{ matrix.engine }})\n    runs-on: x\n    steps:\n      - run: true\n  r:\n    name: Migration round-trip (reuse)\n    uses: ./.github/workflows/x.yml\n');
     git('add', '-A'); git('commit', '-qm', 'x');
@@ -875,7 +875,7 @@ test('#872 roundtripRunsAt refusal matrix: vetoes, pending, status-less failures
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-matrix-'));
   try {
     const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
-    git('init', '-q'); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+    git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
     fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), 'jobs:\n  m:\n    name: Migration round-trip (${{ matrix.engine }})\n    runs-on: x\n    steps:\n      - run: true\n');
     git('add', '-A'); git('commit', '-qm', 'x');
