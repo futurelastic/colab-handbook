@@ -138,6 +138,7 @@ const auditCache = require("../tools/lib/audit-cache.js");
 const migrationPaths = require("../tools/lib/migration-paths.js");
 // #398: the `migration-grant:` policy key — read through the same module `colab migration-grant` uses.
 const migrationGrant = require("../tools/lib/migration-grant.js");
+const tracker = require("../tools/lib/tracker.js");
 // #504: the `ci-grant:` policy key — read through the same module `colab ci-grant` uses.
 const ciGrantLib = require("../tools/lib/ci-grant.js");
 // #407: the optional `trust-humans` list — read through the same module every grant reader uses.
@@ -1530,10 +1531,21 @@ function auditRepoInner(target, ctx) {
       // (the mint and ship both refuse) and the declared policy does nothing — say so here, not at
       // ship time. A warning: the policy fails safe, back to a human grant.
       if (pol.valid && pol.policy === "reviewer") {
-        const rt = migrationGrant.roundtripJobWorkflows({ readFile: (p) => src.readFile(p), workflows });
+        // #872: on a forge remote look in the workflow folder the forge actually runs (first
+        // present of .forgejo/.gitea/.github); GitHub keeps .github/workflows.
+        let rtFolder = ".github/workflows";
+        let rtWorkflows = workflows;
+        if (src.kind === "local" && tracker.engineFor(resolve(target.path)).engine !== "github") {
+          for (const d of [".forgejo/workflows", ".gitea/workflows", ".github/workflows"]) {
+            const files = src.listDir(d).filter((f) => /\.ya?ml$/.test(f));
+            if (src.listDir(d).length) { rtFolder = d; rtWorkflows = files; break; }
+          }
+          if (rtFolder === ".github/workflows" && !src.listDir(rtFolder).length) rtWorkflows = workflows;
+        }
+        const rt = migrationGrant.roundtripJobWorkflows({ readFile: (p) => src.readFile(p), workflows: rtWorkflows, folder: rtFolder });
         info.migrationRoundtrip = rt;
         if (!rt.length) {
-          warn(`migration-grant: reviewer, but no workflow in .github/workflows has a "${migrationGrant.ROUNDTRIP_JOB_PREFIX}" job — every reviewer grant fails R (the mint and colab ship refuse); adopt the job from templates/ci-laravel.yml, or the opt-in block in templates/ci-node.yml / ci-python.yml (\`colab template ci-node --roundtrip\` writes it live, #625), or declare migration-grant: human`);
+          warn(`migration-grant: reviewer, but no workflow in ${rtFolder} has a "${migrationGrant.ROUNDTRIP_JOB_PREFIX}" job — every reviewer grant fails R (the mint and colab ship refuse); adopt the job from templates/ci-laravel.yml, or the opt-in block in templates/ci-node.yml / ci-python.yml (\`colab template ci-node --roundtrip\` writes it live, #625), or declare migration-grant: human`);
         }
       }
     }

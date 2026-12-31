@@ -208,6 +208,12 @@ test('roundtripVerdict: no round-trip job, a failed leg, a pending leg, an all-s
   }
 });
 
+test('roundtripVerdict: one skipped matrix leg beside a passing one refuses, named', () => {
+  const v = mg.roundtripVerdict([job('Migration round-trip (mysql)'), job('Migration round-trip (sqlite)', { steps: skipped })], { headSha: HEAD });
+  assert.equal(v.ok, false);
+  assert.match(v.reason, /Migration round-trip \(sqlite\)" did not pass \(success with no step run\)/);
+});
+
 test('roundtripVerdict: a cancelled duplicate beside a passing instance of the same leg is fine', () => {
   const v = mg.roundtripVerdict([job('Migration round-trip (mysql)', { conclusion: 'cancelled' }), job('Migration round-trip (mysql)')], { headSha: HEAD });
   assert.equal(v.ok, true, v.reason);

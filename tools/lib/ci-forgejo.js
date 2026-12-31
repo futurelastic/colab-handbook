@@ -596,6 +596,159 @@ function create(repoAbs, eng) {
     const t = refs.tags.has(pr); const h = refs.heads.has(pr);
     return t && !h ? 'tag' : h && !t ? 'branch' : null;
   };
+  /**
+   * #872: the round-trip runs at a head, proved by runner task rows (never by a status alone).
+   * Reads runs at the sha, raw combined statuses (unfolded — a later green run clears nothing here),
+   * and `/actions/tasks` newest-first until a row is older than the earliest run's createdAt. A task
+   * is attributed only by head_sha + run_number; per run and job name the newest task wins. A leg
+   * exists only when a status names it and points at a run at this head (a dispatch run posts no
+   * status, so it can satisfy a leg but never define one). A leg's job block is checked for `uses:`
+   * — a reusable-call placeholder task has no runner. Returns `[{ databaseId, workflowName, jobs }]`
+   * or null when any read fails, a run has no index_in_repo or is unfinished, or tasks exceed the cap.
+   */
+  const roundtripRunsAt = (sha, { prefix = 'Migration round-trip' } = {}) => {
+    const full = fullOf(sha);
+    if (!full) return null;
+    const runs = runsAt(full);
+    if (!runs) return null;
+    if (!runs.length) return [];
+    const byIndex = new Map();
+    for (const r of runs) {
+      const n = r && r.index_in_repo !== undefined && r.index_in_repo !== null && r.index_in_repo !== '' ? Number(r.index_in_repo) : NaN;
+      if (!Number.isFinite(n)) return null;
+      if (!FINISHED_RUN.has(String(r.status || '').toLowerCase())) return null;
+      byIndex.set(n, r);
+    }
+    // Raw statuses, every page, no folding: a status proves a leg or vetoes it, never execution.
+    const statusPages = [];
+    for (let page = 1; ; page++) {
+      const r = httpGet(`${base}/commits/${full}/status?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let j; try { j = JSON.parse(r.body); } catch (_) { return null; }
+      if (!j || typeof j !== 'object') return null;
+      statusPages.push(j);
+      if (!Array.isArray(j.statuses) || !j.statuses.length) break;
+      if (page > MAX_PAGES) return null;
+    }
+    if (!rowsFromPages(full, statusPages)) return null;
+    const statusByRunLeg = new Map(); // runIndex -> leg -> [{state, description}]
+    const legs = new Map(); // leg -> true (defined by a status at a run at this head)
+    for (const p of statusPages) {
+      if (isEmptyStatus(p)) continue;
+      for (const st of p.statuses || []) {
+        const n = runNumberFromUrl(st && st.target_url);
+        if (n === null || !byIndex.has(n)) continue; // a status naming no run at this head defines nothing
+        const leg = roundtripLegFromContext(st && st.context, prefix);
+        if (!leg) continue;
+        legs.set(leg, true);
+        if (!statusByRunLeg.has(n)) statusByRunLeg.set(n, new Map());
+        const m = statusByRunLeg.get(n);
+        if (!m.has(leg)) m.set(leg, []);
+        m.get(leg).push({ state: String((st && (st.status || st.state)) || '').toLowerCase(), description: String((st && st.description) || '') });
+      }
+    }
+    if (!legs.size) return runs.map((r) => ({ databaseId: Number(r.index_in_repo), workflowName: r.workflow_name || runWorkflowFile(r) || null, jobs: [] }));
+    // Tasks: newest first; stop at the first row older than the earliest run's createdAt.
+    let cutoff = null;
+    for (const r of runs) {
+      const t = Date.parse(r.created || r.started || '');
+      if (!Number.isNaN(t) && (cutoff === null || t < cutoff)) cutoff = t;
+    }
+    const tasks = [];
+    let stopped = false;
+    for (let page = 1; page <= 40; page++) {
+      const r = httpGet(`${base}/actions/tasks?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let j; try { j = JSON.parse(r.body); } catch (_) { return null; }
+      if (j === null && page > 1) { stopped = true; break; }
+      const list = Array.isArray(j) ? j : (j && Array.isArray(j.tasks) ? j.tasks : null);
+      if (!Array.isArray(list)) return null;
+      if (!list.length) { stopped = true; break; }
+      for (const tk of list) {
+        const t = Date.parse((tk && tk.created_at) || '');
+        if (Number.isNaN(t)) return null;
+        if (cutoff !== null && t < cutoff) { stopped = true; break; }
+        tasks.push({ tk, t });
+      }
+      if (stopped) break;
+    }
+    if (!stopped) return null; // the cap was reached with rows still unread
+    // Attribute tasks by head_sha + run_number, keeping the newest per run and job name.
+    const taskByRunLeg = new Map();
+    const order = new Map();
+    tasks.forEach((x, i) => order.set(x, i));
+    tasks.sort((a, b) => a.t - b.t || order.get(b) - order.get(a));
+    for (const { tk } of tasks) {
+      if (!tk || String(tk.head_sha || '').toLowerCase() !== full) continue;
+      const n = Number(tk.run_number);
+      if (!Number.isFinite(n) || !byIndex.has(n)) continue;
+      const name = String(tk.name || '');
+      for (const leg of legs.keys()) {
+        if (name !== leg && !name.endsWith(` / ${leg}`)) continue;
+        if (!taskByRunLeg.has(n)) taskByRunLeg.set(n, new Map());
+        taskByRunLeg.get(n).set(leg, tk);
+      }
+    }
+    // Call guard: read each run's workflow file at this head and refuse a reusable-call job.
+    const guardCache = new Map();
+    const workflowText = (r) => {
+      if (!guardCache.has(r)) {
+        const file = runWorkflowFile(r);
+        let found = null;
+        if (file) {
+          for (const dir of ['.forgejo/workflows', '.gitea/workflows', '.github/workflows']) {
+            const show = require('./git').git(['show', `${full}:${dir}/${file}`], repoAbs);
+            if (show.ok) { found = show.stdout; break; }
+          }
+        }
+        guardCache.set(r, found);
+      }
+      return guardCache.get(r);
+    };
+    const out = [];
+    for (const r of runs) {
+      const n = Number(r.index_in_repo);
+      const jobs = [];
+      for (const leg of legs.keys()) {
+        const statuses = (statusByRunLeg.get(n) && statusByRunLeg.get(n).get(leg)) || [];
+        const task = taskByRunLeg.get(n) && taskByRunLeg.get(n).get(leg);
+        if (!statuses.length && !task) continue;
+        const guard = roundtripJobGuard(workflowText(r), leg, prefix);
+        if (!guard.found || guard.uses) {
+          // A reusable-workflow call's task is a placeholder and cannot prove execution.
+          jobs.push({ name: leg, workflowName: r.workflow_name || runWorkflowFile(r) || null, workflowId: null,
+            event: null, headSha: full, status: 'completed', conclusion: 'unproven',
+            startedAt: null, completedAt: null, steps: null });
+          continue;
+        }
+        const taskState = task ? String(task.status || '').toLowerCase() : '';
+        const runState = String(r.status || '').toLowerCase();
+        const statusSkipped = statuses.some((x) => /has been skipped/i.test(x.description));
+        const statusAllSuccess = statuses.length > 0 && statuses.every((x) => x.state === 'success' && !/has been skipped/i.test(x.description));
+        const proven = taskState === 'success'
+          && ((statuses.length > 0 && statusAllSuccess) || (statuses.length === 0 && runState === 'success'));
+        const baseJob = { name: leg, workflowName: r.workflow_name || runWorkflowFile(r) || null, workflowId: null,
+          event: null, headSha: full, startedAt: null, completedAt: null, steps: null };
+        if (proven) {
+          jobs.push({ ...baseJob, status: 'completed', conclusion: 'success', ran: true });
+          continue;
+        }
+        let status = 'completed';
+        let conclusion = 'unproven';
+        const taskPending = taskState && !FINISHED_RUN.has(taskState);
+        if (taskPending) { status = 'in_progress'; conclusion = ''; }
+        else if (taskState === 'skipped' || statusSkipped) conclusion = 'skipped';
+        else if (taskState === 'failure' || statuses.some((x) => x.state === 'failure' || x.state === 'error')) conclusion = 'failure';
+        else if (taskState === 'cancelled' || taskState === 'neutral') conclusion = taskState;
+        else if (statuses.some((x) => x.state === 'pending')) { status = 'in_progress'; conclusion = ''; }
+        else if (taskState === 'success' && runState !== 'success' && !statuses.length) conclusion = runState === 'failure' ? 'failure' : 'unproven';
+        jobs.push({ ...baseJob, status, conclusion });
+      }
+      out.push({ databaseId: n, workflowName: r.workflow_name || runWorkflowFile(r) || null, jobs });
+    }
+    return out;
+  };
+
   // #776: release cut's rows (and the cure doors, finalize's window) clear only on a verifying-event run.
   const VERIFY = require('./verify-runs').VERIFYING_EVENTS;
 
@@ -656,6 +809,30 @@ function create(repoAbs, eng) {
     heavyRunsAt: (sha, file) => {
       const full = fullOf(sha);
       return full ? heavyRowsFromRuns(runsAt(full), file, { sha: full }) : null;
+    },
+
+    /** #872, not contract: the round-trip runs at `sha`, proved by runner task rows (roundtripRunsAt). */
+    roundtripRunsAt: (sha, opts = {}) => roundtripRunsAt(sha, opts),
+
+    /** #872, not contract: every label name this repo can apply (repository labels plus org labels). */
+    labelNames: () => {
+      const repoLabels = everyRow(`${base}/labels`);
+      if (!repoLabels) return null;
+      const names = new Set();
+      for (const l of repoLabels) if (l && typeof l.name === 'string') names.add(l.name);
+      const orgUrl = `${eng.api}/orgs/${encodeURIComponent(eng.owner)}/labels`;
+      for (let page = 1; ; page++) {
+        const r = httpGet(`${orgUrl}?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+        if (r.status === 404 && page === 1) break; // not an organisation / no org labels
+        if (r.status !== 200) return null;
+        let list; try { list = JSON.parse(r.body); } catch (_) { return null; }
+        if (list === null && page > 1) break;
+        if (!Array.isArray(list)) return null;
+        if (!list.length) break;
+        if (page > MAX_PAGES) return null;
+        for (const l of list) if (l && typeof l.name === 'string') names.add(l.name);
+      }
+      return [...names];
     },
 
 
@@ -800,6 +977,61 @@ function create(repoAbs, eng) {
 }
 
 /**
+ * #872: the round-trip job name a status context names, or null. A Forgejo Actions context is
+ * `<workflow> / <job> (<event>)`; a workflow name may itself hold ` / `, so find the marker before
+ * the job prefix rather than splitting at the first slash. Pure.
+ */
+function roundtripLegFromContext(context, prefix) {
+  const ev = /\s*\(([a-z_]+)\)\s*$/.exec(String(context || ''));
+  const bare = ev ? String(context).slice(0, ev.index) : String(context || '');
+  const mark = ` / ${prefix}`;
+  const at = bare.indexOf(mark);
+  if (at < 0) return null;
+  const leg = bare.slice(at + mark.length - prefix.length).trim();
+  return leg || null;
+}
+
+/**
+ * #872: inspect the workflow job block named `leg` at a head. Returns `{found, uses}`; found false
+ * when the file does not parse into a job with that `name:`. A reusable-workflow call (`uses:` on
+ * the job) cannot be proved by a task row — Forgejo creates a placeholder task without a runner for
+ * that outer job — so it refuses. Pure over the file text.
+ */
+function roundtripJobGuard(text, leg, prefix) {
+  const lines = String(text || '').split(/\r?\n/);
+  const indentOf = (l) => (l.match(/^(\s*)/) || ['', ''])[1].length;
+  const unquote = (v) => String(v || '').trim().replace(/^['"]|['"]$/g, '').trim();
+  const want = String(leg || '');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s+)name:\s*(.+?)\s*(?:#.*)?$/.exec(lines[i]);
+    if (!m) continue;
+    const nameIndent = m[1].length;
+    if (nameIndent < 2) continue; // top-level `name:` is the workflow's name, not a job's
+    const raw = unquote(m[2]);
+    if (!raw.startsWith(prefix)) continue;
+    let j = i - 1;
+    while (j >= 0 && (lines[j].trim() === '' || indentOf(lines[j]) >= nameIndent)) j--;
+    if (j < 0) continue;
+    const jobIndent = indentOf(lines[j]);
+    if (jobIndent >= nameIndent) continue;
+    let k = i + 1;
+    while (k < lines.length && (lines[k].trim() === '' || indentOf(lines[k]) > jobIndent)) k++;
+    // Only a job-level `uses:` (a reusable-workflow call) counts — a step's `- uses:` is deeper.
+    const uses = lines.slice(j, k).some((l) => indentOf(l) === nameIndent && /^\s+uses:\s*[^\s#]/.test(l));
+    const pattern = new RegExp(`^${raw.split(/\$\{\{[^}]*\}\}/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+')}$`, 'i');
+    blocks.push({ raw, literal: !raw.includes('${{'), uses, matches: pattern.test(want) });
+  }
+  const exact = blocks.filter((b) => b.literal && b.raw === want);
+  if (exact.length) return { found: true, uses: exact.some((b) => b.uses) };
+  const shaped = blocks.filter((b) => !b.literal && b.matches);
+  if (shaped.length) return { found: true, uses: shaped.some((b) => b.uses) };
+  return { found: false, uses: false };
+}
+
+const FINISHED_RUN = new Set(['success', 'failure', 'cancelled', 'skipped']);
+
+/**
  * #682: every context that is not `success` — still pending, or finished red — in the compact
  * `{name, status, conclusion}` shape a verdict detail names them by. Pure; [] when all are green.
  */
@@ -809,4 +1041,4 @@ function notGreen(rows) {
 }
 
 module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, heavyRowsFromRuns, runWorkflowFile, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
-  runTrigger, associationFrom, labelAddersFrom, PAGE_LIMIT };
+  runTrigger, associationFrom, labelAddersFrom, roundtripLegFromContext, roundtripJobGuard, PAGE_LIMIT };

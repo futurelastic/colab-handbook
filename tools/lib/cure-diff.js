@@ -397,6 +397,17 @@ function cureContainment(git, repo, redSha, branch, remote) {
 /** #765: the workflow directories condition 4 counts — GitHub's, plus the ones a Forgejo/Gitea remote runs. */
 const WORKFLOW_DIRS = Object.freeze(['.github/workflows/', '.forgejo/workflows/', '.gitea/workflows/']);
 
+/**
+ * #872: did a diff touch a workflow directory? One helper for the mint and ship so they cannot
+ * drift. `ok` false means git could not compute the diff at all — fail closed, count it as touched.
+ * Reads `git diff -z --no-renames --name-only` output, so a rename out of a workflow folder still
+ * names its old path on the delete half and a non-ASCII name survives NUL separation intact.
+ */
+function workflowsTouched(stdout, ok = true) {
+  if (!ok) return true;
+  return String(stdout || '').split('\0').some((f) => WORKFLOW_DIRS.some((d) => f.startsWith(d)));
+}
+
 function cureDiffSignals(git, repo, trunk, branch) {
   const raw = git.git(['diff', '-z', '--no-renames', '--raw', '--no-abbrev', `${trunk}...${branch}`], repo);
   if (!raw.ok) {
@@ -409,7 +420,7 @@ function cureDiffSignals(git, repo, trunk, branch) {
   // `.forgejo/workflows/` (and Gitea `.gitea/workflows/`) before falling back to `.github/workflows/`, so
   // on a forge remote a branch editing those edits the CI grading it. On GitHub they are inert; counting
   // them there only ever refuses (the carve-out then decides), never admits.
-  const workflowsTouched = entries.some((e) => WORKFLOW_DIRS.some((d) => e.path.startsWith(d)));
+  const touchedWorkflow = entries.some((e) => WORKFLOW_DIRS.some((d) => e.path.startsWith(d)));
 
   const touched = [];
   const unmeasured = [];
@@ -451,7 +462,7 @@ function cureDiffSignals(git, repo, trunk, branch) {
   return {
     ok: true,
     reason: reasons.join('; '),
-    workflowsTouched, manifestScriptsTouched, manifestPaths: touched,
+    workflowsTouched: touchedWorkflow, manifestScriptsTouched, manifestPaths: touched,
     manifestScriptsAddOnly: manifestScriptsTouched === false ? [] : (manifestScriptsTouched === true ? additions : null),
     pythonManifestTouched: py.touched, pythonManifestPaths: py.paths,
     pythonPinOnly: pins,
@@ -485,5 +496,5 @@ function pythonSignal(git, repo, trunk, branch, entries) {
   return { touched: paths.length > 0, paths, reason: '' };
 }
 
-module.exports = { cureDiffSignals, cureContainment, scriptsBlockDiffers, scriptsAddition, pythonPinChange, parseRequirement,
+module.exports = { cureDiffSignals, cureContainment, workflowsTouched, scriptsBlockDiffers, scriptsAddition, pythonPinChange, parseRequirement,
   isPythonManifest, pythonIncludes, ABSENT, WORKFLOW_DIRS };
