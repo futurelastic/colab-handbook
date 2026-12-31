@@ -211,6 +211,36 @@ const REVIEW_RECORD = (head) => ({
   escalation: 'destructive-ddl', 'escalation-result': 'clear', 'ci-roundtrip': 'pass',
 });
 
+const reviewerMint = (fx) => colab(fx, ['migration-grant', '90', '--branch', 'feat/forge-90', '--role', 'migration-reviewer',
+  '--reviewer', 'rev', '--verdict', 'approve', '--checklist', 'pass', '--escalation', 'destructive-ddl',
+  '--escalation-result', 'clear', '--ci-roundtrip', 'pass', '--head', fx.headSha, '--repo', fx.work]);
+
+function commitWorkflowChange(fx, apply) {
+  const g = (...a) => execFileSync('git', a, { cwd: fx.work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  g('checkout', '-q', 'feat/forge-90');
+  apply(g, fx.work);
+  g('add', '-A'); g('commit', '-q', '-m', 'chore: workflow edit'); g('push', '-q', 'origin', 'feat/forge-90');
+  fx.headSha = g('rev-parse', 'HEAD');
+  g('checkout', '-q', 'main');
+}
+
+async function reviewerWorkflowCase(t, label, apply) {
+  const srv = await fakeForge(t, { permissions: { rev: 'write' } });
+  const fx = fixture(srv.port, { branch: 'feat/forge-90', migration: true, projectYml: `${PROJECT_YML}migration-grant: reviewer\n`, workflowOnTrunk: true });
+  commitWorkflowChange(fx, apply);
+  forgeRoundtrip(srv, fx);
+  srv.statuses[fx.trunkSha] = [stRow('CI / smoke (push)', 'success')];
+  const mint = await reviewerMint(fx);
+  assert.notStrictEqual(mint.code, 0, `${label} mint: ${mint.stdout}`);
+  assert.match(mint.stderr, /branch edits .*workflows.*round-trip it can rewrite does not grade it/i, `${label} mint: ${mint.stderr}`);
+  assert.strictEqual(mint.stdout, '', label);
+  const body = mg.reviewGrantCommentBody('feat/forge-90', 'build-box', GRANT_AT, REVIEW_RECORD(fx.headSha));
+  srv.comments.push({ user: { login: 'rev' }, body, created_at: GRANT_AT });
+  const ship = await shipMigRow(fx);
+  assert.strictEqual(ship.row.ok, false, `${label} ship: ${JSON.stringify(ship.row)}`);
+  assert.match(ship.row.detail, /branch edits .*workflows.*round-trip it can rewrite does not grade it/i, `${label} ship: ${ship.row.detail}`);
+}
+
 test('#872 ship --dry honours a human forge grant and refuses an untrusted author / 403 / unlisted label login / mixed-offset revoke', async (t) => {
   // valid human grant
   const srv = await fakeForge(t, {
@@ -244,7 +274,7 @@ test('#872 ship --dry honours a human forge grant and refuses an untrusted autho
   const fx3 = fixture(srv3.port, { branch: 'feat/forge-90', migration: true });
   const p403 = await shipMigRow(fx3);
   assert.strictEqual(p403.row.ok, false, JSON.stringify(p403.row));
-  assert.match(p403.row.detail, /could not|unread|permission|not a human|posted by/i);
+  assert.match(p403.row.detail, /permission read answers 403 unless the token belongs to a repository or site admin, or to the author.*repository owner/i);
 
   // declared trust-humans, label added by an unlisted login
   const srv4 = await fakeForge(t, {
@@ -382,6 +412,21 @@ test('#872 forge reviewer mint records a ci-run URL and refuses an unknown run, 
   const badUrl = await mint('https://example.test/not-a-run');
   assert.notStrictEqual(badUrl.code, 0);
   assert.match(badUrl.stderr, /does not name a run id/i);
+});
+
+test('#872 mint and ship refuse a branch editing any workflow folder, a file moved out, and a non-ASCII workflow name', async (t) => {
+  const writeWorkflow = (rel) => (g, work) => {
+    fs.mkdirSync(path.join(work, path.dirname(rel)), { recursive: true });
+    fs.writeFileSync(path.join(work, rel), 'name: Extra\non:\n  push:\njobs:\n  x:\n    runs-on: x\n    steps:\n      - run: true\n');
+  };
+  const cases = [
+    ['github workflow edit', writeWorkflow('.github/workflows/edited.yml')],
+    ['forgejo workflow edit', writeWorkflow('.forgejo/workflows/edited.yml')],
+    ['gitea workflow edit', writeWorkflow('.gitea/workflows/edited.yml')],
+    ['workflow moved out of its folder', (g) => g('mv', '.forgejo/workflows/ci.yml', 'moved-ci.yml')],
+    ['non-ASCII workflow name', writeWorkflow('.github/workflows/café.yml')],
+  ];
+  for (const [label, apply] of cases) await reviewerWorkflowCase(t, label, apply);
 });
 
 test('#872 help and docs describe the forge path only where it applies', () => {

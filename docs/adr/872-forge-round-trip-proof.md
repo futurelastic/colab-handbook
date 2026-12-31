@@ -20,9 +20,9 @@ Forgejo's model differs in three ways that matter:
 - `CreatePlaceholderTask` can write a task row for the outer job of a reusable-workflow call
   (`uses:` at job level) with no runner behind it, copying the called job's status.
 
-`colab migration-grant` also cannot create a grant on a forge in this sandbox: the label and
-comment are written by a person with forge permissions (the token is not available to the
-agent), while `ship` must still honour the result.
+`colab migration-grant` also cannot create a grant on a forge: `colab` writes nothing to a forge's
+tracker (#678), so the label and comment are written by a person with forge permissions, while
+`ship` must still honour the result.
 
 ## Decision
 
@@ -60,5 +60,7 @@ agent), while `ship` must still honour the result.
   dispatch-only repository, an unread response or a workflow-folder edit cannot satisfy R.
 - Minting on a forge requires a person to post the printed comment and add the label; `--list`
   and release-version grants wait for a forge-native release gate.
+- The one intended change on GitHub: a branch that edits `.forgejo/` or `.gitea/` workflows, or
+  moves a file out of a workflow folder, now fails R there too.
 - The forge fixtures are built from Forgejo v15.0.6 source inspection only — no live
   instance was available. They are marked unverified live and tracked on #861.

@@ -211,6 +211,10 @@ valid human grant and a valid reviewer grant there, and refuses the same untrust
 actors, permissions, revoked grants and changed migration content it refuses on GitHub.
 `forgeGrantRecord` normalises Forgejo's local-offset timestamps to UTC before sorting, so a revoke
 cannot sort before its grant; an unparseable timestamp makes the record unreadable (fail closed).
+The collaborator-permission read answers **403** unless the token belongs to a repository or site
+admin, or to the author; `ship` then refuses every author except the repository owner, and the 403
+refusal says this. A machine with no `forges` entry for the host (a runner, say) reads the remote as
+GitHub and audits the repo as GitHub.
 
 **Mint and revoke only print on a forge.** `colab migration-grant <N> --branch <branch>` still runs
 the local checks, reads the issue (must be OPEN), requires the `migration-granted` label to exist

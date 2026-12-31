@@ -933,3 +933,124 @@ test('#872 roundtripRunsAt refusal matrix: vetoes, pending, status-less failures
     assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 404, body: '{}' }) }), null);
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 });
+
+
+const proofEdgeRepo = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-edges-'));
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+  const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+  fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), [
+    'jobs:', '  m:', '    name: Migration round-trip (mysql)', '    runs-on: x',
+    '    steps:', '      - run: true', '',
+  ].join('\n'));
+  git('add', '-A'); git('commit', '-qm', 'x');
+  return { dir, sha: git('rev-parse', 'HEAD') };
+};
+
+const proofEdgeRead = (dir, sha, { runs = [], statuses = [], tasks = [], runsReply = null } = {}) => {
+  const api = 'https://forge.example/api/v1/repos/acme/app';
+  return forgejo.withFetcher((url) => {
+    const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
+    if (url.startsWith(`${api}/actions/runs?`)) return runsReply ? runsReply(url) : ok({ total_count: runs.length, workflow_runs: runs });
+    if (url.includes('/status?')) return ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
+    if (url.includes('/actions/tasks?')) return ok(url.includes('page=2&') ? [] : tasks);
+    return { status: 404, body: '{}' };
+  }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: 'https://forge.example/api/v1', tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
+};
+
+const edgeRun = (sha, index, status, created = '2026-12-01T10:00:00Z') => ({
+  id: 9000 + index, index_in_repo: index, workflow_id: '.forgejo/workflows/ci.yml@refs/heads/main',
+  head_sha: sha, workflow_name: 'CI', status, created,
+});
+const edgeStatus = (state = 'success', description = '', { run = 7, leg = 'mysql' } = {}) => ({
+  context: `CI / Migration round-trip (${leg}) (push)`, status: state, description,
+  target_url: `https://forge.example/acme/app/actions/runs/${run}`,
+});
+const edgeTask = (sha, { state = 'success', run = 7, name = 'Migration round-trip (mysql)', created = '2026-12-01T10:01:00Z', head = sha } = {}) => ({
+  name, status: state, head_sha: head, run_number: run, created_at: created,
+});
+
+test('#872 proof edge: a clean success status with no task is not proof, and neither is success "Has been skipped" with no task', (t) => {
+  const fx = proofEdgeRepo(t);
+  const clean = proofEdgeRead(fx.dir, fx.sha, { runs: [edgeRun(fx.sha, 7, 'failure')], statuses: [edgeStatus('success')], tasks: [] });
+  assert.strictEqual(clean[0].jobs.length, 1);
+  assert.notStrictEqual(clean[0].jobs[0].ran, true);
+  assert.notStrictEqual(clean[0].jobs[0].conclusion, 'success');
+  const skipped = proofEdgeRead(fx.dir, fx.sha, { runs: [edgeRun(fx.sha, 7, 'failure')], statuses: [edgeStatus('success', 'Has been skipped')], tasks: [] });
+  assert.notStrictEqual(skipped[0].jobs[0].ran, true);
+});
+
+test('#872 proof edge: a "Has been skipped" status beside a success task is not proof', (t) => {
+  const fx = proofEdgeRepo(t);
+  const r = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'success')],
+    statuses: [edgeStatus('success'), edgeStatus('success', 'Has been skipped')],
+    tasks: [edgeTask(fx.sha)],
+  });
+  assert.notStrictEqual(r[0].jobs[0].ran, true);
+  assert.notStrictEqual(r[0].jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a status-less sibling run passes only when it concluded success, never on its task alone', (t) => {
+  const fx = proofEdgeRepo(t);
+  const run7 = edgeRun(fx.sha, 7, 'failure');
+  const run8Fail = edgeRun(fx.sha, 8, 'failure', '2026-12-01T10:05:00Z');
+  const failRead = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [run7, run8Fail],
+    statuses: [edgeStatus('failure', '', { run: 7 })],
+    tasks: [edgeTask(fx.sha, { run: 7 }), edgeTask(fx.sha, { run: 8 })],
+  });
+  const failB = failRead.find((r) => r.databaseId === 8);
+  assert.strictEqual(failB.jobs.length, 1);
+  assert.notStrictEqual(failB.jobs[0].ran, true);
+  assert.notStrictEqual(failB.jobs[0].conclusion, 'success');
+  const run8Ok = edgeRun(fx.sha, 8, 'success', '2026-12-01T10:05:00Z');
+  const okRead = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [run7, run8Ok],
+    statuses: [edgeStatus('failure', '', { run: 7 })],
+    tasks: [edgeTask(fx.sha, { run: 7 }), edgeTask(fx.sha, { run: 8 })],
+  });
+  const okB = okRead.find((r) => r.databaseId === 8);
+  assert.strictEqual(okB.jobs[0].ran, true);
+  assert.strictEqual(okB.jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a matching run_number on another head_sha is not proof', (t) => {
+  const fx = proofEdgeRepo(t);
+  const r = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'success')],
+    statuses: [edgeStatus('success')],
+    tasks: [edgeTask(fx.sha, { head: 'f'.repeat(40) })],
+  });
+  assert.notStrictEqual(r[0].jobs[0].ran, true);
+  assert.notStrictEqual(r[0].jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a run without index_in_repo makes the result null', (t) => {
+  const fx = proofEdgeRepo(t);
+  const run = edgeRun(fx.sha, 7, 'success');
+  delete run.index_in_repo;
+  assert.strictEqual(proofEdgeRead(fx.dir, fx.sha, { runs: [run], statuses: [edgeStatus('success')], tasks: [edgeTask(fx.sha)] }), null);
+});
+
+test('#872 proof edge: a runs reply of 500 makes the result null, never "no runs"', (t) => {
+  const fx = proofEdgeRepo(t);
+  assert.strictEqual(proofEdgeRead(fx.dir, fx.sha, { runsReply: () => ({ status: 500, body: 'boom' }) }), null);
+});
+
+test('#872 proof edge: a workflow file absent at the head, and a file with no such job, are not proven', (t) => {
+  const fx = proofEdgeRepo(t);
+  const absentRun = { ...edgeRun(fx.sha, 7, 'success'), workflow_id: '.forgejo/workflows/absent.yml@refs/heads/main' };
+  const absent = proofEdgeRead(fx.dir, fx.sha, { runs: [absentRun], statuses: [edgeStatus('success')], tasks: [edgeTask(fx.sha)] });
+  assert.notStrictEqual(absent[0].jobs[0].ran, true);
+  assert.notStrictEqual(absent[0].jobs[0].conclusion, 'success');
+  const noJob = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'failure')],
+    statuses: [edgeStatus('success', '', { leg: 'sqlite' })],
+    tasks: [edgeTask(fx.sha, { name: 'Migration round-trip (sqlite)' })],
+  });
+  assert.notStrictEqual(noJob[0].jobs[0].ran, true);
+  assert.notStrictEqual(noJob[0].jobs[0].conclusion, 'success');
+});

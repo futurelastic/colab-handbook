@@ -1920,7 +1920,7 @@ Required properties, and how each is met:
   configured forge remote, every `migration-grant` subcommand refuses rather than write (or read)
   something invisible to the machine that will later run `ship`. On a Forgejo/Gitea forge remote
   (#872), `ship` reads grants through the forge engine, while `migration-grant` writes nothing: it
-  prints the exact comment body (stdout) and the applying steps (stderr) — the forged grant and
+  prints the exact comment body (stdout) and the applying steps (stderr) — the grant comment and
   `migration-granted` label are added by hand in the forge UI. `--revoke` prints the label removal
   and receipt. `--list` and release-version bindings refuse on a forge; grant a branch instead.
 - **Covers the whole ship set, not one member of it (requirement 5).** `ship` validates the grant
