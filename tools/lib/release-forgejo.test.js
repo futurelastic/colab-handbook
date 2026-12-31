@@ -51,7 +51,10 @@ function forge(t) {
       if (req.method === 'GET' && (m = new RegExp(`^${base}/commits/([0-9a-f]{40})/status\\?`).exec(req.url))) {
         if (state.failStatuses) return send(500, { message: 'boom' });
         const list = state.statuses[m[1]] || [];
-        return send(200, { state: 'x', sha: m[1], total_count: list.length, statuses: list });
+        // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+        const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+        const slice = list.slice((page - 1) * 50, page * 50);
+        return send(200, slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null });
       }
       if (req.method === 'GET' && req.url.startsWith(`${base}/issues?`)) return send(200, state.issues);
       if (req.method === 'GET' && (m = new RegExp(`^${base}/issues/(\\d+)/dependencies`).exec(req.url))) return send(200, []);

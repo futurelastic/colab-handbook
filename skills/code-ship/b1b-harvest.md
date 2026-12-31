@@ -14,7 +14,8 @@ missing `Closes` line without amending a commit that is already on trunk.
 
 ```sh
 { git log --format=%B origin/<trunk>..<branch> | grep -oE '#[0-9]+' | tr -d '#'
-  printf '%s\n' "<branch>" | grep -oE '(-[0-9]+)+$' | tr -- '-' '\n'
+  printf '%s\n' "<branch>" | sed -E 's#(^|/)revert-[0-9a-f]{7,40}(-|$)#\1revert\2#' \
+    | grep -oE '(-[0-9]+)+$' | tr -- '-' '\n'
 } | grep -E '^[0-9]+$' | sort -un
 ```
 
@@ -24,6 +25,12 @@ the branch half to the trailing group is deliberate: a plain `[0-9]+` sweep turn
 `feat/oauth2-login-88` into issues 2 and 88. It also makes the optional
 `<login>/<machine>/` prefix (§4, #348) invisible here: `ada/box-a/fix/import-fixes-115-114-113`
 extracts the same three numbers.
+
+**A prepared revert names a commit, not an issue.** In `<type>/revert-<sha>-<N…>` the leading
+value is the reverted commit's **hex** prefix (7–40 chars, all-digit prefixes included), so the
+`sed` above strips it before the trailing-group read: `fix/revert-1234567-99` yields issue `99`,
+never `1234567` (#824), and `fix/revert-3b6fa56` yields nothing. This mirrors
+`branchIssueNumbers` in `tools/lib/branch-name.js` — change one, change both.
 
 **On a trunk-direct unit with no branch — an attended solo-flow session, legal on any
 repo without the veto (⚖ #233) — the branch-name half of this extraction is empty by

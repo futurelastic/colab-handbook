@@ -264,13 +264,42 @@ function memberTrailer({ ref, branch, sha }) {
   return `${TRAILER_KEY}: ${ref} ${branch}@${sha}`;
 }
 
-/** Every `Ship-Batch:` trailer across commit messages, in order → [{ ref, branch, sha }]. */
+/**
+ * #864: the issues the `--batch` call ASKED this member to reference (`<branch>#refs=…`), on its own
+ * line beside memberTrailer so an older CLI still reads the member. The commit's own `Refs #N` lines
+ * cannot answer it — a tracking label writes those too — and a later call must compare what was
+ * asked before it lands a staged commit.
+ */
+const REFS_TRAILER_KEY = 'Ship-Batch-Refs';
+
+function refsTrailer({ ref, branch, refs }) {
+  return `${REFS_TRAILER_KEY}: ${ref} ${branch} ${refs.join('+')}`;
+}
+
+/** Two asked-refs lists name the same issues (absent = none). */
+function sameRefs(a, b) {
+  const key = (list) => [...new Set((list || []).map(Number))].sort((x, y) => x - y).join('+');
+  return key(a) === key(b);
+}
+
+/**
+ * Every `Ship-Batch:` trailer across commit messages, in order → [{ ref, branch, sha[, refs] }] —
+ * `refs` only where the same message carries that member's `Ship-Batch-Refs:` line (#864).
+ */
 function parseMemberTrailers(messages) {
   const out = [];
   for (const msg of messages || []) {
-    for (const line of String(msg || '').split('\n')) {
-      const m = new RegExp(`^${TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)@([0-9a-f]{7,40})\\s*$`).exec(line.trim());
-      if (m) out.push({ ref: m[1], branch: m[2], sha: m[3] });
+    const lines = String(msg || '').split('\n').map((l) => l.trim());
+    const asked = new Map();
+    for (const line of lines) {
+      const r = new RegExp(`^${REFS_TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)\\s+(\\d+(?:\\+\\d+)*)$`).exec(line);
+      if (r) asked.set(`${r[1]} ${r[2]}`, r[3].split('+').map(Number));
+    }
+    for (const line of lines) {
+      const m = new RegExp(`^${TRAILER_KEY}:\\s+(\\S+)\\s+(\\S+)@([0-9a-f]{7,40})\\s*$`).exec(line);
+      if (!m) continue;
+      const refs = asked.get(`${m[1]} ${m[2]}`);
+      out.push({ ref: m[1], branch: m[2], sha: m[3], ...(refs ? { refs } : {}) });
     }
   }
   return out;
@@ -327,6 +356,11 @@ function appendTrailers(msg, lines) {
  *   pending             a run is still in flight → not joinable yet
  *   red                 a run finished not-green → never joins; it goes back to its implementer
  * `summary` is git.summarizeRunsForCommit's shape (null = the read failed → pending, never green).
+ *
+ * #832: the CALLER must pass a summary already narrowed by the verifying policy
+ * (`{ verifying: verifyingPolicy(repoAbs, branch) }`) — a run policy sets aside
+ * (ship-ignore-workflows, or a workflow outside ship-gate-workflows) is not a red and must not
+ * decide this class. `tools/colab`'s member selection reads it that way, the same as a single ship.
  */
 function branchCiClass(summary, canArrive) {
   if (!summary) return 'pending';
@@ -430,6 +464,15 @@ function wiring(fires) {
  * workflow with every job gated on an unset repository variable fires on the batch push, concludes
  * skipped, and read every batch red. Without `opts.verifying` nothing is set aside — a skip reads
  * red, as before; batchGreenCoversTrunk asks that strict reading on purpose.
+ *
+ * #794/#801: a run that does not verify the code (#503) decides nothing here — a *queued* one would
+ * otherwise read the combined run "in flight" for hours and hold the #581 trunk lane, and a failure
+ * in one would decline the batch, while ci-wait already sets it aside. #794 dropped only
+ * `ship-ignore-workflows` rows; #801 judges the SAME run set ci-wait does, so `splitVerifying` drops
+ * every #503 set-aside too (a workflow outside `ship-gate-workflows`, a non-verifying trigger such as
+ * `workflow_dispatch`/`workflow_run`) and, with the #567 resolver, counts a dispatch that stands in
+ * for a lost push. When only non-verifying rows are left there is no verifying run yet: read `none`
+ * (wait within the grace, then abandoned), never green and never a hold that cannot clear itself.
  */
 function combinedVerdict(rows, opts = {}) {
   const list = Array.isArray(rows) ? rows : null;
@@ -438,8 +481,16 @@ function combinedVerdict(rows, opts = {}) {
   const attempt = list.reduce((m, r) => Math.max(m, Number(r.attempt) || 1), 1);
   if (list.length === 0) return { state: 'none', attempt, runIds, why: 'no run at the batch head yet' };
   const policy = opts && opts.verifying ? opts.verifying : null;
-  const { judged, skippedOnly } = policy ? setAsideSkippedWorkflows(list, policy) : { judged: list, skippedOnly: [] };
-  const note = verifyRuns.skippedOnlyNote(skippedOnly);
+  // #801: the run set ci-wait judges — counted rows only, each set-aside named in the detail.
+  const split = policy ? verifyRuns.splitVerifying(list, policy) : null;
+  const verifying = split ? split.counted : list;
+  const setAside = split ? split.setAside : [];
+  const ignored = setAside.filter((r) => r.setAsideWhy === verifyRuns.IGNORE_KEY);
+  const notVerifying = setAside.filter((r) => r.setAsideWhy !== verifyRuns.IGNORE_KEY);
+  const { judged, skippedOnly } = policy ? setAsideSkippedWorkflows(verifying, policy) : { judged: verifying, skippedOnly: [] };
+  const note = verifyRuns.skippedOnlyNote(skippedOnly) + ignoredNote(ignored) + setAsideRowsNote(notVerifying)
+    + (split ? verifyRuns.dispatchCountedNote(split.dispatchCounted) : '');
+  if (!judged.length) return { state: 'none', attempt, runIds, why: `no run that verifies the code at the batch head yet${note}` };
   const bad = judged.find((r) => r.status === 'completed' && r.conclusion !== 'success' && r.conclusion !== 'cancelled');
   if (bad) {
     const gated = bad.conclusion === 'skipped' && bad.workflowName && policy && Array.isArray(policy.gate) && policy.gate.includes(bad.workflowName);
@@ -490,6 +541,32 @@ function setAsideSkippedWorkflows(list, policy) {
 }
 
 /**
+ * #794: the verdict-detail suffix naming the rows combinedVerdict dropped because verify-runs.js marks
+ * their workflow `ship-ignore-workflows` — the same set-aside ci-wait reports (#503), named so a reader
+ * sees why a queued run did not hold the batch. '' when none were dropped.
+ */
+function ignoredNote(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '';
+  const names = list.map((x) => `${x.workflowName || 'unnamed'}${x.databaseId !== null && x.databaseId !== undefined ? ` (run ${x.databaseId})` : ''}`);
+  return ` — ${list.length} run(s) not read, ${verifyRuns.IGNORE_KEY} names their workflow (#503): ${names.join(', ')}`;
+}
+
+/**
+ * #801: the verdict-detail suffix naming the rows combinedVerdict dropped because verify-runs.js sets
+ * them aside for a reason OTHER than `ship-ignore-workflows` — a workflow outside `ship-gate-workflows`
+ * (`not in ship-gate-workflows`), or a trigger that does not verify the code (`event: workflow_dispatch`,
+ * a post-CI release lane). The same set-aside ci-wait reports (#503), named so a reader sees why a slow
+ * or failed run did not hold or decline the batch. '' when none were dropped.
+ */
+function setAsideRowsNote(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return '';
+  const names = list.map((x) => `${x.workflowName || 'unnamed'} (${x.setAsideWhy || 'not verifying'}${x.databaseId !== null && x.databaseId !== undefined ? `, run ${x.databaseId}` : ''})`);
+  return ` — ${list.length} run(s) not read, they do not verify the code (#503): ${names.join(', ')}`;
+}
+
+/**
  * The one decision per `colab ship --batch` call. The command is RE-ENTRANT: it reads remote state,
  * takes one step, and exits — the caller waits (bounded, code-ship B1a) and calls again.
  *   serial(reason)       land nothing; hand the members back as a serial list (exit 4) — never for
@@ -510,6 +587,11 @@ function setAsideSkippedWorkflows(list, policy) {
  *   red-serial           a batch of one red after the re-run (or `--split`) — land nothing, serial
  *                        (exit 4, ref deleted); that member returns to its implementer
  *   land                 green → fast-forward trunk if it has not moved
+ *
+ * #830: an `existing` whose ref was KEPT at an older base (`existing.kept`) skips the "is trunk's tip
+ * still my base" check — by construction it is not; it was kept precisely because trunk moved past it
+ * having gained only documentation. Everything below that (members, verdict) is unchanged; its land
+ * step merges the tested head onto the new tip instead of fast-forwarding.
  */
 function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null, trunkNow = null, verdict = null, split = false }) {
   if (!enabled) return { step: 'serial', reason: 'not-enabled' };
@@ -517,7 +599,7 @@ function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null,
   if (trunkCi === 'red') return { step: 'serial', reason: 'trunk-red' };
   if (trunkCi === 'pending') return { step: 'wait-trunk' };
   if (existing) {
-    if (!trunkNow || !String(trunkNow).startsWith(existing.base7)) return { step: 'rebuild', reason: 'trunk-moved' };
+    if (!existing.kept && (!trunkNow || !String(trunkNow).startsWith(existing.base7))) return { step: 'rebuild', reason: 'trunk-moved' };
     if (!existing.matches) return { step: 'rebuild', reason: 'members-changed' };
     if (!verdict || verdict.state === 'pending' || verdict.state === 'none') return { step: 'wait-run' };
     if (verdict.state === 'red') {
@@ -533,6 +615,57 @@ function nextStep({ enabled, wired, trunkCi, eligibleCount = 0, existing = null,
   // the setups a repo runs only on ship-batch/** and trunk gate it before trunk moves.
   if (eligibleCount < 1) return { step: 'serial', reason: 'none-ready' };
   return { step: 'build' };
+}
+
+/**
+ * #830: the batch ref was built on an older base and trunk has since moved. Until now the ref was
+ * deleted and rebuilt every time — even when trunk gained nothing but documentation, throwing away a
+ * green combined run and paying another full CI cycle to re-test the same code. The new rule KEEPS the
+ * tested batch when ALL of:
+ *   - every path trunk gained is documentation (`docsOnly.docsOnly`) — a code path, a `ci-docs-skip`
+ *     path, or a diff that could not be read rebuilds, exactly as before;
+ *   - the combined run is green — a run still in flight (or one that never appeared) is not yet a
+ *     verdict, so the caller WAITS (keeping the ref) instead of deleting it while its run may land;
+ *   - the batch merges cleanly onto the new trunk tip (`mergeClean`) — a docs path the batch also
+ *     changed conflicts, and a conflict rebuilds;
+ *   - the merged tree differs from the tested tree only in those gained docs paths (`treeMatches`).
+ * Facts in, decision out: `{ step: 'keep' | 'wait' | 'rebuild', reason }`. `reason` is a stable token
+ * (`trunk-moved`, `trunk-moved-conflict`, `trunk-moved-tree`, `trunk-moved-run-pending`,
+ * `trunk-moved-no-run`) the caller turns into prose. On `keep` the caller names the gained paths.
+ *
+ * #742/#830: a batch whose combined run NEVER APPEARED (`state: 'none'`) is in flight only for the
+ * same grace `foreignBatchStep` gives it, counted from when it was built (`builtAtMs`, the head's
+ * commit time; `nowMs` the clock). Past the grace it is abandoned and REBUILDS exactly as before —
+ * without this bound a run that never fired would pause every later `--batch` at this base forever.
+ * Inside the grace, or with a build time that could not be read, it WAITS (only a provably abandoned
+ * ref is deleted) — and the caller must word that wait as "no run yet", never "still in flight".
+ */
+function trunkMovedStep({ docsOnly, verdict, mergeClean = false, treeMatches = false, builtAtMs = null, nowMs = null, graceSec = LANE_GRACE_SEC } = {}) {
+  if (!docsOnly || !docsOnly.docsOnly) return { step: 'rebuild', reason: 'trunk-moved' };
+  const v = verdict || { state: 'pending' };
+  if (v.state === 'none') {
+    if (Number.isFinite(builtAtMs) && Number.isFinite(nowMs) && (nowMs - builtAtMs) >= graceSec * 1000) {
+      return { step: 'rebuild', reason: 'trunk-moved' };
+    }
+    return { step: 'wait', reason: 'trunk-moved-no-run' };
+  }
+  if (v.state === 'pending') return { step: 'wait', reason: 'trunk-moved-run-pending' };
+  if (v.state !== 'green') return { step: 'rebuild', reason: 'trunk-moved' };
+  if (!mergeClean) return { step: 'rebuild', reason: 'trunk-moved-conflict' };
+  if (!treeMatches) return { step: 'rebuild', reason: 'trunk-moved-tree' };
+  return { step: 'keep' };
+}
+
+/**
+ * #830: is the test-merge's own diff (the batch head laid onto the new trunk tip) confined to paths
+ * trunk gained? `diffPaths` is `git diff --name-only <testedHead>` inside the merged worktree — every
+ * path the landing tree has that the tested tree did not. `gained` is the doc paths trunk gained since
+ * the base. Every diff path must be one of them, so the tested run stands for the landing state; an
+ * empty diff is trivially confined (the merge added nothing the run had not already seen). Pure.
+ */
+function onlyGainedDocs(diffPaths, gainedPaths) {
+  const gained = new Set((Array.isArray(gainedPaths) ? gainedPaths : []).map(String));
+  return (Array.isArray(diffPaths) ? diffPaths : []).every((p) => gained.has(String(p)));
 }
 
 /**
@@ -770,15 +903,25 @@ function notStaged(requested, staged) {
 }
 
 /** The clause each member's 🚢 evidence comment gains: which combined run graded it. */
-function evidenceSuffix({ n, ref, headSha, runIds }) {
+function evidenceSuffix({ n, ref, headSha, runIds, keptFrom = null, gained = null }) {
   const runs = (runIds || []).length ? (runIds || []).join(', ') : '(id unread)';
-  return ` · landed in a batch of ${n} — combined run ${runs} at ${ref}@${String(headSha || '').slice(0, 7)} (#373)`;
+  const base = ` · landed in a batch of ${n} — combined run ${runs} at ${ref}@${String(headSha || '').slice(0, 7)} (#373)`;
+  // #830: trunk moved after the run, but gained only documentation — say so, and name which commit was
+  // tested versus which paths came after it, so the kept (not rebuilt) landing is auditable.
+  if (!keptFrom) return base;
+  const paths = (gained || []).length ? ` (${(gained || []).join(', ')})` : '';
+  return `${base}; trunk moved to ${String(keptFrom).slice(0, 7)} after it gained only docs${paths} — kept, not rebuilt (#830)`;
 }
 
-/** The line every declined batch ends on — the members, handed back one at a time. */
-function serialLine(branches) {
+/**
+ * The line every declined batch ends on — the members, handed back one at a time. `refs`
+ * ({ [branch]: [N…] }, #864) keeps each member's --refs on its command: copied without it, the
+ * serial ship would close the issue the batch was asked to keep open.
+ */
+function serialLine(branches, refs = {}) {
   const list = (branches || []).filter(Boolean);
-  return `→ SERIAL: ${list.map((b) => `colab ship --branch ${b}`).join(' · ') || '(no members)'}`;
+  const cmd = (b) => `colab ship --branch ${b}${refs[b] && refs[b].length ? ` --refs ${refs[b].join(',')}` : ''}`;
+  return `→ SERIAL: ${list.map(cmd).join(' · ') || '(no members)'}`;
 }
 
 /**
@@ -817,8 +960,8 @@ module.exports = {
   MAX_BATCH, REF_PREFIX, PROBE_REF, TRAILER_KEY, WAIT_KEY, STEPS_KEY, SIZE_TRAILER_KEY, DROP_TRAILER_KEY, DROP_CLASSES,
   parseShipBatch, parseShipBatchWait, parseShipBatchSteps, sizeTrailer, parseSizeTrailer, adaptiveSize, splitHalves, partnerWait, readySince, batchRefName, parseBatchRef, memberTrailer, parseMemberTrailers,
   droppedTrailer, parseDroppedTrailers, appendTrailers,
-  branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, foreignBatchStep, givenUpRefs,
+  branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, trunkMovedStep, onlyGainedDocs, foreignBatchStep, givenUpRefs,
   batchPushArgs, batchDeleteArgs, pushRefusal,
-  batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure,
+  batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure, refsTrailer, sameRefs,
   LANE_GRACE_SEC, laneHold, settledAt, MAX_CHAIN_DEPTH, batchChains, chainedLandStep,
 };

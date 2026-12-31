@@ -15,6 +15,12 @@
  *     "could not read" and never "none"; the read helpers keep their existing null-on-failure
  *     contract.
  *
+ * Release (#824): `issueRelease` reports "the tracker has no such issue" as a COMPLETED release —
+ * `{ ok: true, missing: true, others: [], note: '' }` — not a failure. The claim is gone with the
+ * issue, so a caller clears its stale local record instead of retrying. A resolve failure naming a
+ * DIFFERENT number, a missing repository, and a generic HTTP 404 are NOT this: those stay ok:false,
+ * because they say the read cannot be trusted, not that the issue is gone.
+ *
  * Comment read (#740): `commentView(id)` reads ONE issue comment of this repo by its numeric id —
  * `{ body, login, createdAt, htmlUrl }`, or null when it could not be read (absent, another repo's,
  * offline). `htmlUrl` is the forge's own web address for it, the one fact a caller may check the
@@ -51,7 +57,7 @@ const METHODS = Object.freeze([
   { name: 'issueCreate', kind: 'write', returns: 'result + number, url' },
   { name: 'issueComment', kind: 'write', returns: 'result' },
   { name: 'issueClose', kind: 'write', returns: 'result' },
-  { name: 'issueRelease', kind: 'write', returns: '{ ok, stderr, code, others, caller, note }' },
+  { name: 'issueRelease', kind: 'write', returns: '{ ok, stderr, code, others, caller, note, missing? }' },
   { name: 'claimHolder', kind: 'read', returns: '{ assignees, claimer }' },
   { name: 'labelList', kind: 'read', returns: 'name[] | null' },
   { name: 'prForBranch', kind: 'read', returns: '{ pr } | { error }' },

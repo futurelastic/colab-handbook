@@ -193,3 +193,48 @@ test('#676: mixed — only the missing path is named', () => {
   assert.match(f, /path db\/schema\.sql does not exist at HEAD/);
   assert.doesNotMatch(f, /backend\/migrations\//);
 });
+
+// --- #872: the round-trip workflow folder follows the forge engine, not GitHub's folder --------
+
+function forgeAudit(projectYml, files, { engine = 'forgejo', host = 'git.forge.test' } = {}) {
+  const dir = fixture(projectYml, files);
+  const g = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  g('remote', 'add', 'origin', `https://${host}/acme/app.git`);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-migration-grant-home-'));
+  TMP.push(home);
+  if (engine) fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ forges: { [host]: { engine } } }));
+  let stdout;
+  try {
+    stdout = execFileSync('node', [AUDIT, '--json', '--local', dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, COLAB_HOME: home } });
+  } catch (err) {
+    stdout = err.stdout || '';
+  }
+  const r = JSON.parse(stdout).results[0];
+  return { fails: r.findings.filter((f) => f.level === 'fail').map((f) => f.text), warns: r.findings.filter((f) => f.level === 'warn').map((f) => f.text) };
+}
+
+test('#872 audit: a Forgejo repo whose round-trip job lives in .forgejo/workflows is clean', () => {
+  for (const dir of ['.forgejo/workflows', '.gitea/workflows']) {
+    const r = forgeAudit(`${BASE}migration-grant: reviewer\n`, { [`${dir}/ci.yml`]: RT_JOB });
+    assert.deepStrictEqual(r.fails.filter((t) => /migration-grant/.test(t)), [], dir);
+    assert.deepStrictEqual(r.warns.filter((t) => /Migration round-trip/.test(t)), [], dir);
+  }
+});
+
+test('#872 audit: a Forgejo repo with the job only in .github/workflows still reads it as the fallback folder', () => {
+  const r = forgeAudit(`${BASE}migration-grant: reviewer\n`, { '.github/workflows/ci.yml': RT_JOB });
+  assert.deepStrictEqual(r.warns.filter((t) => /Migration round-trip/.test(t)), []);
+});
+
+test('#872 audit: on a forge the first present workflow folder is the one that counts', () => {
+  const r = forgeAudit(`${BASE}migration-grant: reviewer\n`, {
+    '.forgejo/workflows/ci.yml': 'name: CI\non:\n  push:\njobs:\n  build:\n    runs-on: x\n    steps:\n      - run: true\n',
+    '.github/workflows/ci.yml': RT_JOB,
+  });
+  assert.ok(r.warns.some((t) => /no workflow in \.forgejo\/workflows .*"Migration round-trip" job/.test(t)), r.warns.join(' | '));
+});
+
+test('#872 audit: a GitHub repo with only a .forgejo round-trip job still warns — the folder follows the engine', () => {
+  const r = forgeAudit(`${BASE}migration-grant: reviewer\n`, { '.forgejo/workflows/ci.yml': RT_JOB }, { engine: null, host: 'github.com' });
+  assert.ok(r.warns.some((t) => /no workflow in \.github\/workflows .*"Migration round-trip" job/.test(t)), r.warns.join(' | '));
+});

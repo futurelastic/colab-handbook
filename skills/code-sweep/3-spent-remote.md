@@ -6,11 +6,17 @@ behind them — moved here verbatim (#524).
 
 ### `spent-remote` — a shipped branch nobody deleted
 
-**Report only. Never delete it, not even with every issue closed and `colab landed`
-reading `landed`.** #17 ruled that removing refs from a shared remote is the wrong default
-for an agent, however well verified: reporting can be undone, deleting cannot. #331 kept
-that ruling and added this bucket instead, so the pile shows up where sessions actually
-look.
+**The sweep reports and never deletes it, not even with every issue closed and `colab landed`
+reading `landed`.** Finished branches are deleted by one command, `colab branches prune` (#848),
+after the repo's wait (`branches: prune-after`, 14 days if not set) — dry run by default, `--apply`
+only after a verified backup.
+That replaces "never delete" (#17, #331) for finished branches; it does not make the sweep a
+deleter. Name the count and point at the command:
+
+```sh
+colab branches prune                                   # what is finished, and why the rest stays
+colab branches prune --apply --backup <dir>            # deletes; run it on purpose, not from a sweep
+```
 
 - **The key is issue state, not `colab landed`.** A squash followed by trunk movement reads
   as `unknown`. An `unknown` spent ref is not unshipped work, and a `landed` verdict
@@ -25,9 +31,8 @@ look.
   to look first.
 - **Does not stop the merge loop and needs no CI.** It merges nothing, so a dead trunk CI
   does not touch it (§4).
-- **Deleting is the human's act.** Name the refs in §6. If you print the command, label it as
-  the human's: `git push origin --delete <branch> …`. Do not run it. If the pile keeps
-  growing after this bucket exists, the fix is to bring #331's option A (delete by default at
-  ship) back to a human with the count. Quietly pruning from a sweep is not the fix.
+- **Deleting is not the sweep's act.** Name the refs in §6 with the dry run's verdict. Do not run
+  `--apply`, and do not print a raw `git push --delete` for a branch the command keeps: its reason
+  is the thing a person has to read first.
 
-Why: [ADR 536](../../docs/adr/536-code-sweep-3-spent-remote-rationale.md).
+Why: [ADR 536](../../docs/adr/536-code-sweep-3-spent-remote-rationale.md), [ADR 848](../../docs/adr/848-delete-finished-branches.md).

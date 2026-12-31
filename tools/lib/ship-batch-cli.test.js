@@ -17,6 +17,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
+const { skipsWorkflows } = require('./verify-runs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const COLAB = path.join(REPO_ROOT, 'tools', 'colab');
@@ -39,8 +40,11 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
   const home = path.join(root, 'colab-home');
   const ghLog = path.join(root, 'gh.log');
   const statusDir = path.join(root, 'status');
+  const stampDir = path.join(root, 'stamps');
   const seenDir = path.join(root, 'seen');
-  for (const d of [home, statusDir, seenDir]) fs.mkdirSync(d);
+  const extraDir = path.join(root, 'extra');
+  const markerDir = path.join(root, 'marker');
+  for (const d of [home, statusDir, stampDir, seenDir, extraDir, markerDir]) fs.mkdirSync(d);
   const g = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin], { encoding: 'utf8' });
@@ -72,16 +76,29 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     'if [ "$1" = "run" ] && [ "$2" = "list" ]; then',
     '  BR=""; shift 2',
     '  while [ $# -gt 0 ]; do if [ "$1" = "--branch" ]; then BR="$2"; fi; shift; done',
+    // #830 F4: a marker lets the test move trunk (origin AND the local checkout) during a `ship-batch/*`
+    // run-list call — the window between reading `base` and the merge in `shipBatchLand`.
+    '  case "$BR" in ship-batch/*)',
+    `    if [ -f "${markerDir}/move" ]; then rm -f "${markerDir}/move"; ( cd "${work}" && printf 'x\\n' > MID.js && git add -A && git commit -q -m 'feat: mid-command code commit' && git push -q origin main ); fi ;;`,
+    '  esac',
     '  KEY=$(echo "$BR" | tr / _)',
     `  SHA=$(git -C "${origin}" rev-parse --verify -q "refs/heads/$BR")`,
     `  if [ -n "$SHA" ]; then echo "$SHA" > "${seenDir}/$KEY"; elif [ -f "${seenDir}/$KEY" ]; then SHA=$(cat "${seenDir}/$KEY"); fi`,
     '  if [ -z "$SHA" ]; then echo "[]"; exit 0; fi',
     '  ST=completed; CO=success; AT=1; UP=',
     `  if [ -f "${statusDir}/$KEY" ]; then read ST CO AT UP < "${statusDir}/$KEY"; fi`,
-    '  if [ "$ST" = "none" ]; then echo "[]"; exit 0; fi',
-    // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
-    '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
-    '  echo "[{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",\\"createdAt\\":\\"2099-01-01T00:00:00Z\\"$UPJ}]"',
+      // #581: an optional 4th field is the run's updatedAt (when it settled); absent → not emitted
+      '  UPJ=""; if [ -n "$UP" ]; then UPJ=",\\"updatedAt\\":\\"$UP\\""; fi',
+      // #833: the CI row's timestamps; `fx.setStamps` replaces them (a re-run of an old run)
+      `  STAMPS='"createdAt":"2099-01-01T00:00:00Z"'; if [ -f "${stampDir}/$KEY" ]; then STAMPS=$(cat "${stampDir}/$KEY"); fi`,
+      // #832: the CI row is omitted when its status is `none`, so a head can carry ONLY the extras
+      // (the runs policy sets aside); extras are emitted regardless. `none` + no extras still reads [].
+      '  ROWS=""',
+      '  if [ "$ST" != "none" ]; then ROWS="{\\"headSha\\":\\"$SHA\\",\\"status\\":\\"$ST\\",\\"conclusion\\":\\"$CO\\",\\"attempt\\":$AT,\\"databaseId\\":9001,\\"workflowName\\":\\"CI\\",$STAMPS$UPJ}"; fi',
+      // #794: extra run rows beside the CI row — a batch head with more than one workflow (fx.setExtra)
+      `  if [ -f "${extraDir}/$KEY" ]; then E="$(cat "${extraDir}/$KEY")"; if [ -n "$ROWS" ]; then ROWS="$ROWS,$E"; else ROWS="$E"; fi; fi`,
+      '  if [ -z "$ROWS" ]; then echo "[]"; exit 0; fi',
+      '  echo "[$ROWS]"',
     '  exit 0',
     'fi',
     'if [ "$1" = "issue" ] && [ "$2" = "view" ]; then',
@@ -105,10 +122,16 @@ function fixture({ yml = YML(), ci = CI_WIRED } = {}) {
     'exit 1',
   ].join('\n') + '\n', { mode: 0o755 });
 
-  const fx = { root, origin, work, home, bin, ghLog, statusDir, g };
+  const fx = { root, origin, work, home, bin, ghLog, statusDir, g, markerDir };
   fx.originSha = (ref) => { try { return g(origin, 'rev-parse', '--verify', '-q', `refs/heads/${ref}`); } catch (_) { return ''; } };
   fx.batchRefs = () => g(origin, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/ship-batch/').split('\n').filter(Boolean);
+  fx.setStamps = (branch, stamps) => fs.writeFileSync(path.join(stampDir, branch.replace(/\//g, '_')), JSON.stringify(stamps).slice(1, -1));
   fx.setStatus = (branch, line) => fs.writeFileSync(path.join(statusDir, branch.replace(/\//g, '_')), `${line}\n`);
+  // #794: extra run rows the `run list` stub appends beside its CI row — a batch head with a second
+  // workflow (e.g. an ignored one) that a single status line cannot express. `rows` are objects in
+  // the `gh run list --json` shape; the caller supplies each `headSha` (the ref sha).
+  fx.setExtra = (branch, rows) => fs.writeFileSync(path.join(extraDir, branch.replace(/\//g, '_')),
+    (Array.isArray(rows) ? rows : [rows]).map((r) => JSON.stringify(r)).join(','));
   return fx;
 }
 
@@ -125,12 +148,12 @@ function colab(fx, args, env = {}) {
 const ghLog = (fx) => (fs.existsSync(fx.ghLog) ? fs.readFileSync(fx.ghLog, 'utf8') : '');
 
 /** A member: one commit on its own file, claimed on this machine, then pushed. */
-function member(fx, branch, { file, content } = {}) {
+function member(fx, branch, { file, content, body } = {}) {
   const num = branch.match(/-(\d+)$/)[1];
   fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
   fs.writeFileSync(path.join(fx.work, file || `${branch.replace(/\W/g, '_')}.txt`), content || `${branch}\n`);
   fx.g(fx.work, 'add', '-A');
-  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`);
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`, ...(body ? ['-m', body] : []));
   fx.g(fx.work, 'checkout', '-q', 'main');
   // claim BEFORE the push: a branch already on origin that this machine never claimed is refused (#325)
   const c = colab(fx, ['claim', num, '--branch', branch, '--repo', fx.work]);
@@ -683,6 +706,38 @@ test('#373: a red trunk declines the batch — the doors apply per member, never
   assert.deepStrictEqual(fx.batchRefs(), []);
 });
 
+/** #833: a batch in flight, then trunk's run is re-run — `stamps` is what its row then carries. */
+function rerunTrunk(status, stamps) {
+  const fx = fixture();
+  for (const b of MEMBERS.slice(0, 2)) member(fx, b);
+  const ref = `ship-batch/${fx.originSha('main').slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  fx.setStatus('main', `${status} null 2`);
+  fx.setStamps('main', stamps);
+  return { fx, ref, r: batch(fx, MEMBERS.slice(0, 2)) };
+}
+const hoursAgo = (h) => new Date(Date.now() - h * 3600000).toISOString();
+
+for (const status of ['queued', 'in_progress']) {
+  test(`#833: a ${status} re-run of a 13h-old trunk run is waited on — exit 3, the batch ref is kept`, () => {
+    const { fx, ref, r } = rerunTrunk(status, { createdAt: hoursAgo(13), startedAt: hoursAgo(1 / 60) });
+    assert.strictEqual(r.code, 3, r.out + r.err);
+    assert.match(r.out, /trunk CI is still running/);
+    assert.doesNotMatch(r.out, /WEDGED/);
+    assert.deepStrictEqual(fx.batchRefs(), [ref]);
+  });
+}
+
+test('#833: a trunk attempt older than the backstop, or a row with no startedAt, still reads WEDGED', () => {
+  for (const stamps of [{ createdAt: hoursAgo(20), startedAt: hoursAgo(13) }, { createdAt: hoursAgo(13) }]) {
+    const { fx, r } = rerunTrunk('queued', stamps);
+    assert.strictEqual(r.code, 4, r.out + r.err);
+    assert.match(r.out, /WEDGED \(status=queued for 13\.0h/);
+    assert.deepStrictEqual(fx.batchRefs(), []);
+  }
+});
+
 test('#373: --dry builds the plan locally and pushes nothing', () => {
   const fx = fixture();
   for (const b of MEMBERS) member(fx, b);
@@ -723,6 +778,52 @@ test('#373: the batch-ref run stands in for trunk only when the same workflows f
   const ci = body.checks.find((c) => c.name === 'trunk CI green');
   assert.strictEqual(ci.ok, false);
   assert.match(ci.detail, /still running/);
+});
+
+test('#841: a batch member whose commits carry skip directives lands with none — the combined run can start', () => {
+  const fx = fixture();
+  for (const b of MEMBERS) member(fx, b);
+  fx.g(fx.work, 'checkout', '-q', MEMBERS[0]);
+  fs.appendFileSync(path.join(fx.work, 'wip.txt'), 'wip\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'wip: not finished (#11) [skip ci]');
+  // a new file (not a follow-up, #621) and weight `feat`: the chosen commit, whose body is carried
+  fs.writeFileSync(path.join(fx.work, 'done.txt'), 'done\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: the finished thing (#11)', '-m', 'Saved earlier. [ci skip]', '-m', 'skip-checks: true');
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  fx.g(fx.work, 'push', '-q', 'origin', MEMBERS[0]);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  const shas = fx.g(fx.origin, 'rev-list', '--reverse', `${T}..${ref}`).split('\n');
+  assert.strictEqual(shas.length, 3);
+  for (const sha of shas) {
+    const msg = fx.g(fx.origin, 'log', '-1', '--format=%B', sha);
+    assert.strictEqual(skipsWorkflows(msg), false, msg);
+  }
+  const first = fx.g(fx.origin, 'log', '-1', '--format=%B', shas[0]);
+  assert.match(first, /^feat: the finished thing \(#11\)$/m, first);
+  assert.match(first, /^- wip: not finished \(#11\)$/m, first);
+  assert.match(first, /^- fix: fix\/a-11$/m, first);
+  assert.match(first, /^Saved earlier\.$/m, first);
+});
+
+test('#841: ship refuses a --message carrying a skip directive — real, --dry and --dry --json', () => {
+  const fx = fixture();
+  member(fx, MEMBERS[0]);
+  const T = fx.originSha('main');
+  for (const message of ['fix: a [skip ci]', 'fix: a\n\nskip-checks: true']) {
+    for (const extra of [[], ['--dry'], ['--dry', '--json']]) {
+      const r = colab(fx, ['ship', '--branch', MEMBERS[0], '--repo', fx.work, '--message', message, ...extra]);
+      assert.notStrictEqual(r.code, 0, `${message} ${extra.join(' ')}: ${r.out}`);
+      assert.match(r.err, /--message carries a skip directive/, r.out + r.err);
+    }
+  }
+  assert.strictEqual(fx.originSha('main'), T, 'nothing landed');
 });
 
 test('#373: --batch refuses flags that belong to one branch', () => {
@@ -980,6 +1081,187 @@ test('#581: a just-built batch with no run yet holds; an abandoned or declined o
   const red = laneRow(fx, 'fix/d-14').row;
   assert.strictEqual(red.ok, true);
   assert.match(red.detail, /declined/);
+});
+
+// #794: a workflow named in ship-ignore-workflows does not verify the code (#503) — its run, even a
+// queued one, must not read the batch "in flight" and hold the #581 trunk lane for hours.
+const IGNORE_YML = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n');
+const ignoredRow = (headSha) => ({ headSha, status: 'in_progress', conclusion: null, attempt: 1, databaseId: 9100, workflowName: 'Deploy', createdAt: '2099-01-01T00:00:00Z' });
+
+test('#794: an ignored workflow\'s queued run does not hold the #581 trunk lane on the serial doors', () => {
+  const fx = fixture({ yml: IGNORE_YML });
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  // The batch head carries CI (green 20m ago, abandoned) AND an ignored workflow still queued.
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, ignoredRow(fx.originSha(ref)));
+
+  const { row } = laneRow(fx, 'fix/d-14');
+  assert.strictEqual(row.ok, true, JSON.stringify(row));
+  assert.match(row.detail, /still not landed .*abandoned/);
+  assert.doesNotMatch(row.detail, /in flight/);
+
+  // the serial door moves trunk — the ignored queued run held nothing
+  const s = colab(fx, ['ship', '--branch', 'fix/d-14', '--repo', fx.work]);
+  assert.strictEqual(s.code, 0, s.out + s.err);
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..main`), '1');
+});
+
+test('#794: an ignored workflow\'s queued run does not keep the --batch door from landing its batch', () => {
+  const fx = fixture({ yml: IGNORE_YML });
+  member(fx, 'fix/a-11');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  // CI green AND an ignored workflow queued: without the fix that queued row reads the run pending.
+  const head = fx.originSha(ref);
+  fx.setStatus(ref, 'completed success 1');
+  fx.setExtra(ref, ignoredRow(head));
+
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the batch ref is deleted once it lands');
+});
+
+// #801: the batch verdict reads the same run set ci-wait counts (#503), not just #794's ignore list —
+// a run OUTSIDE ship-gate-workflows, or a non-push trigger with no gate list, must not read the batch
+// "in flight" and hold the #581 lane, nor keep the --batch door from landing it.
+const GATE_YML = YML('ship-batch: 3\nship-gate-workflows: [CI]\n');
+const extraRow = (headSha, o) => ({ headSha, attempt: 1, createdAt: '2099-01-01T00:00:00Z', ...o });
+
+test('#801: a queued or failed run outside ship-gate-workflows holds nothing and does not keep the --batch door', () => {
+  const fx = fixture({ yml: GATE_YML });
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  const head = fx.originSha(ref);
+  // CI green 20m ago (abandoned) AND a non-gate workflow: queued first (issue row 1)…
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, extraRow(head, { status: 'in_progress', conclusion: null, databaseId: 9200, workflowName: 'Lint', event: 'push' }));
+  const queued = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(queued.ok, true, JSON.stringify(queued));
+  assert.doesNotMatch(queued.detail, /in flight/);
+  assert.match(queued.detail, /abandoned/);
+
+  // …then finished failure (issue row 2): still not declined, still does not hold.
+  fx.setExtra(ref, extraRow(head, { status: 'completed', conclusion: 'failure', databaseId: 9200, workflowName: 'Lint', event: 'push' }));
+  const failed = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(failed.ok, true, JSON.stringify(failed));
+  assert.doesNotMatch(failed.detail, /declined/);
+  assert.match(failed.detail, /abandoned/);
+
+  // the --batch door lands the green batch despite the failed non-gate run
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+});
+
+test('#801: with no gate list declared, a non-push trigger does not read the batch in flight', () => {
+  const fx = fixture(); // no ship-gate-workflows
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/d-14');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx, ['fix/a-11']).code, 3);
+  const head = fx.originSha(ref);
+  fx.setStatus(ref, `completed success 1 ${isoAgo(20)}`);
+  fx.setExtra(ref, extraRow(head, { status: 'in_progress', conclusion: null, databaseId: 9300, workflowName: 'Nightly', event: 'workflow_dispatch' }));
+
+  const row = laneRow(fx, 'fix/d-14').row;
+  assert.strictEqual(row.ok, true, JSON.stringify(row));
+  assert.doesNotMatch(row.detail, /in flight/);
+  assert.match(row.detail, /abandoned/);
+
+  const r = batch(fx, ['fix/a-11']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwarded to the batch head');
+});
+
+// #832: the member's OWN head is graded on the rows the verifying policy COUNTS — a run policy sets
+// aside (its workflow named in ship-ignore-workflows, or left out of ship-gate-workflows) must not
+// decline the member as "red at its own head" while a single ship of the same branch/head is READY.
+// Driven through the member-selection door itself (`--dry --json` → `batch.members[]`), not prose.
+// A workflow that fires on a push to ANY branch: without it a `fix/*` head whose every run is set
+// aside has `canArrive` false (`none-cannot-arrive`, joinable) — the point here is `none-pending`
+// (the head's only workflow showed nothing a policy counts, and a run could still arrive).
+const CI_ALL_PUSH = 'name: CI\non:\n  push:\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n';
+
+/** #832: one member whose head carries `counted` (the default CI row via setStatus; null suppresses
+ *  it) beside `aside` (an extra run row the policy sets aside). Returns its `batch.members[0]` row. */
+function memberHead(fx, branch, { counted = 'completed success 1', aside } = {}) {
+  fx.setStatus(branch, counted === null ? 'none' : counted);
+  if (aside) fx.setExtra(branch, extraRow(fx.originSha(branch), aside));
+  const r = batch(fx, [branch], ['--dry', '--json']);
+  return { code: r.code, member: JSON.parse(r.out).batch.members[0], out: r.out, err: r.err };
+}
+
+// `aside` run rows for the three states the issue names, all filed by the SAME workflow (its name is
+// the argument — 'Deploy' is named in ship-ignore-workflows, 'Lint' is outside ship-gate-workflows).
+const asideRuns = (workflowName) => ({
+  failed: { status: 'completed', conclusion: 'failure', databaseId: 9101, workflowName },
+  cancelled: { status: 'completed', conclusion: 'cancelled', databaseId: 9101, workflowName },
+  queued: { status: 'in_progress', conclusion: null, databaseId: 9101, workflowName },
+});
+
+test('#832: an IGNORED workflow\'s failed/cancelled/queued run never decides the member — beside green it joins, beside red it declines, alone it is not joinable', () => {
+  const yml = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n');
+  for (const [what, aside] of Object.entries(asideRuns('Deploy'))) {
+    // beside a GREEN counted run: the ignored run is set aside, the member joins
+    let fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    let { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed success 1', aside });
+    assert.strictEqual(code, 0, `${what}/green: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}/green: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+    assert.match(m.why, /own head CI: green/);
+
+    // beside a RED counted run: the counted run decides — the member is declined at its own head
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed failure 1', aside }));
+    assert.strictEqual(code, 4, `${what}/red: ${out}${err}`);
+    assert.strictEqual(m.eligible, false, `${what}/red: ${JSON.stringify(m)}`);
+    assert.match(m.why, /red at its own head/);
+
+    // ALONE (no counted run at all): the set-aside run is not a green and not a red — not joinable yet
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: null, aside }));
+    assert.strictEqual(code, 4, `${what}/alone: ${out}${err}`);
+    assert.strictEqual(m.eligible, false, `${what}/alone: ${JSON.stringify(m)}`);
+    assert.match(m.why, /none-pending/);
+    assert.match(m.why, /not joinable yet/);
+  }
+});
+
+test('#832: a workflow OUTSIDE ship-gate-workflows is the same — failed/cancelled/queued never decides the member', () => {
+  const yml = YML('ship-batch: 3\nship-gate-workflows: [CI]\n');
+  for (const [what, aside] of Object.entries(asideRuns('Lint'))) {
+    let fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    let { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed success 1', aside });
+    assert.strictEqual(code, 0, `${what}/green: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}/green: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: 'completed failure 1', aside }));
+    assert.strictEqual(code, 4, `${what}/red: ${out}${err}`);
+    assert.match(m.why, /red at its own head/);
+
+    fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11');
+    ({ code, member: m, out, err } = memberHead(fx, 'fix/a-11', { counted: null, aside }));
+    assert.strictEqual(code, 4, `${what}/alone: ${out}${err}`);
+    assert.match(m.why, /none-pending/);
+  }
 });
 
 test('#659: a green foreign batch past the lane grace is cleared and the requested batch built; inside it, still in flight', () => {
@@ -1292,4 +1574,385 @@ test('#605: colab ship --help documents --onto beside "One batch per base"', () 
   const at = h.indexOf('One batch per base');
   assert.ok(at > 0);
   assert.match(h.slice(at, at + 2500), /--onto ship-batch\/<sha7>/);
+});
+
+// ---- #830: keep a tested batch when trunk gained ONLY docs since its base ----
+// The keep rule is OFF when `ci-docs-skip: off` (the fixture default). These fixtures leave it at its
+// default (on), so a docs-only gain can be kept — and their members write CODE (.js), not docs, so each
+// still lands through auto-trunk with a real combined run.
+const YML_KEEP = (extra = 'ship-batch: 3\n') => `tier: B\ntrunk: main\nproduction: null\ndeploy: none\nstack: node\nautonomy: auto-trunk\n${extra}`;
+const codeMember = (fx, b) => member(fx, b, { file: `${b.replace(/\W/g, '_')}.js`, content: `// ${b}\n` });
+/** Move trunk by a docs-only commit (the fixture's `work` checkout is on `main`), returning the new tip. */
+function trunkGainsDocs(fx, file = 'NOTES.md', body = 'notes\n') {
+  fs.writeFileSync(path.join(fx.work, file), body);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `docs: ${file}`);
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+  return fx.originSha('main');
+}
+/** A member that writes several files in one commit (to make its change not-docs-only while touching a doc). */
+function memberWith(fx, branch, files) {
+  const num = branch.match(/-(\d+)$/)[1];
+  fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
+  for (const [f, c] of Object.entries(files)) fs.writeFileSync(path.join(fx.work, f), c);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`);
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  const cl = colab(fx, ['claim', num, '--branch', branch, '--repo', fx.work]);
+  assert.strictEqual(cl.code, 0, cl.out + cl.err);
+  fx.g(fx.work, 'push', '-q', 'origin', branch);
+}
+
+test('#830: trunk gains ONLY docs after the batch → kept and merged, not rebuilt', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx);
+  assert.notStrictEqual(moved, T);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /trunk gained only docs/);
+  assert.match(r.out, /merged — kept, trunk had gained only docs/);
+  const parents = fx.g(fx.origin, 'rev-list', '--parents', '-n', '1', 'main').split(' ');
+  assert.strictEqual(parents.length, 3, 'a merge commit, not a fast-forward');
+  assert.ok(parents.includes(tested), 'the tested head is a parent of the landing');
+  assert.ok(parents.includes(moved), 'the moved trunk tip is a parent of the landing');
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the ref is deleted once it lands');
+  // the evidence names the tested commit AND the docs trunk gained after it
+  assert.match(ghLog(fx), /kept, not rebuilt \(#830\)/);
+  assert.match(ghLog(fx), /gained only docs \(NOTES\.md\)/);
+});
+
+test('#830: trunk gains a CODE path → the batch is rebuilt, as before', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  fs.writeFileSync(path.join(fx.work, 'app.js'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: app');
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+  const moved = fx.originSha('main');
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.match(r.out, /BATCH-PENDING/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+  assert.deepStrictEqual(fx.batchRefs(), [`ship-batch/${moved.slice(0, 7)}`], 'rebuilt at the new tip');
+});
+
+test('#830: trunk gains a ci-docs-skip path → rebuilt (the suite reads it)', () => {
+  const fx = fixture({ yml: YML_KEEP('ship-batch: 3\nci-docs-skip: [SPEC.md]\n') });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx, 'SPEC.md', 'spec\n');
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830: trunk gains a docs path the batch also changes → the conflict rebuilds', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  memberWith(fx, 'fix/a-11', { 'a.js': '// a\n', 'README.md': 'member\n' });
+  member(fx, 'fix/b-12', { file: 'b.js', content: '// b\n' });
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, ['fix/a-11', 'fix/b-12']).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx, 'README.md', 'trunk\n');
+  const r = batch(fx, ['fix/a-11', 'fix/b-12']);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /conflict\(s\)/);
+  assert.match(r.out, /rebuilding/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830: a kept batch whose combined run is still in flight WAITS — the ref is not deleted', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+
+  trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /still in flight — keeping it and waiting/);
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'the ref is kept while its run is in flight');
+  assert.strictEqual(fx.originSha(ref), tested, 'the ref is untouched');
+  assert.doesNotMatch(ghLog(fx), /run cancel/);
+});
+
+test('#830: a chain ROOT is kept too — the child waits on it, neither is deleted', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const P = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(P, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  const pHead = fx.originSha(P);
+  const C = `ship-batch/${pHead.slice(0, 7)}`;
+  fx.setStatus(C, 'in_progress null 1');
+  assert.strictEqual(onto(fx, ['fix/c-13'], P).code, 3);
+  fx.setStatus(P, 'completed success 1');
+  fx.setStatus(C, 'completed success 1');
+
+  const moved = trunkGainsDocs(fx);
+  const r = onto(fx, ['fix/c-13'], P);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk gained only docs/);
+  assert.match(r.out, new RegExp(`BATCH-CHAINED ${C}@`));
+  assert.match(r.out, /is chained on .* which is kept/);
+  assert.deepStrictEqual(fx.batchRefs().sort(), [P, C].sort(), 'both the kept root and its child stay');
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+
+  // #830 finding 3: the root's lander lands it by MERGE; then the child's OWN --onto call must find
+  // its kept ref and resume it — not decline with "no such batch ref on origin".
+  const landRoot = batch(fx, MEMBERS.slice(0, 2));
+  assert.strictEqual(landRoot.code, 0, landRoot.out + landRoot.err);
+  assert.deepStrictEqual(fx.batchRefs(), [C], 'the root landed; the child stays for its own call');
+  const landChild = onto(fx, ['fix/c-13'], P);
+  assert.strictEqual(landChild.code, 0, landChild.out + landChild.err);
+  assert.match(landChild.out, /merged — kept/);
+  assert.deepStrictEqual(fx.batchRefs(), [], 'the child landed on its existing run — no rebuild, no second run');
+});
+
+test('#830/#742: a keep candidate whose combined run NEVER appeared is cleared past the grace → rebuilt', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  // built 20 minutes ago (the build commits the head, so its commit time is the build time)
+  const old = new Date(Date.now() - 20 * 60000).toISOString();
+  assert.strictEqual(batch(fx, MEMBERS, [], { GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old }).code, 3);
+  fx.setStatus(ref, 'none');
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /trunk moved since .* rebuilding/);
+  assert.doesNotMatch(r.out, /still in flight/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+  assert.deepStrictEqual(fx.batchRefs(), [`ship-batch/${moved.slice(0, 7)}`], 'rebuilt at the new tip');
+});
+
+test('#830: a keep candidate with no run yet, INSIDE the grace, waits — and is not called "in flight"', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  assert.strictEqual(batch(fx).code, 3);
+  const tested = fx.originSha(ref);
+  fx.setStatus(ref, 'none');
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /no combined run has appeared/);
+  assert.doesNotMatch(r.out, /still in flight/);
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'kept while its (absent) run is inside the grace');
+  assert.strictEqual(fx.originSha(ref), tested, 'untouched');
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830 finding 2: a root that WAITS keeps its chained child — neither deleted, no run cancelled', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const P = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(P, 'in_progress null 1');
+  assert.strictEqual(batch(fx, MEMBERS.slice(0, 2)).code, 3);
+  const pHead = fx.originSha(P);
+  const C = `ship-batch/${pHead.slice(0, 7)}`;
+  fx.setStatus(C, 'in_progress null 1');
+  assert.strictEqual(onto(fx, ['fix/c-13'], P).code, 3);
+
+  const moved = trunkGainsDocs(fx);
+  const r = batch(fx, MEMBERS.slice(0, 2));
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /still in flight — keeping it and waiting/);
+  assert.match(r.out, /is chained on .* which is kept and waiting/);
+  assert.deepStrictEqual(fx.batchRefs().sort(), [P, C].sort(), 'both refs stay');
+  assert.doesNotMatch(ghLog(fx), /run cancel/);
+  assert.strictEqual(fx.originSha('main'), moved, 'nothing landed');
+});
+
+test('#830 finding 4: a code commit reaching trunk between the read and the merge → nothing lands', () => {
+  const fx = fixture({ yml: YML_KEEP() });
+  for (const b of MEMBERS) codeMember(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx).code, 3);
+  fx.setStatus(ref, 'completed success 1');
+
+  trunkGainsDocs(fx); // a docs-only gain → the batch is a keep candidate
+  fs.writeFileSync(path.join(fx.markerDir, 'move'), ''); // the next ship-batch run-list call moves trunk
+  const r = batch(fx);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /moved to .* after the batch was tested/);
+  assert.match(r.out, /Re-run this command once/);
+  assert.doesNotMatch(r.out, /merged — kept/);
+  // the code commit the stub pushed IS trunk's tip, but the tested batch was never merged onto it
+  assert.strictEqual(fx.g(fx.origin, 'log', '-1', '--format=%s', 'main'), 'feat: mid-command code commit');
+  assert.deepStrictEqual(fx.batchRefs(), [ref], 'the batch ref stays — nothing landed');
+});
+
+// #834: a DOCS-ONLY member is also judged by the report's docs-only row, which must read the same
+// counted rows the member class does. `failed` is the case that declined it; `cancelled` is the
+// issue's own wording (the row never refused a cancel, and must go on not refusing one).
+test('#834: a docs-only member whose ignored run failed or was cancelled at its head joins the batch', () => {
+  const yml = YML('ship-batch: 3\nship-ignore-workflows: [Deploy]\n').replace('ci-docs-skip: off\n', '');
+  for (const what of ['failed', 'cancelled']) {
+    const fx = fixture({ yml, ci: CI_ALL_PUSH });
+    member(fx, 'fix/a-11', { file: 'guide.md' });
+    const { code, member: m, out, err } = memberHead(fx, 'fix/a-11', { aside: asideRuns('Deploy')[what] });
+    const single = JSON.parse(colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work, '--dry', '--json']).out);
+    assert.ok(single.checks.some((c) => c.name === 'branch CI (docs-only, #606)'), 'the fixture member must be docs-only');
+    assert.strictEqual(code, 0, `${what}: ${out}${err}`);
+    assert.strictEqual(m.eligible, true, `${what}: ${JSON.stringify(m)}`);
+    assert.strictEqual(m.inBatch, true);
+  }
+});
+
+// =================================================================================================
+// #864 — a member names the issues it only references: `<branch>#refs=12+13`
+// =================================================================================================
+
+const liveClaims = (fx) => Object.keys(JSON.parse(fs.readFileSync(path.join(fx.home, 'state.json'), 'utf8')).claims || {});
+const messages = (fx, range) => fx.g(fx.origin, 'log', '--format=%B%x00', range).split('\0').map((b) => b.trim()).filter(Boolean);
+const AB = ['fix/a-11', 'fix/b-12'];
+const AB_REFS = ['fix/a-11#refs=11', 'fix/b-12'];
+
+test('#864: a member with a referenced issue — one combined run, both land, it stays open and unclaimed', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  const T = fx.originSha('main');
+
+  const r1 = batch(fx, AB_REFS);
+  assert.strictEqual(r1.code, 3, r1.out + r1.err);
+  assert.strictEqual(fx.batchRefs().length, 1, 'one combined run');
+  const head = fx.originSha(fx.batchRefs()[0]);
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..${head}`), '2');
+
+  // a later call with the same list lands the staged batch — no rebuild
+  const r2 = batch(fx, AB_REFS);
+  assert.strictEqual(r2.code, 0, r2.out + r2.err);
+  assert.strictEqual(fx.originSha('main'), head, 'the staged head landed, not a new one');
+
+  const [b12, a11] = messages(fx, `${T}..main`);
+  assert.match(a11, /^Refs #11$/m);
+  assert.doesNotMatch(a11, /Closes #11/);
+  assert.match(b12, /^Closes #12$/m);
+  const log = ghLog(fx);
+  assert.match(log, /issue comment 11 --body 🔖 Referenced by colab ship \(kept open[^\n]*combined run 9001/);
+  assert.match(log, /issue comment 12 --body 🚢 Shipped to main/);
+  assert.deepStrictEqual(liveClaims(fx), [], 'both claims released');
+});
+
+test('#864: a call with a different refs for a member does not land the old commit', () => {
+  for (const [first, second, want, not] of [
+    [AB_REFS, AB, /^Closes #11$/m, /Refs #11/],
+    [AB, AB_REFS, /^Refs #11$/m, /Closes #11/],
+  ]) {
+    const fx = fixture();
+    for (const b of AB) member(fx, b);
+    const T = fx.originSha('main');
+    assert.strictEqual(batch(fx, first).code, 3);
+    const ref = fx.batchRefs()[0];
+    const old = fx.originSha(ref);
+
+    const r = batch(fx, second);
+    assert.strictEqual(r.code, 3, r.out + r.err);
+    assert.strictEqual(fx.originSha('main'), T, 'nothing landed');
+    assert.notStrictEqual(fx.originSha(ref), old, 'rebuilt');
+    assert.match(r.out, /different #refs/);
+    const a11 = messages(fx, `${T}..${fx.originSha(ref)}`)[1];
+    assert.match(a11, want);
+    assert.doesNotMatch(a11, not);
+  }
+});
+
+test('#864: a referenced issue the member does not carry refuses that member only', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  const r = batch(fx, ['fix/a-11#refs=12+99', 'fix/b-12'], ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /fix\/a-11\s+#refs names #12 #99, which this branch does not carry/);
+  assert.match(r.out, /→ READY: would push ship-batch\/\S+ = \S+ \+ 1 squash commit\(s\): fix\/b-12/);
+});
+
+test('#864: a commit body that closes a referenced issue refuses that member only', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11', { body: 'Closes #11' });
+  member(fx, 'fix/b-12');
+  const r = batch(fx, AB_REFS, ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /fix\/a-11\s+its own ship preconditions fail \(no inherited closing keyword against --refs\) — "Closes #11"/);
+  assert.match(r.out, /\+ 1 squash commit\(s\): fix\/b-12/);
+});
+
+test('#864: another member\'s commit closing a referenced issue drops that other member', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11');
+  member(fx, 'fix/b-12', { body: 'This also fixes #11.' });
+  const r = batch(fx, AB_REFS, ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /✗ fix\/b-12: its message would close #11, which another member keeps open with #refs/);
+  assert.match(r.out, /\+ 1 squash commit\(s\): fix\/a-11/);
+});
+
+test('#864: the printed serial and split commands keep the refs, so copying them never closes the issue', () => {
+  const fx = fixture();
+  for (const b of AB) member(fx, b);
+  assert.strictEqual(batch(fx, ['fix/a-11#refs=11']).code, 3);
+  const ref = fx.batchRefs()[0];
+  fx.setStatus(ref, 'completed failure 1');
+  const one = batch(fx, ['fix/a-11#refs=11']);
+  assert.strictEqual(one.code, 4, one.out + one.err);
+  assert.match(one.out, /→ SERIAL: colab ship --branch fix\/a-11 --refs 11$/m);
+
+  fx.setStatus(ref, 'completed failure 2');
+  batch(fx, ['fix/a-11#refs=11']); // the ref goes
+  fx.setStatus(ref, 'in_progress null 1');
+  assert.strictEqual(batch(fx, AB_REFS).code, 3);
+  fx.setStatus(ref, 'completed failure 1');
+  const two = batch(fx, AB_REFS);
+  assert.strictEqual(two.code, 4, two.out + two.err);
+  assert.match(two.out, /colab ship --batch fix\/a-11#refs=11,fix\/b-12 --split/);
+});
+
+test('#864: a global --refs with --batch names the member form; a mistyped one is refused whole', () => {
+  const fx = fixture();
+  const g1 = colab(fx, ['ship', '--batch', 'fix/a-11', '--refs', '11', '--repo', fx.work]);
+  assert.notStrictEqual(g1.code, 0);
+  assert.match(g1.err, /--batch does not combine with --refs[^\n]*<branch>#refs=/);
+  const g2 = batch(fx, ['fix/a-11#refs=11', '12']); // `--batch a#refs=11,12`
+  assert.notStrictEqual(g2.code, 0);
+  assert.match(g2.err, /joined with \+/);
+});
+
+test('#864: colab ship --help describes the member form', () => {
+  const fx = fixture();
+  const r = colab(fx, ['ship', '--help']);
+  assert.strictEqual(r.code, 0);
+  assert.match(r.out, /<branch>#refs=12\+13/);
 });

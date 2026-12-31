@@ -43,11 +43,17 @@ function forge(t) {
     let m;
     if ((m = new RegExp(`^${base}/commits/([0-9a-f]{40})/status\\?`).exec(req.url))) {
       const list = state.statuses[m[1]] || [];
-      json(200, { state: 'x', sha: m[1], total_count: list.length, statuses: list });
-    } else if ((m = new RegExp(`^${base}/issues/(\\d+)/comments\\?`).exec(req.url))) {
-      json(200, Number(m[1]) === ISSUE ? state.comments : []);
+      // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+      const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+      const slice = list.slice((page - 1) * 50, page * 50);
+      json(200, slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null });
+    } else if ((m = new RegExp(`^${base}/issues/(\\d+)/comments$`).exec(req.url))) {
+      json(200, Number(m[1]) === ISSUE ? state.comments : []); // not paged on Forgejo (#842)
     } else if ((m = new RegExp(`^${base}/issues/(\\d+)/timeline\\?`).exec(req.url))) {
-      json(200, Number(m[1]) === ISSUE ? state.timeline : []);
+      // #842: paged, and `null` past the end, as Forgejo answers it.
+      const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+      const rows = Number(m[1]) === ISSUE ? state.timeline.slice((page - 1) * 50, page * 50) : [];
+      json(200, rows.length ? rows : null);
     } else if ((m = new RegExp(`^${base}/issues/(\\d+)$`).exec(req.url))) {
       if (Number(m[1]) === ISSUE && state.issue) json(200, state.issue); else json(404, {});
     } else if ((m = new RegExp(`^${base}/collaborators/([^/]+)/permission$`).exec(req.url))) {
@@ -262,6 +268,23 @@ test('#765 a green forge trunk still asks no door — the doors are reached only
   assert.strictEqual(trunk.ok, true);
   assert.deepStrictEqual([body.ciCure, body.ciGrant, body.releaseOnly], [null, null, null]);
   assert.ok(!f.state.seen.some((u) => u.includes('/issues/')), 'no issue read on a green trunk');
+});
+
+test('#847 a declared hold on a forge is read from the forge and refuses, naming the issue and label', async (t) => {
+  const f = await forge(t);
+  const fx = fixture(f.port, { extraYml: 'holds: [hold:manual]\n' });
+  f.state.statuses[fx.redSha] = [st(1, 'CI / Build (push)', 'success')];
+  f.state.statuses[fx.headSha] = [st(3, 'CI / Build (push)', 'success')];
+  f.state.issue = { number: ISSUE, state: 'open', labels: [{ name: 'hold:manual' }], html_url: `https://${HOST}/acme/app/issues/${ISSUE}` };
+  const row = async () => (await dry(fx)).body.checks.find((c) => c.name === 'no declared hold on closing issues (#847)');
+  const held = await row();
+  assert.strictEqual(held.ok, false, JSON.stringify(held));
+  assert.match(held.detail, /hold:manual/);
+  f.state.issue = { ...f.state.issue, labels: [] };
+  assert.strictEqual((await row()).ok, true);
+  f.state.issue = null; // the forge answers 404: unread, never "no hold"
+  const unread = await row();
+  assert.deepStrictEqual([unread.ok, unread.class], [false, 'self-clearing'], JSON.stringify(unread));
 });
 
 test('#765 anti-stacking on a forge: a red continuous since a prior cure refuses; a green commit since then lifts it', async (t) => {

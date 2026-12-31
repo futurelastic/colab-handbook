@@ -174,6 +174,10 @@ for (const file of CALLERS) {
       const own = Object.keys(jobs).filter((j) => j !== 'ci');
       for (const j of own) {
         const cond = key(jobs[j], 'if') || '';
+        // #808: the path filter is the one deliberate exception — it never skips (a run whose every job skipped
+        // concludes `skipped`, read as not-green) and the filtered browser/e2e jobs downstream must see its flags
+        // on a trunk push the gate would otherwise skip. Its jobs are ungated and named in `trunk-only-jobs`.
+        if (j === 'changes') { assert.strictEqual(cond, '', 'changes: never skipped, never gated'); continue; }
         assert.match(cond, /!cancelled\(\)/, `${j}: if: must carry !cancelled()`);
         if (/needs\.ci\.result == 'success'/.test(cond) && /needs\.ci\.outputs\.tested != 'true'/.test(cond)) { gated.add(j); continue; }
         const via = own.find((g) => gated.has(g) && new RegExp(`needs\\.${g}\\.`).test(cond));

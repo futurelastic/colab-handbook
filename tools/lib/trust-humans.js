@@ -72,14 +72,17 @@ function authorIsHuman(author, trust) {
   const assoc = String((author && author.authorAssociation) || '');
   const assocOk = TRUSTED_ASSOCIATIONS.has(assoc);
   const who = `${login || '(unknown)'} (${assoc || 'unknown association'})`;
+  const unread = !assoc
+    ? ' (on a Forgejo remote the permission read answers 403 unless the token belongs to a repository or site admin, or to the author, so ship refuses every author except the repository owner)'
+    : '';
   if (!trust || !trust.declared) {
-    return assocOk ? { ok: true, reason: '' } : { ok: false, reason: `${who} — not a repo owner/member/collaborator` };
+    return assocOk ? { ok: true, reason: '' } : { ok: false, reason: `${who} — not a repo owner/member/collaborator${unread}` };
   }
   if (!login) return { ok: false, reason: `the author could not be read — trust-humans is set, and an unknown author is never human` };
   if (!trust.humans || !trust.humans.has(login.toLowerCase())) {
     return { ok: false, reason: `${who} is not listed in trust-humans${trust.valid ? '' : ' (the list is malformed, so nobody is)'}` };
   }
-  if (!assocOk) return { ok: false, reason: `${who} is listed in trust-humans but is no longer a repo owner/member/collaborator` };
+  if (!assocOk) return { ok: false, reason: `${who} is listed in trust-humans but ${assoc ? 'is no longer a repo owner/member/collaborator' : `its association could not be read${unread}`}` };
   return { ok: true, reason: '' };
 }
 

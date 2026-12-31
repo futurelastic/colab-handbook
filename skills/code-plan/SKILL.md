@@ -1,6 +1,6 @@
 ---
 name: code-plan
-description: "Draft a full (rung-2) implementation plan for a hard Issue, into the same repo-local scratch file code-start writes its rung-1 stub to. Invoked two ways: by code-start when the Issue carries a needs-plan flag from code-triage, or mid-session when a rung-1 stub turns out to be sitting on ambiguous scope, a novel design with no precedent in the repo, or a dependency chain long enough that context is getting noisy. Drafted by a separate helper agent where the agent runtime has one, or by the session itself where it does not, seeded with the Issue plus the triage reason line, against the repo as it actually is right now — not re-derived by the coordinator that flagged it. Trigger phrases: 'plan this properly', 'needs-plan is set', 'draft a full plan', 'this needs a real plan', 'escalate to a full plan', 'the stub isn't enough'. Invoked by code-start (on flag) or mid-session (on self-escalation); read at code-wrap/code-ship. Never runs standalone against a repo with no session open."
+description: "Draft a full (rung-2) implementation plan for a hard Issue into the session's scratch file, seeded with the Issue and the triage reason line. Invoked by code-start on a needs-plan flag, or mid-session when a rung-1 stub hides ambiguous scope, a novel design, or a noisy dependency chain. Triggers: 'plan this properly', 'needs-plan is set', 'draft a full plan', 'this needs a real plan'."
 ---
 
 # code-plan — draft the rung-2 plan a hard Issue needs before code starts
@@ -256,3 +256,9 @@ in the conversation.
 - A flagged run quoted the triage reason line; a self-escalated run wrote its own,
   equally specific, reason for why the stub was not enough.
 - Nothing was written to the Issue or the tracker — this skill's only output is the file.
+
+## Full former `description:` — kept verbatim (#799)
+
+The front-matter `description:` is now the ≤400-byte trigger summary the loader reads (#799). The fuller text it used to carry is kept here verbatim, because the rule is move, never drop:
+
+> Draft a full (rung-2) implementation plan for a hard Issue, into the same repo-local scratch file code-start writes its rung-1 stub to. Invoked two ways: by code-start when the Issue carries a needs-plan flag from code-triage, or mid-session when a rung-1 stub turns out to be sitting on ambiguous scope, a novel design with no precedent in the repo, or a dependency chain long enough that context is getting noisy. Drafted by a separate helper agent where the agent runtime has one, or by the session itself where it does not, seeded with the Issue plus the triage reason line, against the repo as it actually is right now — not re-derived by the coordinator that flagged it. Trigger phrases: 'plan this properly', 'needs-plan is set', 'draft a full plan', 'this needs a real plan', 'escalate to a full plan', 'the stub isn't enough'. Invoked by code-start (on flag) or mid-session (on self-escalation); read at code-wrap/code-ship. Never runs standalone against a repo with no session open.

@@ -60,8 +60,9 @@ The rule: [CONVENTIONS.md §4](../../CONVENTIONS.md#4-branches-and-commits), and
   (#463); a skill that needs it calls the verb instead of restating the rule as a `gh run
   list` filter ([why](../../docs/adr/539-schema-checks-and-gates-rationale.md)).
   **Waiting for that verdict is `colab ci-wait`, never a loop (#495).** It backs off
-  (30 s → 60 s → 120 s, then a deadline — the repo's own CI wait bound, measured from its
-  history, `colab ci-profile`, #559; guard-skipped trunk runs are not samples, and the trunk
+  (30 s → 60 s → 120 s, then 120 s — the step is capped whatever the deadline, so a finished run is
+  seen within a step even on a slow repo, #831; the deadline is the repo's own CI wait bound, measured
+  from its history, `colab ci-profile`, #559; guard-skipped trunk runs are not samples, and the trunk
   bound never falls below the branch bound, #706), sends conditional requests so an unchanged read is
   free, and ends with its own exit code on a rate limit or an unreadable state instead of
   retrying. `colab trunk-ci` itself costs one runs read (plus one check-runs read on green) and
@@ -382,9 +383,18 @@ the same rule as GitHub runs (tools/lib/git.js `summarizeRunsForCommit`):
 - `pending` has not finished, so it is not green yet.
 - Only `success` counts as green. `failure`, `error` and `warning` are all red.
 - A `skipped` context beside one that can verify the code does not decide the sha (#688, as above).
-- A commit with no status reads `none`.
+- A commit with no status reads `none`. Forgejo 15 answers it with `"statuses": null` and
+  `"total_count": 0` (#826).
+- Every page is read, until one comes back with no status. `total_count` is the length of that page,
+  not of the commit, and a server may serve pages smaller than the 50 asked for, so neither it nor a
+  short page ends the list (#839).
 - A failed read is never green: no response, an HTTP error, unparseable JSON, or more statuses
   than ten pages.
+
+The other list reads follow the same rule (#842). The issue list, the label timeline and an issue's
+dependencies end on an empty page (past its end the timeline answers `null`), the workflow runs end on
+`total_count`, which is a real total there, and an issue's comments are not paged, so they are read in
+one request. A list that cannot be read to its end reads as "could not read", never as a short list.
 
 **A failed status a later green run supersedes (#776).** Forgejo 15.x has no API to re-run a run, and
 a `workflow_dispatch` run posts no commit status, so a flaky push run used to hold its sha red with no
@@ -399,6 +409,14 @@ gate and `ci-wait` (any event may clear) and `release cut`'s rows (a verifying e
 dispatch does not, matching how GitHub's verifying rule sets a dispatch aside) cannot disagree
 beyond that. A verdict that was cleared names what cleared it (`cleared`).
 
+**A status's `<event>` is the workflow's trigger declaration, not what fired the run (#821).** Forgejo
+labels a scheduled nightly's status `(push)`, so a rule that matches on `schedule` — the verifying-runs
+set-aside `release cut` and `release finalize` share — missed it, and a red nightly read as a red push
+and vetoed the head. The same runs read corrects each row's event to its own run's real trigger
+(`trigger_event` when Forgejo gives one, else `event`); a row whose run is not found, and every row
+when the runs read fails, keeps the context's label. `readAt` reads the runs only when a row failed, so
+a green or pending nightly still passes through unchanged.
+
 The read is the tracker contract's `ciVerdict` method (tools/lib/tracker.js), which
 tools/lib/ci-forgejo.js implements. The contract scenarios `ci-verdict*` hold it to the same
 expectations as the GitHub adapter.
@@ -407,13 +425,17 @@ expectations as the GitHub adapter.
 
 | Row | On a Forgejo remote |
 |---|---|
-| trunk CI green, and B1's re-check before the merge | trunk's remote head, by commit status. A finished red still goes through the red-trunk doors (release-only, cure rule, ci-grant), with their evidence read from commit statuses. What a status cannot supply (steps, an attempt count, a `gh workflow run`) makes that door refuse with its reason: see [red-trunk.md, *On a Forgejo remote*](red-trunk.md#on-a-forgejo-remote--the-same-three-doors-evidence-from-commit-statuses-765) (#765). The trunk row also sets aside, and names in its detail, what GitHub's verifying-runs rule would (#781): a context whose workflow (the part of the context before ` / `) is in `ship-ignore-workflows`, or outside `ship-gate-workflows` when that list is declared; and a failed run of a **tag** push (a release workflow that runs only on tag pushes lands its status on the commit the tag points at, which is not the branch's verdict). A status cannot say tag from branch, so the run's ref is read from the runs API and, failing that, its short ref is looked up among the remote's tags and branches; a run whose ref cannot be told (or that shares its workflow with a branch run at the sha) stays red, and the detail says so. Only the name rules apply to a forge: its verdict has never filtered on event. The GitHub-only doors are not offered: by-commit re-read, docs-only tip, batch substitute, tree-green citation, no-workflow trunk. A failed read is `SELF_CLEARING`. |
-| branch run contains current base (#395) | the branch head's commit status, through the same method. A branch behind trunk is `stale-base`. An unreadable status refuses as `unread`. |
-| branch CI green at its head (#682) | the same read, judged on its own: a failing context refuses `HUMAN_GATED` and is named; a context still running is not ready (`SELF_CLEARING`) and the row names the `colab ci-wait` to run. A head with no status adds no row: Branch CI's `none` governs it, as on GitHub. On GitHub the row appears only for a head whose run finished red (#691), or where a workflow that should have run there has none (#723); a running or green head adds none, and code-ship B1a reads the class through `colab ci-wait`. |
+| trunk CI green, and B1's re-check before the merge | trunk's remote head, by commit status. A finished red still goes through the red-trunk doors (documentation-only #867, release-only, cure rule, ci-grant); the documentation-only door is measured from git and the branch's secret scan, while the others read their evidence from commit statuses. What a status cannot supply (steps, an attempt count, a `gh workflow run`) makes that door refuse with its reason: see [red-trunk.md, *On a Forgejo remote*](red-trunk.md#on-a-forgejo-remote--the-doors-evidence-from-commit-statuses-765) (#765). The trunk row also sets aside, and names in its detail, what GitHub's verifying-runs rule would (#781): a context whose workflow (the part of the context before ` / `) is in `ship-ignore-workflows`, or outside `ship-gate-workflows` when that list is declared; and a failed run of a **tag** push (a release workflow that runs only on tag pushes lands its status on the commit the tag points at, which is not the branch's verdict). A status cannot say tag from branch, so the run's ref is read from the runs API and, failing that, its short ref is looked up among the remote's tags and branches; a run whose ref cannot be told (or that shares its workflow with a branch run at the sha) stays red, and the detail says so. Only the name rules apply to a forge: its verdict has never filtered on event. The GitHub-only doors are not offered: by-commit re-read, docs-only tip, batch substitute, tree-green citation, no-workflow trunk. The owner-answer door on a repo with no checks (#826) **is** offered. A failed read is `SELF_CLEARING`. |
+| branch run contains current base (#395) | the branch head's commit status, through the same method. A branch behind trunk is `stale-base`. An unreadable status refuses as `unread`. A head with **no** status passes only where neither its tree nor trunk's defines CI (#826): otherwise a check has not reported, and the row refuses. |
+| branch CI green at its head (#682) | the same read, judged on its own, over the contexts the verifying-runs rule counts (the trunk row's two set-asides, above; #838): a failing counted context refuses `HUMAN_GATED` and is named; one still running is not ready (`SELF_CLEARING`) and the row names the `colab ci-wait` to run. A set-aside context never decides the row, and if the filtered read fails the unfiltered one is judged. A head with no status, or none counted, adds no row: Branch CI's `none` governs it, as on GitHub. On GitHub the row appears only for a head whose run finished red (#691), or where a workflow that should have run there has none (#723); a running or green head adds none, and code-ship B1a reads the class through `colab ci-wait`. |
 | tracker writes after the push (🚢 evidence, group-label and container teardown, PR close) | skipped. One `B4:` line names the issues the adopter's tracker should close. Skipping never fails the ship. |
 
 **`colab ci-wait --sha` on such a repo** polls the same commit status until it is green, red, or the
-deadline passes, with the exit codes it has on GitHub (#682). A status has no run id, so the
+deadline passes, with the exit codes it has on GitHub (#682). It judges only the contexts the
+verifying-runs rule counts, as the two CI rows above do (#840): a context set aside by
+`ship-ignore-workflows`, or by a declared `ship-gate-workflows`, or a failed tag-push run, neither
+reddens nor greens the wait, and is named (`setAside`). A head where no context is counted stays
+pending and ends `TIMEOUT`, never green. A status has no run id, so the
 `<run-id>` form is a usage error there. A failed read ends the wait as `UNKNOWN`. `--batch` still
 needs `gh`, because it reads its combined run through gh, so on a forge it refuses and names why.
 
@@ -462,6 +484,50 @@ file:
 - **The CI read is still the commit status.** Whatever the file is, `colab ship` judges trunk and
   the branch by the combined commit status (above), so a job's context name is what a reader sees.
 
+## No checks — the owner's verified answer (#826)
+
+A small or new repo with no CI at all can never draw a green run, so nothing could ever land there.
+`colab ship --owner-answer` passes trunk's CI row — that row only — when **all** of these hold, and
+refuses on any one that cannot be read:
+
+- the trunk row reads `none` (#482 and #711 are tried first, and then the answer is not needed);
+- the commit ship would squash is the branch's head on the remote, contains trunk's tip, and changes
+  something;
+- **no CI is defined** on trunk or on the branch: nothing in `.github/workflows`, `.forgejo/workflows`
+  or `.gitea/workflows`, no `.woodpecker*`, `.circleci/`, `.gitlab-ci.yml`, `Jenkinsfile`,
+  `.drone.yml`, `.travis.yml`, `azure-pipelines.yml` or `bitbucket-pipelines.yml`, and no
+  `ship-gate-workflows` in trunk's `project.yml`;
+- **nothing ran or reported** at either commit: zero workflow runs, check runs and commit statuses
+  (on a forge, commit statuses), of any colour;
+- the head was committed longer ago than the empty-read grace, so a system outside the repo has had
+  time to report;
+- the answer is verified, for this target, unexpired and unconsumed, and its record adds `head` (the
+  full sha), `branch` and `accepts: ["no-checks"]`;
+- ship pushes to the repository `origin` names, which is the one the answer is about.
+
+A repo with workflow files and **no runner** is not this case. Its runs never start, which cannot be
+told from a slow queue, so it is refused: register a runner, or a person lands the change outside
+this door. A CI system that leaves no file in the repo and reports nothing cannot be detected at all.
+
+The answer is spent once, just before the push — whichever gate opened autonomy — after colab has
+re-read the commit it made: it must sit on the trunk tip that was checked and hold exactly the
+accepted head's tree. A pause or a failed commit hook leaves the answer unspent; a failed push does
+not, and needs a new answer. The squash carries
+`CI-Owner-Answer: no-checks head <sha> answer <id> by <name>` (on a forge, the only record); ship
+refuses a message that holds such a line it did not write. B1 re-runs every condition, and a check
+that appeared since the table aborts the ship.
+
+**The service contract.** colab asks with `--head <sha> --branch <name>`, plus `--needs no-checks`
+when neither tree defines CI, and repeats the call without them if the service rejects it. A service
+holding a head or branch for an answer must return it, asked for or not, and sets `accepts` from the
+question the owner saw, never by echoing the request. An answer naming another head or branch is
+refused by every door, `--direct` included. A service that returns none keeps the #790 autonomy door
+and never opens this one.
+
+**Trust limit.** Whoever can set `COLAB_OWNER_ANSWER_CMD` chooses the service; colab does not verify
+the owner's proof itself (#790). An agent must not point it anywhere else, and the answer id in the
+record can be audited at the service.
+
 ## Docs-only — no CI wait (#606)
 
 The rule: [CONVENTIONS.md, *Docs-only — no CI wait (#606)*](../../CONVENTIONS.md#docs-only--no-ci-wait-606).
@@ -469,6 +535,15 @@ The rule: [CONVENTIONS.md, *Docs-only — no CI wait (#606)*](../../CONVENTIONS.
 **[Hard — gate: colab ship]** **⚖ Ruled by the repo owner, 2026-10-14 ([#606](https://github.com/futurelastic/colab-handbook/issues/606)).**
 Documentation and design artifacts touch no code, so they do not wait for CI. **`colab ship`
 decides this; the CI templates do not.** Why: [ADR 606](../../docs/adr/606-docs-only-no-ci-wait-rationale.md).
+
+**Documentation has its own line to trunk (#867, ruled by the repo owner 2026-12-29).** A red
+trunk does not stop a documentation-only change: a docs-only branch under this same classification
+whose secret check is clean lands without a cure or grant. The evidence line records that the trunk
+was red and at which commit; the landing is not a cure and trunk still reads red. Nothing else is
+relaxed — a red branch run, a secret-scan hit, a `ci-docs-skip` path, and any code change still
+refuse. See [red-trunk.md, *Documentation-only door*](red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867).
+A range since the last final holding only documentation also cuts nothing (#867):
+[releases.md, *Documentation-only ranges cut nothing*](releases.md#documentation-only-ranges-cut-nothing-867).
 
 - **Which change.** Ship classifies the branch with `tools/lib/docs-only.js` — the
   [docs-only rule](../../CONVENTIONS.md#autonomy--the-docs-only-exception-345), design artifacts under `docs/`
@@ -479,7 +554,9 @@ decides this; the CI templates do not.** Why: [ADR 606](../../docs/adr/606-docs-
   text and the design-artifact types — count here, for a content site whose CI `paths-ignore`s them.
 - **Branch CI is not required.** No run, a run in flight and a `stale-base` run (#395) all pass, as
   `docs-only: CI not required (<n> files)`. **A run that exists at the pushed head and finished red
-  still refuses** — ship never overrides a red verdict.
+  still refuses** — ship never overrides a red verdict. Only a run the verifying-runs rule counts
+  (#503) can be that run: a set-aside one (`ship-ignore-workflows`, outside `ship-gate-workflows`,
+  another trigger) never refuses, on GitHub or a forge (#834).
 - **Trunk CI on a docs-only tip is read at the newest code commit.** A trunk tip with no finished
   run, or with only `skipped` workflows (#688), that is itself docs-only takes the verdict of its
   newest first-parent ancestor that is not (50 commits back at most), for every ship and for
@@ -519,6 +596,11 @@ the heavy lane must also be green at the batch head; a heavy red re-runs or spli
    `.github/workflows/**` (it would change what grades the batch). File-disjoint members
    are preferred — only as a pre-filter that lowers eviction odds. **Disjointness is never
    the correctness gate**: semantic conflicts need no shared file. The combined run is.
+   A member that delivers only part of an issue still joins (#864): `<branch>#refs=12+13`
+   on the list is that member's `--refs`, so its squash says `Refs #N` for those. The single
+   door's `--refs` checks refuse that member only — an issue it does not carry (refused here,
+   only warned there), a closing keyword against one — and a staged batch is compared on each
+   member's asked refs as well as its head.
 2. **[Hard — gate: combined-head build fails on staged conflict markers]** **Building.** Trunk's current head — green exactly as the trunk gate requires — plus
    one squash commit per member, **each its own commit with its own `Closes #N`**, so
    per-issue evidence and revert stay one-to-one. A member that conflicts with those
@@ -542,7 +624,20 @@ the heavy lane must also be green at the batch head; a heavy red re-runs or spli
    batch row must have run and passed.
 4. **Landing.** Trunk fast-forwards to the batch head **only if trunk's tip is still the
    batch's base** (for a chain, once the parent landed at that sha — step 11), by a plain
-   non-forced push (a moved trunk fails it; the batch is then rebuilt on the new head). Each member's evidence names the combined run. While that run is in
+   non-forced push. A moved trunk normally fails it and the batch is rebuilt on the new head —
+   **unless the move gained only docs** (#830). When trunk's tip moved since the batch's base
+   but every path it gained is docs-only (`tools/lib/docs-only.js`; a `ci-docs-skip:` path does
+   not count, and `ci-docs-skip: off` disables the rule), the batch's combined run is green, and
+   the batch merges cleanly onto the new tip leaving a tree that differs from the tested tree
+   only in those gained docs paths — then the tested batch is **kept**: it is merged onto the
+   new tip (`--no-ff`, so the tested head is a parent of the landing) and that merge commit is
+   pushed by the same plain non-forced push. Its evidence names the tested commit and the docs
+   paths gained after it. A kept batch whose run is still in flight is kept and waits (exit `3`)
+   rather than deleted. Any failed git read, a non-doc path, a conflict, or a tree that differs
+   in anything else rebuilds as before. The same rule applies to a chain root named by `--onto`;
+   a child of a kept root waits on it (exit `3`), and once the root lands by merge the child's own
+   `--onto` call finds the kept child and lands it the same way — no rebuild, no second combined run.
+   Each member's evidence names the combined run. While that run is in
    flight (or green, within a grace), the batch **holds the trunk lane**: serial ships pause (#581).
    **One batch per base**: a `--batch` naming other members waits (exit `3`) on a batch at its
    base by the same bound — pending, or green within that grace. A red one is declined (#391),

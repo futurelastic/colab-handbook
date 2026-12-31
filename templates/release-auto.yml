@@ -13,11 +13,13 @@
 #   (`trunk: dev` + `deploy: tag` +                                            CI dispatched on
 #   `promotion: main-loop` only; a no-op                                       main (#440)
 #   everywhere else)
-#   your CI workflow finished green on main   colab release cut --auto       → vX.Y.Z-rc.N
-#   (on `trunk: dev`: the promotion's push),  (#443: the newest candidate always names main's
-#   and the daily schedule                     head; a head already carrying one is a no-op.
-#                                              #622: a CI-fired run cuts the sha that run
-#                                              tested — `--sha` — even once main moved on)
+#   a push workflow finished green on main    colab release cut --auto       → vX.Y.Z-rc.N
+#   (CI, instruction-files, …; on `trunk:     (#443: the newest candidate always names the
+#   dev`: the promotion's push), and daily     newest commit that is not documentation only;
+#                                              a docs-only range cuts nothing; a head already
+#                                              carrying one is a no-op. #622: a CI-fired run cuts
+#                                              the sha that run tested — `--sha` — even once main
+#                                              moved on)
 #   your heavy lane (`CI (heavy)`, #785)      colab release cut --auto, again — a final route's
 #   finished green, on a run a dispatch       cut refuses until the heavy lane is green at the sha,
 #   started                                   dispatches it, and ends green; the run's completion
@@ -30,6 +32,8 @@
 #   only, never promote or finalize           has no tag AND the fetched CLI moved in the last
 #                                             RETRY_WINDOW_MINUTES (or a run here was displaced)
 #   workflow_dispatch                         all three, in that order
+#   a spacing wait that ended (#849) —        colab release cut --auto, main's head — spacing,
+#   route deploy-tag-fast only                hold and grant all read again
 #   any of the above tagged something, and    npm publish (job `npm`, #433) — candidates to
 #   project.yml declares release.npm          dist-tag `next`, finals to `latest`; see the
 #                                             comment above that job
@@ -90,6 +94,13 @@
 # templates run on every branch. It does not fit `exposure: live` (no tags: the promotion
 # itself is the deploy).
 #
+# THE LAST WORKFLOW TO FINISH CUTS (#835). The cut needs EVERY workflow at the commit finished
+# green, so `on.workflow_run.workflows` names every workflow that runs on a push to main, not only
+# your test suite. A run fired while another one is still going is refused and stays green; the run
+# fired by the last completion cuts. A later completion at a commit already tagged is a no-op.
+# Listing only CI loses the candidate whenever a slower workflow finishes after it, until the daily
+# run.
+#
 # PUBLISHING HAPPENS IN THIS RUN — deliberately. A tag pushed with GITHUB_TOKEN does NOT
 # trigger other workflows (GitHub suppresses it to prevent loops). So "cut the tag here and
 # let release.yml fire on the tag push" silently does nothing: the tag exists, no Release
@@ -107,8 +118,37 @@
 # with the commented one under it, which calls templates/deploy-container.yml (#452): the same
 # deploy a human-pushed final runs on route deploy-tag, so both routes share one deploy path, with
 # its own health check and rollback. On every other route the job is skipped and the
-# run still concludes on the `release` job. EDIT: on this route, a cron more frequent than daily
-# tags a head that release.final-spacing held back sooner.
+# run still concludes on the `release` job. A head release.final-spacing holds back is not left to
+# a schedule: see "A HEAD THE SPACING HOLDS BACK IS WAITED FOR" below.
+#
+# A HEAD THE SPACING HOLDS BACK IS WAITED FOR (#849). On route deploy-tag-fast a green head inside
+# release.final-spacing is a no-op, and often nothing else happens afterwards to cut it. No schedule
+# can be relied on for that: GitHub starts scheduled runs late and drops many under load (measured on
+# one repo: an hourly cron started 8 times in about 30 hours, 1 to 6.5 hours apart, and GitHub
+# promises no upper bound). The hourly run below does not cut such a head even when it starts on
+# time. So when the spacing is the ONLY thing holding a cut (`--json heldUntil`), this workflow sends
+# itself a `release-wait` event (`repository_dispatch`, which GITHUB_TOKEN may send; it needs
+# `contents: write`):
+#   - the `wait` job sleeps until the spacing ends, then sends `release-recut`, and that run is an
+#     ordinary cut of main's head: CI, spacing, release-hold and both grants are read at that moment,
+#     never the ones the wait began under. It promotes, finalizes and sweeps nothing;
+#   - waits have a concurrency group of their own (`release-auto-wait`) where the newer one REPLACES
+#     the older, so two merges inside one spacing end in one final. A wait never holds the group that
+#     cuts, and a run that cuts is never cancelled;
+#   - a head that is red or still running when the wait ends is not cut; its own CI's completion, or
+#     the next green merge, cuts it;
+#   - a release-hold or a missing grant beside the spacing starts no wait. After lifting it, start
+#     the workflow by hand, or wait for the next merge or the daily run;
+#   - a spacing longer than SPACING_WAIT_MAX_MINUTES is waited in several hops, each re-reading all
+#     of the above;
+#   - a dry run (#474) never waits;
+#   - the wait run sits on the DEFAULT branch's head, as every `repository_dispatch` run does.
+#     `colab ship` and `colab release` set it aside (#503). `colab promote` reads every run, so where
+#     `trunk:` is `dev` AND `dev` is the default branch, a promotion waits for the sleeping run to
+#     end, or for someone to cancel it.
+# The daily run stays the fallback. The sleeping job HOLDS A RUNNER: on a single-runner pool, or a
+# spacing of a day or more on your own runners, set SPACING_WAIT_MAX_MINUTES to "0" (never wait).
+# Needs a HANDBOOK_REF that carries #849; an older CLI names no `heldUntil` and nothing waits.
 #
 # A LIBRARY — THE CUT IS THE FINAL (library-fast, #590). On a repo with no production that declares
 # `release.route: library-fast`, `colab release cut --auto` tags the FINAL vX.Y.Z on a green main
@@ -180,7 +220,7 @@
 # pre-releases, never "Latest". The audit's pre-release deploy-trigger check (#332) still
 # applies to your deploy workflows exactly as before.
 #
-# A REFUSAL THE HANDBOOK FIXES IS RETRIED WITHIN THE HOUR (#547). A cut can be refused by a defect in
+# A REFUSAL THE HANDBOOK FIXES IS RETRIED BY THE NEXT HOURLY RUN (#547). A cut can be refused by a defect in
 # the colab CLI rather than in your repo — a false positive in one of its checks. The fix reaches you
 # when HANDBOOK_REF's channel moves, and nothing in your repo changes, so neither trigger above fires:
 # the candidate would wait for your next merge or the next daily run (measured: ~2.5 h until a person
@@ -192,8 +232,9 @@
 #     `release-auto` concurrency group, and GitHub cancels a PENDING run in a group when a newer one
 #     queues — so an hourly run can displace the very run a merge started. It then does that run's cut.
 # Every other hourly run checks those and stops: no cut, no promotion, no finalize, so a held head is
-# not tagged sooner than the daily run would tag it, and a standing refusal is not re-announced every
-# hour. Nothing is stored between runs; the facts are re-read each time. EDIT: the cron string inside
+# not tagged by it — release.final-spacing included, see #849 above — and a standing refusal is not
+# re-announced every hour. "Hourly" is what the cron line asks for, not what GitHub delivers (#849).
+# Nothing is stored between runs; the facts are re-read each time. EDIT: the cron string inside
 # RETRY_RUN (the workflow `env:`) must stay byte-identical to the hourly `cron:` line, or no run is
 # recognised as a retry run — and the hourly run would then promote and finalize every hour.
 #
@@ -203,12 +244,15 @@
 # the first job, `decide`, rules on the cases it can prove with a one-commit checkout and a tag list,
 # and `release` (and with it `npm`, `npm-record`, `deploy` and your downloads jobs, which all need it)
 # runs only when `decide` says there is work:
-#   workflow_run, CI not green                 no work — nothing is cut at a red sha
+#   workflow_run, the upstream run not green   no work — nothing is cut at a red sha
+#   workflow_run, a pull request run           no work — not a landing (#835)
 #   workflow_run, the heavy lane on a schedule no work — only a dispatched heavy run re-runs the
 #                                                release (#785); the nightly run is no landing
 #   workflow_run, the sha already carries a    no work — the cut there is a no-op (#443), and a run
 #   release tag (vX.Y.Z or vX.Y.Z-rc.N)          fired by CI does nothing but the cut and what it tags
 #   the hourly run                             the #547 retry step's verdict (it lives in `decide`)
+#   a spacing wait (`release-wait`, #849)      no work — only the `wait` job runs
+#   the run it ends in (`release-recut`)       always work — the CLI rules on the cut
 #   the daily run, a dispatch                  always work — promotion, finalize and the npm and
 #                                                downloads sweeps are the CLI's to rule on, and a dry
 #                                                run proves a fix only by running the whole job (#474)
@@ -247,7 +291,7 @@
 # owner's billing fails GitHub refuses a hosted job before it starts: main goes red, every landing
 # is refused until a human steps in — measured twice in a row on one adopting repo, where this was
 # the only workflow on main still on hosted runners. So:
-#   private / internal repo   `decide`, `release` and `npm-record` run on the trunk class, `[self-hosted,
+#   private / internal repo   `decide`, `release`, `npm-record` and `wait` run on the trunk class, `[self-hosted,
 #                             trunk]` — the class your ci.yml's trunk jobs use (CONVENTIONS.md §7,
 #                             "Runner classes"); `deploy`, if you enable it, on its own restricted
 #                             deploy label — and a job that runs `docker` MUST name a `docker` label in
@@ -270,12 +314,17 @@ name: Release (auto)
 
 on:
   workflow_run:
-    # EDIT: the `name:` of the workflow that runs your test suite on main. `CI (heavy)` (#785) is the
+    # EDIT: the `name:` of EVERY workflow that runs on a push to main (#835, header "THE LAST WORKFLOW
+    # TO FINISH CUTS"): your test suite (`CI`), the handbook's `instruction-files` and `docs-lint` if
+    # you copied them, and any push workflow of your own, a `paths:`-filtered one too. A name that
+    # matches no workflow is inert, so one you did not copy costs nothing. Leave out only what the cut
+    # does not count: project.yml `ship-ignore-workflows`, or anything outside `ship-gate-workflows`
+    # where you declare that list. `CI (heavy)` (#785) is the
     # `name:` of templates/ci-<stack>-heavy.yml: the cut dispatches that run on a final route and
     # refuses until it is green, and a run dispatched with GITHUB_TOKEN fires nothing by itself — so
     # its completion is what runs the release again. Keep it in step with your heavy file's `name:`;
     # no heavy lane here → a name that matches no workflow is inert.
-    workflows: ["CI", "CI (heavy)"]
+    workflows: ["CI", "CI (heavy)", "instruction-files", "docs-lint"]
     types: [completed]
     branches: [main]
   schedule:
@@ -285,6 +334,9 @@ on:
     # #547: the hourly RETRY run — cut only, only when the CLI moved or a run was displaced (header,
     # "A REFUSAL THE HANDBOOK FIXES"). Keep it byte-identical to the string in RETRY_RUN (workflow `env:`).
     - cron: "47 * * * *"
+  # #849: sent by this workflow to itself, never by a person — see "A HEAD THE SPACING HOLDS BACK".
+  repository_dispatch:
+    types: [release-wait, release-recut]
   workflow_dispatch:
     # #474: a DRY RUN for a fix branch — see "DRY RUN ON A FIX BRANCH" in the header. A dispatch on
     # any ref other than main is dry whether or not this is set; on main it is opt-in.
@@ -298,10 +350,16 @@ on:
 # candidate number. Never cancelled mid-run: a half-finished run may have pushed a tag
 # without publishing it.
 concurrency:
-  # A dry run (#474) gets a group of its own: GitHub cancels an older PENDING run in the same group,
-  # so a shared one could let a branch's dry run displace a real release run waiting on main.
-  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || '' }}
-  cancel-in-progress: false
+  # GitHub cancels an older PENDING run in a group when a newer one queues. With one trigger per push
+  # workflow (#835) that is the ordinary case, and it loses nothing when the newer run is for the same
+  # commit: it fired later, so it sees at least as many finished workflows as the run it replaced. A
+  # run that can never cut must therefore not take that place: a dry run (#474), and a run fired by a
+  # red or a pull request upstream run, each get a group of their own. Not covered: a slower workflow of
+  # an OLDER commit finishing last can replace a newer commit's pending run; the daily run cuts that head.
+  # #849: a spacing wait only sleeps, so it too has its own group — there, and only there, the newer run
+  # cancels the older one.
+  group: release-auto${{ github.event_name == 'workflow_dispatch' && (inputs.dry_run || github.ref_name != 'main') && format('-dry-{0}', github.ref_name) || github.event_name == 'workflow_run' && (github.event.workflow_run.conclusion != 'success' || startsWith(github.event.workflow_run.event, 'pull_request')) && format('-idle-{0}', github.run_id) || github.event.action == 'release-wait' && '-wait' || '' }}
+  cancel-in-progress: ${{ github.event.action == 'release-wait' }}
 
 permissions: {}
 
@@ -321,7 +379,10 @@ env:
   # #547: 'true' on the hourly retry run, read by both jobs (#735). EDIT: the cron string here is
   # byte-identical to the hourly `cron:` under `on.schedule`.
   RETRY_RUN: ${{ github.event_name == 'schedule' && github.event.schedule == '47 * * * *' }}
-  # #785: the heavy lane's own `name:` (templates/ci-<stack>-heavy.yml) — the second name in
+  # #849: the longest one wait run sleeps (a longer spacing is waited in several). "0" = never wait.
+  # EDIT: at most 340 — the `wait` job's timeout is 350.
+  SPACING_WAIT_MAX_MINUTES: "330"
+  # #785: the heavy lane's own `name:` (templates/ci-<stack>-heavy.yml) — one of the names in
   # `on.workflow_run.workflows`. EDIT: keep it identical to that list and to your ci-heavy.yml's `name:`.
   HEAVY_WORKFLOW: "CI (heavy)"
   # A TRANSIENT UPSTREAM ERROR NEVER TURNS MAIN RED (#464). This run fires on every landing, and a
@@ -483,11 +544,16 @@ jobs:
           UPSTREAM: ${{ github.event.workflow_run.name }}
           UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
           RETRY: ${{ steps.retry.outputs.retry }}
+          ACTION: ${{ github.event.action }}
         run: |
           set -uo pipefail
           eval "$RETRY_TRANSIENT"
           decide() { echo "work=$1" >> "$GITHUB_OUTPUT"; echo "Work (#735): $2" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
           case "${EVENT:-}" in
+            repository_dispatch)
+              [ "${ACTION:-}" != "release-wait" ] \
+                || decide false "a spacing wait (#849) — only the wait job runs."
+              decide true "the spacing has ended (#849) — the release job cuts main's head." ;;
             workflow_dispatch)
               decide true "a dispatch runs the whole release job — a dry run proves a fix only by running it (#474)." ;;
             schedule)
@@ -500,7 +566,11 @@ jobs:
               fi ;;
             workflow_run)
               [ "${CONCLUSION:-}" = "success" ] \
-                || decide false "CI concluded \`${CONCLUSION:-unknown}\` at ${RUN_SHA:-an unnamed sha} — nothing to cut; the release job does not start."
+                || decide false "\`${UPSTREAM:-CI}\` concluded \`${CONCLUSION:-unknown}\` at ${RUN_SHA:-an unnamed sha} — nothing to cut; the release job does not start."
+              # #835: `branches:` matches the run's head branch, so a fork's pull request from its own
+              # `main` fires this too, with the fork's sha. A push to main starts its own run.
+              [[ "${UPSTREAM_EVENT:-}" != pull_request* ]] \
+                || decide false "\`${UPSTREAM:-CI}\` ran on \`${UPSTREAM_EVENT}\` — a pull request run is not a landing; the release job does not start."
               # #785: the heavy lane is an upstream only for the run the cut itself dispatched (or a person
               # did) — its completion is what re-runs the release. Its nightly schedule run is not a
               # landing: nothing new to cut, and the daily run covers the rest.
@@ -578,22 +648,26 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # A red CI run on main is not a candidate. The decide job already skips the release job on one
-      # (#735); this step keeps that true on its own, so the cut never reads a red sha whatever runs it.
+      # A red run of a listed workflow is not a landing, and neither is a pull request run (`branches:`
+      # matches the run's head branch, so a fork's pull request from its own `main` reaches here, at
+      # the fork's sha). The decide job already skips the release job on both (#735); this step keeps
+      # that true on its own, so the cut never reads such a sha whatever runs it.
       - name: Gate on the triggering CI run
         id: gate
         env:
           EVENT: ${{ github.event_name }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM: ${{ github.event.workflow_run.name }}
+          UPSTREAM_EVENT: ${{ github.event.workflow_run.event }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" = "workflow_run" ] && [ "$CONCLUSION" != "success" ]; then
-            echo "cut=false" >> "$GITHUB_OUTPUT"
-            echo "CI concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut." | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "cut=true" >> "$GITHUB_OUTPUT"
+          off() { echo "cut=false" >> "$GITHUB_OUTPUT"; echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          if [ "$EVENT" = "workflow_run" ]; then
+            [ "$CONCLUSION" = "success" ] || off "\`${UPSTREAM:-CI}\` concluded \`$CONCLUSION\` at $HEAD_SHA — nothing to cut."
+            [[ "${UPSTREAM_EVENT:-}" != pull_request* ]] || off "\`${UPSTREAM:-CI}\` ran on \`$UPSTREAM_EVENT\` — a pull request run is not a landing; nothing to cut."
           fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
 
       - name: Fetch the colab CLI
         run: |
@@ -632,7 +706,7 @@ jobs:
         id: promote
         if: (github.event_name == 'schedule' && env.RETRY_RUN != 'true') || github.event_name == 'workflow_dispatch'
         env:
-          # EDIT: your test-suite workflow — the same one `workflow_run.workflows` names above.
+          # EDIT: your test-suite workflow — the first name in `workflow_run.workflows` above.
           CI_WORKFLOW: "CI"
         run: |
           set -uo pipefail
@@ -641,7 +715,7 @@ jobs:
           rc=0
           DRY=(); [ "${DRY_RUN:-false}" = "true" ] && DRY=(--dry)
           retry_transient node "$COLAB" promote --auto ${DRY[@]+"${DRY[@]}"} --json > "$OUT" || rc=$?
-          if ! jq -e 'has("promoted")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("promoted")' "$OUT" > /dev/null 2>&1; then
             echo "::warning::colab promote --auto gave no verdict (exit $rc; a HANDBOOK_REF older than #440?) — nothing was promoted"
             exit 0
           fi
@@ -681,7 +755,7 @@ jobs:
       # (a release.guard-run reads the working tree) and restored afterwards.
       - name: Cut a candidate (colab release cut --auto)
         id: cut
-        if: steps.gate.outputs.cut == 'true' && (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.promote.outputs.promoted != 'true' && (env.RETRY_RUN != 'true' || needs.decide.outputs.retry == 'true')
+        if: steps.gate.outputs.cut == 'true' && (github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event_name == 'repository_dispatch') && steps.promote.outputs.promoted != 'true' && (env.RETRY_RUN != 'true' || needs.decide.outputs.retry == 'true')
         env:
           EVENT: ${{ github.event_name }}
           RUN_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -711,14 +785,16 @@ jobs:
           # #785: a CLI older than the fix prints its progress lines (the `↻ dispatched …` of the heavy
           # lane, #610) on stdout AHEAD of the document — the verdict is there, behind prose. The
           # document is the last one the CLI wrote, indented from a `{` alone on its line: take that.
-          if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
+          # #827: an EMPTY file is no verdict either — an older jq (1.6) exits 0 on empty input, so `! jq -e`
+          # alone read a crashed run's empty stdout as a verdict. An empty file never has prose to recover.
+          if [ ! -s "$OUT" ] || ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
             sed -n '/^{$/,$p' "$OUT" > "$OUT.verdict" 2> /dev/null
-            if jq -e 'has("ok")' "$OUT.verdict" > /dev/null 2>&1; then
+            if [ -s "$OUT.verdict" ] && jq -e 'has("ok")' "$OUT.verdict" > /dev/null 2>&1; then
               echo "::notice::colab release cut wrote prose ahead of its verdict (an older CLI, #785) — read the verdict behind it."
               cat "$OUT.verdict" > "$OUT"
             fi
           fi
-          if ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("ok")' "$OUT" > /dev/null 2>&1; then
             echo "::error::colab release cut produced no verdict (exit $rc)"
             echo "colab release cut produced no verdict (exit $rc) — the reason is in this step's log." >> "$GITHUB_STEP_SUMMARY"
             cat "$OUT"
@@ -779,6 +855,30 @@ jobs:
               # false refusal could not be told from a real one without re-running the cut by hand.
               echo "::warning::colab release cut refused: $(jq -r '[.checks[]? | select(.ok | not) | "\(.condition) — \(.detail)"] | join("; ")' "$OUT")"
             fi
+          fi
+
+      # #849: the spacing alone held this cut → start the run that waits it out (header, "A HEAD THE
+      # SPACING HOLDS BACK"). No `if:`: with no verdict, or no `heldUntil` in it, there is nothing to do.
+      - name: Start the wait for the final spacing (#849)
+        run: |
+          set -uo pipefail
+          eval "$RETRY_TRANSIENT"
+          HELD="$(jq -r '.heldUntil // empty' "$RUNNER_TEMP/cut.json" 2> /dev/null || true)"
+          [ -n "$HELD" ] || exit 0
+          say() { echo "Spacing wait (#849): $1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          UNTIL="$(node -e 'const t = Date.parse(process.argv[1]); if (t > 0) console.log(Math.ceil(t / 1000))' "$HELD" 2> /dev/null || true)"
+          if ! [[ "$UNTIL" =~ ^[0-9]+$ ]]; then
+            echo "::warning::cannot read the end of the spacing from \"$HELD\" — no wait; the next merge or the daily run cuts"
+            exit 0
+          fi
+          if [ "${DRY_RUN:-false}" = "true" ]; then
+            say "dry run — would wait until $HELD and cut again."
+          elif [ "${SPACING_WAIT_MAX_MINUTES:-330}" = "0" ]; then
+            say "waiting is off (SPACING_WAIT_MAX_MINUTES: 0) — the head is held until $HELD; the next merge or the daily run after that cuts it."
+          elif retry_transient gh api --silent -X POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-wait -F "client_payload[until]=$UNTIL"; then
+            say "main's head is held until $HELD — started the wait that cuts it then."
+          else
+            echo "::warning::could not start the wait for the final spacing — main's head is held until $HELD, and only the next merge or the daily run cuts it (does this job have contents: write?)"
           fi
 
       # THE HEAVY LANE AT EVERY CANDIDATE (#607). A candidate is an official build, so the heavy
@@ -862,7 +962,7 @@ jobs:
           rc=0
           DRY=(); [ "${DRY_RUN:-false}" = "true" ] && DRY=(--dry)
           retry_transient node "$COLAB" release finalize --auto ${DRY[@]+"${DRY[@]}"} --json > "$OUT" || rc=$?
-          if ! jq -e 'has("state")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("state")' "$OUT" > /dev/null 2>&1; then
             echo "::error::colab release finalize produced no verdict (exit $rc)"
             echo "colab release finalize produced no verdict (exit $rc) — the reason is in this step's log." >> "$GITHUB_STEP_SUMMARY"
             cat "$OUT"
@@ -916,7 +1016,7 @@ jobs:
           set -uo pipefail
           OUT="$RUNNER_TEMP/npm.json"
           node "$COLAB" release npm --json > "$OUT" 2> /dev/null || true
-          if ! jq -e 'has("publish")' "$OUT" > /dev/null 2>&1; then
+          if [ ! -s "$OUT" ] || ! jq -e 'has("publish")' "$OUT" > /dev/null 2>&1; then
             echo "::warning::colab release npm gave no verdict (a HANDBOOK_REF older than #433?) — nothing is published to npm"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -1367,3 +1467,41 @@ jobs:
   #     tag: ${{ needs.release.outputs.deploy-tag }}
   #     health-url: ${{ needs.release.outputs.health-url }}
   #   secrets: inherit
+
+  # ---------------------------------------------------------------------------------------------
+  # wait (#849) — sleeps out release.final-spacing for a head it held back, then asks for the cut.
+  # It runs only in a `release-wait` run, checks nothing out and decides nothing: the `release-recut`
+  # run it starts reads everything again. A newer wait cancels it (the workflow's `concurrency:`).
+  # Route deploy-tag-fast only — nothing else ever names a `heldUntil`.
+  wait:
+    name: Wait out the final spacing
+    if: github.event_name == 'repository_dispatch' && github.event.action == 'release-wait'
+    # EDIT: PRIVATE repo → the trunk class, [self-hosted, trunk] — the same label as `release` above
+    # (RUNNERS). The sleep holds that runner; SPACING_WAIT_MAX_MINUTES "0" turns waiting off.
+    runs-on: ubuntu-latest
+    timeout-minutes: 350 # above SPACING_WAIT_MAX_MINUTES; under the 6 h a hosted job may run.
+    permissions:
+      contents: write # send the repository_dispatch — nothing else here writes
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UNTIL: ${{ github.event.client_payload.until }}
+    steps:
+      - name: Sleep until the spacing ends, then cut again
+        run: |
+          set -uo pipefail
+          eval "$RETRY_TRANSIENT"
+          if ! [[ "${UNTIL:-}" =~ ^[0-9]{1,12}$ ]]; then
+            echo "::warning::this wait names no end (client_payload.until) — nothing to wait for"
+            exit 0
+          fi
+          MAX="${SPACING_WAIT_MAX_MINUTES:-330}"
+          [[ "$MAX" =~ ^[0-9]{1,4}$ ]] || MAX=330
+          MAX=$(( 10#$MAX > 340 ? 340 : 10#$MAX ))
+          # 30 s past the end; never under a minute, so a runner clock that runs ahead cannot spin.
+          LEFT=$(( 10#$UNTIL - $(date +%s) + 30 ))
+          LEFT=$(( LEFT < 60 ? 60 : LEFT ))
+          LEFT=$(( LEFT > MAX * 60 ? MAX * 60 : LEFT ))
+          echo "Spacing wait (#849): sleeping ${LEFT}s, then cutting again." | tee -a "$GITHUB_STEP_SUMMARY"
+          sleep "$LEFT"
+          retry_transient gh api --silent -X POST "repos/$GITHUB_REPOSITORY/dispatches" -f event_type=release-recut \
+            || echo "::warning::the wait ended but the cut could not be started — the next merge or the daily run cuts main's head"

@@ -33,4 +33,7 @@ colab release cut                                        # candidate v1.3.0-rc.N
 git tag v1.3.0 && git push origin v1.3.0                 # final — automatic after 3 clean days where nothing deploys;
                                                          #   a human act where the tag deploys (deploy: tag / manual)
 # the number is computed (majors too, with a migration section); its reasoning goes in the release notes
+# release.first-stable: <decision> — the owner's recorded step 0.x -> v1.0.0: next cut is v1.0.0-rc.N,
+#   never an automatic final; the v1.0.0 final is a person's go on every route (#869)
+# finalize a v1.0.0 candidate: COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by "<name>"
 ```

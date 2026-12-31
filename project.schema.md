@@ -19,7 +19,7 @@ it matters.
 |---|---|---|
 | **fact** | something true of the repo, which a reader can check against the repo | `tier`, `trunk`, `production`, `deploy`, `runbook`, `stack`, `integration`, `releaseBranch`, `owner`, `migrations`, `data`, `room`, `exposure`, `channels`, `distribution`, `ceremony`, `writes`, `contention`, `release`, `downloads`, `live-env`, `tree-reuse`, `ci-docs-skip`, `docs-only-paths`, `instruction-files`, `integration-profile`, `gate`, `node`, `php`, `python` |
 | **owner's grant** | who may take a consequential action here without a person's word each time | `autonomy`, `promotion`, `migration-grant`, `ci-grant`, `release-only-checks`, and `release`'s `final-grant` |
-| **tool tuning** | how a tool behaves here; every valid value is safe to choose | `ports`, `worktreePorts`, `ship-batch`, `ship-batch-wait`, `ship-batch-steps`, `ci-wait-factor`, `thresholds`, `holds`, `generated`, `branchPrefix`, `ship-gate-workflows`, `ship-ignore-workflows`, `heavy-workflow` |
+| **tool tuning** | how a tool behaves here; every valid value is safe to choose | `ports`, `worktreePorts`, `ship-batch`, `ship-batch-wait`, `ship-batch-steps`, `ci-wait-factor`, `thresholds`, `holds`, `generated`, `branchPrefix`, `branches`, `ship-gate-workflows`, `ship-ignore-workflows`, `heavy-workflow` |
 
 `trust-humans` is identity, not a grant: it says who counts as a person, which every grant
 relies on, so the grant rule covers it too. `data` is a fact, but adding `data: none` lowers a
@@ -534,7 +534,7 @@ the ceiling the repo declared.
 `colab ci-wait`'s default deadline, `colab ship`'s wedged-run age and empty-read grace — is
 **measured** from the repo's own CI history, and this multiple is the only declared part of it (#559).
 `colab ci-profile` prints both. A kind with too few samples stays on its bootstrap value, the
-pre-#559 value exactly; the 6 h wedge cap and 30/60/120 s polling are safety limits measurement may only tighten.
+pre-#559 value exactly; the 6 h wedge cap and 30/60/120 s polling are safety limits measurement may only tighten, and the 120 s poll step is also a ceiling — a longer deadline never stretches it (#831).
 `colab ship` reads the cached profile only — a verdict never waits on a history fetch. Formulas:
 [ADR 559](docs/adr/559-ci-wait-bounds-measured-rationale.md). **[Hard — gate: the audit fails it]**
 Anything but a number ≥ 1 fails the audit **and the CI templates' descriptor check** (the #416 pattern, #564); the tools use `2` and say so — a bad value never produces a different behaviour.
@@ -555,7 +555,7 @@ declares nothing sees no change. `colab thresholds` prints every value in force 
 | `hot-file-count` · `dependents-count` | 3 · 3 | `code-triage` §3 HOT FILE, §4 leverage |
 | `hold-stale-days` | 30 | `tools/lib/disposition.js`, a hold human-confirmed |
 | `smoke-minutes` | 3 | `code-wrap` A3, the `gate.smoke` target |
-| `claude-md-kb` · `claude-md-line-multiple` · `claude-md-line-floor-bytes` | 40 · 6 · 2048 | the audit's `CLAUDE.md` size advisory |
+| `claude-md-kb` · `claude-md-line-multiple` · `claude-md-line-floor-bytes` | 8 · 6 · 2048 | the audit's instruction-file (`CLAUDE.md`/`AGENTS.md`) size advisory |
 | `transitional-days` | 180 | the audit's "has held for" line on a transitional value |
 | `doc-budget-slack` | 100 | `scripts/check-doc-budget.mjs`'s ratchet |
 | `batch-overlap-pct` · `batch-first-green-pct-min` · `batch-eviction-pct-max` · `batch-min-samples` | **none** | the audit's `--batch-history` (#556) |
@@ -765,26 +765,43 @@ the trailing `-<N>` run and the prefix is at the other end. The machine label is
 an identity — two hosts with the same short name share it; claim comparisons stay on the
 per-machine identity `colab` already records. The audit enum-checks the value, nothing more.
 
+### `branches` — optional
+
+```yaml
+branches:
+  prune-after: 3d   # <N>d, a whole number of days of at least 1; absent = 14 days
+```
+
+How long a [finished branch](CONVENTIONS.md#finished-branches--deleted-after-the-ship-848) stays,
+counted from the close of its last issue, before `colab branches prune` deletes it. `--days` on the
+command line wins over it; a repo that states nothing waits **14 days**.
+
+**[Hard — gate: colab branches prune refuses]** The command reads it from the default branch on the
+remote, never from the checkout. Not set and not readable are two answers: no `project.yml` there, or
+no such key, is 14 days; a failed read, or anything that tries to set it and cannot be read (a value
+that is not `<N>d`, `0d`, another key under `branches:`, `prune-after` outside it), stops the run and
+nothing is deleted. The audit fails the same values.
+
 ### `holds` — optional
 
 ```yaml
-holds: [hold:manual, needs-rescope]   # labels this repo's scheduler treats as start holds
+holds: [hold:manual, needs-rescope]   # labels that stop a start and a merge (#847)
 ```
 
-The labels, beyond the handbook's own start gates, that this repo treats as **start holds**
-([CONVENTIONS.md §5, *Holds*](CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360)).
-`code-triage` reads the list and reports an issue carrying any of these labels as blocked,
-never ready. So its READY list matches what the repo's scheduler would start, and nobody
-has to guess a hold from its name. **Absent means none declared.** A label not in the
-list is not a hold to triage, whatever it is called.
+The labels, beyond the handbook's own gates, that this repo treats as **holds**: each stops a start
+**and a merge** ([CONVENTIONS.md §5, *Holds*](CONVENTIONS.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360)).
+`code-triage` reports an issue carrying one as blocked, never ready, and `colab ship` refuses to
+close it until the label comes off (an issue it only references gets a warning). **Absent means none
+declared.** Nothing infers a hold from a name: for a `Hold:` line whose label is not in the list,
+`ship` only warns ([ADR 847](docs/adr/847-declared-hold-stops-a-merge.md)). So a scheduler's view
+matches triage's READY list, and nobody has to guess a hold from its name.
 
-Declaring a label here does not relax the rule every hold follows: the issue still names
-an owner and a wake condition in a `Hold:` line when the label goes on. Nor does it add
-the label to the convention set. These names stay the repo's own, and `colab labels
---ensure` never creates them.
+Declaring a label here does not relax the rule every hold follows: the issue still names an owner
+and a wake condition in a `Hold:` line when the label goes on. Nor does it add the label to the
+convention set. These names stay the repo's own, and `colab labels --ensure` never creates them.
 
-The audit checks the shape only: a list, and each member a non-empty string listed once.
-It does not check whether the labels exist on the tracker.
+The audit checks the shape only: a list, and each member a non-empty string listed once. It does not
+check whether the labels exist on the tracker.
 
 ### `exposure` — optional
 
@@ -1229,6 +1246,7 @@ release:
   npm-gate: node scripts/check-pack-allowlist.mjs   # required with npm — the pack-allowlist gate
   version-source: manifest                     # optional — manifest · tag; default tag where the machine cuts the tag (#438, #484)
   final-grant: 123                             # optional — deploy-tag / deploy-tag-fast only: the operator's recorded grant (#441, #446)
+  first-stable: 124                            # optional — where the cut makes a candidate: the owner's recorded decision to take 0.x to v1.0.0 (#869)
   health-url: https://app.example.com/health   # deploy-tag / deploy-tag-fast (required there) — the endpoint reporting the running version (#446, #452)
   rollback: auto                               # deploy-tag-fast only — the deploy rolls itself back on a failed check (#446)
   final-spacing: 1h                            # deploy-tag-fast only — minimum time between finals, <N>h · <N>d, never under 1h (#446)
@@ -1258,7 +1276,7 @@ The two routes only a no-production `released` repo may choose, and what they ch
 | Route | `candidates` | `candidates-per-day` | `test-period` | `final` |
 |---|---|---|---|---|
 | `rapid-app` | `auto` | uncapped | `3d`, newest clean candidate finalizes; a newer one does not restart its clock | `auto` |
-| `library-fast` | `off` — the tag triggers the publish | — | none | `auto` |
+| `library-fast` | `off` — the tag triggers the publish; `v1.0.0-rc.N` candidates while `release.first-stable` is live (#869) | — | none — except a `v1.0.0` candidate, `3d` | `auto` — except a `v1.0.0` final, a human act after a clean test period (#869) |
 
 And the one route a `deploy: tag` repo may choose besides its derived `deploy-tag` — only with
 the operator's grant and a declared health gate (*`deploy-tag-fast`*, below):
@@ -1296,9 +1314,9 @@ direction only, measured against the route — declared, or derived:
   `final-grant` below, and it is a recorded human act, not a value.
 - `test-period` — a whole number of days, `<N>d`. Longer than `3d` narrows; shorter is a
   **failure**. On `library-fast` and `deploy-tag-fast`, which have no test period, it is a
-  failure too. **One exception: `0d`, where the final is a human act** (`final: human`,
+  failure too — a `v1.0.0` candidate on `library-fast` runs the default `3d` without declaring it (#869). **One exception: `0d`, where the final is a human act** (`final: human`,
   `deploy-tag`'s own default included) — no test period at all, because the human's finalize
-  is the test: `colab release finalize --tag <newest rc> --answered-by <name>` tags it as soon
+  is the test: `colab release finalize --tag <any open rc> --answered-by <name>` tags it as soon
   as every other check passes, and `--auto` posts `candidate-ready` on its first run (#549).
   Where the final is automatic, `0d` is a failure: the period is the only look a candidate
   gets there, and no human looked. No value shortens it for one version — a person does (#627): `--early` with the human bar ([CONVENTIONS §6](CONVENTIONS.md#6-releases)) finalizes the newest candidate before the period elapses, every other check intact; the declared period still binds every automatic final.
@@ -1381,6 +1399,15 @@ otherwise for a repo records that ruling on a decision issue (`colab decision <N
   conditions an automatic deploying final adds on top of a candidate's are in
   [CONVENTIONS §6](CONVENTIONS.md#6-releases).
 
+**[Hard S2.release.49 — refuse: the 0.x to v1.0.0 step without a live recorded decision]** **`first-stable` lets a repo owner decide the one number a commit cannot compute: the step to `v1.0.0`** (#869). Every other number stays computed; without it the `0.x` → `1.0.0` step is refused.
+
+- **Shape and place.** The decision issue's number (`123` or `"#123"`), valid only where the cut makes a candidate: `public-tool`, `rapid-app`, `deploy-tag`, and `library-fast` with `final: auto` (there the cut makes a `v1.0.0-rc.N` candidate for this one version instead of tagging the final). On `deploy-tag-fast`, `none`, `live`, `candidates: off`, and `library-fast` with `final: human` it is a **failure**.
+- **[Hard S2.release.51 — refuse: a first-stable record without a live trusted decision]** **A tracker fact, checked on every read.** The decision issue must carry the `decision-recorded` label and a live `⚖ Decision recorded` comment by a trusted human (`trust-humans`, when declared); its body carries exactly one `First stable version: v1.0.0` line — no line, two lines or another version is a refusal. An unreadable, reopened or never-recorded decision is not live: the audit **fails** (under `--offline` it records the check as not checked), `colab release cut` refuses a `0.x` → `1.0.0` cut, and `colab release finalize` refuses or skips `v1.0.0` candidates.
+- **[Hard S2.release.52 — refuse: a v1.0.0 final without a person's go]** **It sets the version, never the final.** While live, a `0.x` repo's next cut is `v1.0.0-rc.N`; every release check still applies, and a breaking change still owes `MIGRATION.md` for `v1.0.0`. The final `v1.0.0` is a person's go on every route: on automatic routes its test period (3 days even on `library-fast`) must run clean before `release finalize` stops at `candidate-ready` and hands over `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by "<name>"`; on `deploy-tag` the human bar is as today. The tag message records `Version decided by: release.first-stable -> decision #N, ruled by …`.
+- **Revocable and spent once.** Deleting the line, removing the key, or `colab decision <N> --reopen` revokes it at once: existing `v1.0.0-rc.N` candidates cannot be finalized, while `0.x` candidates continue on their prior path. Once a final or any tag at or above `1.0.0` exists, the decision is spent and the computed bump resumes.
+- **An agent never records it or gives the final go.** The ruling is the owner's, transcribed; an agent may run the cut once it is live, and only relays the handoff.
+- **Rollout.** An older CLI rejects the unknown `release.first-stable` key; the key lands only once the handbook reference carries this change. A library whose own publish workflow runs on any `v*` tag could publish `v1.0.0-rc.N` on a hand cut. A repo without `trust-humans` treats write-access accounts as human, the same limit as `final-grant`.
+
 **`deploy-tag-fast` — a final on every green head, for a `deploy: tag` repo the operator chose
 it for** (#446). No candidate and no test period: `colab release cut --auto` tags `vX.Y.Z` on
 main's green head and the release workflow deploys it in the same run. Three keys stand in for
@@ -1421,7 +1448,9 @@ first step.
 An unknown sub-key, a value outside its set, or a scalar `release:` is a failure too. **No
 key picks or approves a version number** — every number is computed, majors included, and a
 major without a migration section carrying its measured cost is refused
-([§6, *Versioning*](CONVENTIONS.md#6-releases)).
+([§6, *Versioning*](CONVENTIONS.md#6-releases)). `release.first-stable` is not a value that
+picks one: it points at a recorded owner decision that sets only the fixed step to `v1.0.0`;
+the final still waits for a person's go and every other number stays computed.
 
 What reads it: the audit, and the release tooling (`colab release cut` #338, `colab
 release finalize` #339, and the release workflow that runs both), all through
@@ -1580,7 +1609,10 @@ does not make a workflow a code verifier, and a sha whose tree cannot be read re
   trigger; every other workflow at the sha is set aside. Declare it when a workflow that verifies
   the code is not push-triggered.
 - **`ship-ignore-workflows`** — set these aside as well, even when push-triggered (a deploy that
-  fires on a push to trunk). A name in both lists is set aside.
+  fires on a push to trunk). A name in both lists is set aside. `colab release finalize`'s `cut-run`
+  check reads the same list (#819): a run of an ignored workflow at the candidate's commit that is
+  neither the run the tag records as the cutter nor a run on the candidate's own tag is named and
+  set aside, so a deploy that simply began at the same commit does not refuse a good candidate.
 - Values are workflow **names** (the workflow file's `name:`), the one workflow identity every run
   read carries. A single string is read as a one-item list. An empty list, or an entry that is not a
   non-empty string, is a finding, and the reader ignores that key and applies the default.
@@ -1851,6 +1883,7 @@ the shape that shows it. One writer at a time says nothing about who reads the r
 | declared `trunk` branch actually exists | docs describing a repo that doesn't exist |
 | every `integration` entry exists, and is not `trunk` / `main` / the word `trunk` | a dev-side line acquiring a path to production |
 | declared `releaseBranch` exists, and is not `trunk` / `main` / the word `trunk` | `colab doctor` misreading a live deploy target as a spent branch and advising its deletion |
+| `branches`, when set, holds only `prune-after: <N>d` with N ≥ 1, and `prune-after` appears nowhere else | a wait the prune command cannot read, or a typo that reads as "not set" |
 | declared `owner` has a `branch`, only `branch`/`remote` sub-keys, and its branch is not trunk, an `integration` line or the `releaseBranch` | a colab command reaching the branch only the owner merges into (#394) |
 | toolchain pin vs manifest agreement | building on one version, deploying on another |
 | `ceremony` ∈ {`standard`, `light`} when set | a misspelled value silently read as `standard` |

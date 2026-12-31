@@ -1,6 +1,6 @@
 ---
 name: code-wrap
-description: "Close the IMPLEMENTER half of a coding session: distill what you learned back onto the feature's GitHub Issue, update any repo docs the work made stale, run the repo's own quality gate, commit only the deliverable paths, push the session branch as backup — then assert the hand-off contract and stop. Never merges, never touches trunk. That is a separate skill, code-ship, run by a coordinator session once a human says go. Trigger phrases: 'wrap up the session', 'finish coding', 'close the session', 'done coding', 'update the issue'. Pairs with code-start before it and code-ship after it."
+description: "Close the implementer half of a session: distill what you learned onto the Issue, update docs the work made stale, run the repo's quality gate, commit only the deliverable paths, push the branch as backup, then assert the hand-off contract and stop. Never merges or touches trunk. Triggers: 'wrap up the session', 'finish coding', 'close the session', 'done coding', 'update the issue'."
 ---
 
 # code-wrap — close a session: distill → docs → gate → commit → hand off
@@ -46,18 +46,15 @@ and its stop condition, and the commands and tables a run executes. Each step's 
 edge cases, the measurements behind them, worked examples — sits in a reference file next to
 this one, moved there verbatim, and the step names it. **Read a step's reference file before
 you act on that step**; the line here is an index to it, never a substitute. Where they seem
-to differ, the reference file holds the full rule.
+to differ, the reference file holds the full rule. The front-matter `description:` is now a ≤400-byte trigger summary; its fuller former text is kept verbatim in [full-description.md](full-description.md) (#799).
 
 ### Did this session open with `colab solo`? Its exit is different, not thinner
 
 **Rule:** a claim with no worktree is a trunk-direct *unit*, not solo (#302): run Phase A,
 then `colab ship --direct --session <id>`. A true solo session (no claim, no worktree) runs
 A3's gate anyway, hermetic run included, distills only if a decision emerged, then
-`colab solo --done` (refuses unless clean and fully pushed); `code-ship` never runs. `writes:`
-does not tell you which you are — `colab place check`, `colab claims`/`colab worktrees` do;
-genuinely unsure ⇒ the ordinary flow below.
-Read when the session opened with `colab solo`, or holds a claim with no worktree:
-[0-solo-exit.md](0-solo-exit.md).
+`colab solo --done` (refuses unless clean and fully pushed); `code-ship` never runs.
+Read when the session opened with `colab solo`, or holds a claim with no worktree: [0-solo-exit.md](0-solo-exit.md).
 
 ## Do this now
 
@@ -74,6 +71,8 @@ gh issue edit $N --body-file <tmpfile>   # tick the checklist, add Decisions/Got
 
 - Record **reusable knowledge** — a decision and *why*, a gotcha, a dead end —
   not a copy of the diff. Name branch + **full** head sha: it is the hand-off (#578, #586).
+- **Carried issue labelled `bug`** ⇒ the hand-off holds `Bug-cause:` · `Caused-by:` · `Missed-by:`
+  lines for it, below the marker (#860, [handoff-last-word.md](handoff-last-word.md)). No such label ⇒ none.
 - No GitHub remote? Write the same into the session notes file from code-start.
 - **`ceremony: light` repo** — distill real gotchas only; skip the progress-commentary
   comment (the `**<YYYY-MM-DD>** — did X…` line above). A tick of the checklist and a
@@ -273,7 +272,7 @@ reviewing is never yours. **Stop:** label absent after the add ⇒ never create 
 ```sh
 git add <specific deliverable paths>   # NOT git add -A
 git status                             # confirm no local/preview/config files sneak in
-git commit                             # Conventional Commits: type(scope): summary
+git commit                             # type(scope): summary · shared desk: add `colab coauthor`'s line as --trailer
 ```
 
 Conventional-Commit prefix is mandatory — release notes group on it, so an
@@ -302,7 +301,6 @@ The four classes, their quantifiers and each one's next step are defined in
 | `red:infra` | a run failed **before** the suite could judge the branch — runner boot, browser install, billing lockout, a dependency fetch; **exit 2** where separated |
 | `red:finding` | the suite ran and something in it failed — **exit 1** where separated |
 
-
 **Rule:** a red class is data — record it, never start fixing `red:infra`; unseparated exit
 codes ⇒ §4's ordered log test, undecidable is `red:finding`. Say which `none` you measured (no
 branch-push trigger · in flight · no workflows). `local` mode: do not block, report `none`.
@@ -313,19 +311,17 @@ Full text: [a5-reading-the-class.md](a5-reading-the-class.md).
 ## Hand off — assert the contract, then stop
 
 **Do not merge. Do not open a PR. Do not push trunk.** Wait for an explicit human
-go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start on
-this session was not that go-ahead.
+go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start was not one.
 
-The reason the two phases used to be one skill is that the seam between them is
-where things get lost. Replace implicit continuity — "Phase A ended, so Phase B has
-what it needs" — with an explicit checklist this skill **asserts** and
-[`code-ship`](../code-ship/SKILL.md) **verifies** independently, from git and GitHub,
-never by trusting this session's word for it:
+The seam between the two phases is where things get lost, so Phase A ends on an explicit checklist
+this skill **asserts** and [`code-ship`](../code-ship/SKILL.md) **verifies** independently, from
+git and GitHub, never by trusting this session's word for it:
 
 - [ ] session branch pushed (A5), **and** its branch-CI class recorded for the pushed
       sha — `green` · `none` · `red:infra` · `red:finding`, naming the sha (A5). A red
       class does not fail this box; an unrecorded one does
 - [ ] hand-off comment (A1's distill) posted on each carried issue, last for its head (#586)
+- [ ] `Bug-cause:` · `Caused-by:` · `Missed-by:` in it per `bug`-labelled issue (#860) — or N/A, none
 - [ ] **`ci` mode (#410):** smoke green (A3) **and** the branch-CI run id + class at the
       pushed head (`branch-ci <sha7> run <databaseId>`, A5) — `code-ship` reads that run
       and never re-runs tests locally. **`local` mode:** as below
@@ -355,10 +351,9 @@ never by trusting this session's word for it:
 and A5's class — the **last** comment for that head. Later news, same head ⇒ **edit** it or post a
 complete new hand-off, never a follow-up; a new head ⇒ a new hand-off naming it. Full text: [handoff-last-word.md](handoff-last-word.md).
 
-State this checklist, filled in, as the last thing you report. A box you cannot
-check is not a reason to force it true — say what is missing and why, and let
-whoever picks up `code-ship` decide, rather than asserting a contract you did not
-actually meet.
+State this checklist, filled in, as the last thing you report. A box you cannot check is not a
+reason to force it true — say what is missing and why, and let whoever picks up `code-ship`
+decide, rather than asserting a contract you did not actually meet.
 
 ### A missing plan file — say so, never report "hand-off complete" over it (#486)
 
@@ -378,6 +373,11 @@ surface with no design ⇒ a `delivery:design` issue + `colab blocked <N> --by <
 rest; never `needs-decision` on your build issue; asks in a readable shape (#685, [handoff-readable-ask.md](handoff-readable-ask.md)).
 **Stop:** "the rest is follow-up" is not a blocker; nor is a person-only check — no hold, it becomes a
 `Human verify:` row and the branch hands off finished (#541, [handoff-human-verify.md](handoff-human-verify.md)); a check tied to one OS is a runner job, never a row (#687). Full text: [handoff-partial-wrap.md](handoff-partial-wrap.md).
+
+### Mark the session done — the sweep's hint (#795)
+
+**Rule:** once the hand-off contract above is asserted, set this session's `done` label to
+`wrap@<time>` — best-effort, never a gate; a partial wrap is a checkpoint and does not mark. Full text: [handoff-session-done.md](handoff-session-done.md).
 
 ## Verify complete
 

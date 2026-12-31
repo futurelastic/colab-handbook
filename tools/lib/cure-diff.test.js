@@ -15,7 +15,7 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const git = require('./git');
-const { cureDiffSignals, cureContainment, scriptsBlockDiffers, scriptsAddition, pythonPinChange, isPythonManifest, pythonIncludes, ABSENT } = require('./cure-diff');
+const { cureDiffSignals, cureContainment, scriptsBlockDiffers, scriptsAddition, pythonPinChange, isPythonManifest, pythonIncludes, workflowsTouched, ABSENT } = require('./cure-diff');
 
 const PKG = { name: 'app', version: '1.0.0', scripts: { lint: 'eslint .', test: 'node --test' }, dependencies: { a: '1.0.0' } };
 const json = (o) => `${JSON.stringify(o, null, 2)}\n`;
@@ -164,6 +164,34 @@ test('an unreadable range → ok:false with every flag null, never throws', () =
   assert.equal(s.manifestScriptsTouched, null);
   assert.equal(s.pythonManifestTouched, null);
 }));
+
+test('#872 workflowsTouched counts .forgejo and .gitea workflow edits, renames out and non-ASCII names', () => {
+  for (const dir of ['.forgejo/workflows', '.gitea/workflows']) {
+    withRepo((r) => {
+      fs.mkdirSync(path.join(r.dir, dir), { recursive: true });
+      r.write(`${dir}/ci.yml`, 'name: CI\n'); r.commit('forge workflow');
+      assert.equal(r.signals().workflowsTouched, true, dir);
+    });
+  }
+  withRepo((r) => {
+    fs.mkdirSync(path.join(r.dir, '.forgejo/workflows'), { recursive: true });
+    r.write('.forgejo/workflows/naïve.yml', 'name: CI\n'); r.commit('non-ascii workflow');
+    assert.equal(r.signals().workflowsTouched, true);
+    assert.equal(workflowsTouched('src/x\0.forgejo/workflows/naïve.yml\0'), true);
+  });
+  withRepo((r) => {
+    r.g('checkout', '-q', 'main');
+    fs.mkdirSync(path.join(r.dir, '.forgejo/workflows'), { recursive: true });
+    fs.mkdirSync(path.join(r.dir, 'disabled'), { recursive: true });
+    r.write('.forgejo/workflows/ci.yml', 'name: CI\n'); r.commit('forge workflow on trunk');
+    r.g('checkout', '-q', 'b');
+    r.g('reset', '-q', '--hard', 'main');
+    r.g('mv', '.forgejo/workflows/ci.yml', 'disabled/ci.yml'); r.commit('move out');
+    assert.equal(r.signals().workflowsTouched, true);
+  });
+  assert.equal(workflowsTouched('src/x\0docs/a.md\0', true), false);
+  assert.equal(workflowsTouched('', false), true, 'an unreadable diff fails closed');
+});
 
 // --- #377 condition 6: Python dependency manifests -------------------------------------------
 

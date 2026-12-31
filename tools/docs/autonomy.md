@@ -25,7 +25,8 @@ as a binary change. A zero-commit evidence-close has an empty diff, so it still 
 
 **[Hard — gate: ship never tags or promotes]** **It relaxes the autonomy gate, and only that gate.** Every other precondition is unchanged:
 grade, trunk CI, migrations (still opened only by a grant of a role the repo accepts), writes,
-claims, and the `COLAB_SHIP=1` push. The autonomy row
+claims, and the `COLAB_SHIP=1` push. The #867 documentation-only door is a separate rule and does
+not widen this exception. The autonomy row
 reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. `--dry --json` adds
 `autonomyGate: { via, docsOnly }`, with `via` one of `"auto-trunk"`, `"docs-only"`, `"tuning"`
 (the tuning-only class, below), `"human"` (the human door, below) or `null`.
@@ -67,3 +68,6 @@ What the door changes, and what it does not:
 - `colab ship --batch` is unchanged. It still needs `auto-trunk`, because a batch is one
   unattended push.
 - It grants nothing past the trunk merge. Promotion, tags and deploys stay where §6 puts them.
+- The owner's verified answer (`--owner-answer`, #790) opens this gate too. On a repo with no checks
+  the same answer may also pass the CI row (#826) — see
+  [ci-gate.md](ci-gate.md#no-checks--the-owners-verified-answer-826). `COLAB_HUMAN=1` never does.

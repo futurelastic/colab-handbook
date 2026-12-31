@@ -236,6 +236,44 @@ test('#705 the wait is bounded: queued behind a run past the age backstop → WE
   assert.strictEqual(m.shape, 'age', 'the repo-measured backstop (#559) bounds it too');
 });
 
+// --- #837: the queue is ordered by each run's CURRENT attempt, as the age is (#833) -----------
+
+// The measured shape: run 100 first ran 13h ago and was re-run 5 minutes ago; it waits behind run
+// 200, which started before the re-run but was created after run 100 was.
+const N0 = Date.parse('2026-12-24T12:00:00Z');
+const before = (min) => new Date(N0 - min * 60000).toISOString();
+const nNow = { nowMs: N0 };
+const RERUN = { status: 'pending', conclusion: null, databaseId: 100, createdAt: before(780), startedAt: before(5), jobCount: 0, jobs: [] };
+const AHEAD = { databaseId: 200, status: 'in_progress', createdAt: before(8), startedAt: before(8), headSha: 'c'.repeat(40) };
+
+test('#837 a re-run queued behind a run created after its first attempt: that run is the blocker, not wedged', () => {
+  const b = v.concurrencyBlocker(RERUN, [AHEAD]);
+  assert.strictEqual(b && b.databaseId, 200);
+  const r = v.wedgedVerdict({ ...RERUN, queuedBehind: b }, nNow);
+  assert.deepStrictEqual([r.wedged, r.shape, r.queuedBehind.databaseId], [false, null, 200]);
+});
+
+test('#837 a run that started after the pending attempt is not a blocker — new, or itself a later re-run', () => {
+  const later = { ...AHEAD, createdAt: before(3), startedAt: before(3) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [later]), null);
+  const laterRerun = { ...AHEAD, databaseId: 50, createdAt: before(900), startedAt: before(1) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [laterRerun]), null);
+});
+
+test('#837 several runs ahead: the one whose attempt started last is named', () => {
+  const rerunAhead = { ...AHEAD, databaseId: 50, createdAt: before(900), startedAt: before(6) };
+  assert.strictEqual(v.concurrencyBlocker(RERUN, [AHEAD, rerunAhead]).databaseId, 50);
+});
+
+test('#837 no usable startedAt — ordered by createdAt, as before (absent, null, unparseable, gh\'s zero time)', () => {
+  for (const startedAt of [undefined, null, '', 'not-a-date', '0001-01-01T00:00:00Z']) {
+    const run = { ...RERUN, startedAt };
+    assert.strictEqual(v.concurrencyBlocker(run, [{ ...AHEAD, startedAt }]), null, `newer by createdAt, startedAt=${startedAt}`);
+    const older = { ...AHEAD, createdAt: before(800), startedAt };
+    assert.strictEqual(v.concurrencyBlocker(run, [older]).databaseId, 200, `older by createdAt, startedAt=${startedAt}`);
+  }
+});
+
 // --- #413: emptyReadVerdict — the grace window for "no run yet" -------------------------------
 
 test('#413 emptyReadVerdict: a sha committed minutes ago is fresh (a run may not exist yet)', () => {
@@ -253,4 +291,56 @@ test('#413 emptyReadVerdict: past the grace window an empty read is not fresh', 
 test('#413 emptyReadVerdict: unknown age never manufactures a grace', () => {
   assert.deepStrictEqual(v.emptyReadVerdict(null), { fresh: false, minutes: null });
   assert.deepStrictEqual(v.emptyReadVerdict(NaN), { fresh: false, minutes: null });
+});
+
+// --- #833: a re-run keeps createdAt from the first attempt; the age is the current attempt's ---
+
+const R0 = Date.parse('2026-12-24T12:00:00Z');
+const ago = (min) => new Date(R0 - min * 60000).toISOString();
+const judge = (run) => v.wedgedVerdict(run, { nowMs: R0 });
+
+for (const status of ['queued', 'in_progress']) {
+  test(`#833: ${status}, created 13h ago, started 1 minute ago — not wedged, whatever the job read says`, () => {
+    for (const jobCount of [null, 0, 3]) {
+      assert.strictEqual(judge({ status, createdAt: ago(13 * 60), startedAt: ago(1), jobCount }).wedged, false, `jobCount=${jobCount}`);
+    }
+  });
+  test(`#833: ${status}, startedAt older than the backstop — wedged, as before`, () => {
+    const r = judge({ status, createdAt: ago(20 * 60), startedAt: ago(7 * 60), jobCount: 3 });
+    assert.deepStrictEqual([r.wedged, r.shape], [true, 'age']);
+    assert.match(r.reason, /for 7\.0h/, 'the age named is the current attempt\'s');
+  });
+}
+
+test('#833: no usable startedAt — aged from createdAt, as before (absent, null, unparseable, gh\'s zero time)', () => {
+  for (const startedAt of [undefined, null, '', 'not-a-date', '0001-01-01T00:00:00Z']) {
+    const old = judge({ status: 'queued', createdAt: ago(13 * 60), startedAt, jobCount: 3 });
+    assert.deepStrictEqual([old.wedged, old.shape], [true, 'age'], `startedAt=${startedAt}`);
+    assert.strictEqual(judge({ status: 'queued', createdAt: ago(1), startedAt, jobCount: 0 }).wedged, false, `startedAt=${startedAt}`);
+  }
+});
+
+test('#833: startedAt alone ages the run; gh\'s zero time with no createdAt is no age at all', () => {
+  assert.strictEqual(judge({ status: 'queued', createdAt: null, startedAt: ago(7 * 60), jobCount: 3 }).wedged, true);
+  assert.strictEqual(judge({ status: 'queued', createdAt: null, startedAt: '0001-01-01T00:00:00Z', jobCount: 3 }).wedged, false);
+});
+
+test('#833: the zero-jobs floor counts from the re-run, then still fires', () => {
+  const r = judge({ status: 'queued', createdAt: ago(13 * 60), startedAt: ago(3), jobCount: 0 });
+  assert.deepStrictEqual([r.wedged, r.shape], [true, 'zero-jobs']);
+});
+
+test('#833: a re-run queued behind its concurrency group is bounded by its own age', () => {
+  const queuedBehind = { databaseId: 199 };
+  const run = { status: 'pending', createdAt: ago(13 * 60), startedAt: ago(1), jobCount: 0, queuedBehind };
+  assert.deepStrictEqual(judge(run), { wedged: false, reason: null, shape: null, queuedBehind });
+  assert.strictEqual(judge({ ...run, startedAt: ago(7 * 60) }).shape, 'age');
+});
+
+test('#833: the previous attempt\'s finished jobs do not make a fresh re-run read unconcluded', () => {
+  const done = { name: 'a', status: 'completed', conclusion: 'success', startedAt: ago(13 * 60), completedAt: ago(13 * 60 - 1) };
+  const run = { status: 'queued', createdAt: ago(13 * 60), jobCount: 1, jobs: [done] };
+  assert.strictEqual(judge({ ...run, startedAt: ago(1) }).wedged, false);
+  assert.strictEqual(judge({ ...run, startedAt: ago(20) }).shape, 'unconcluded', 'past the floor since the re-run, it is still named');
+  assert.strictEqual(judge(run).shape, 'unconcluded', 'no startedAt: as before');
 });

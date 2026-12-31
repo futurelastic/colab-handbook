@@ -85,14 +85,29 @@ an interrupted write reads as answered. The row refuses `HUMAN_GATED`, links eac
 clears it (`colab decision <N> --record --ruled-by <name>`, with `--answers` over the pair). An issue
 the tracker could not return fails the row `SELF_CLEARING`; with `gh` unusable there is no row.
 
+**It also reads every issue the landing message would close, claimed or not (#854)** — the composed
+squash message, or `--message` when given, read by GitHub's closing keywords. A commit saying
+`also closes #71` lands a message that closes #71, so an open question there refuses like any other.
+An issue already closed is skipped, since this merge closes nothing on it. A number that is no issue
+in this repo cannot be read and refuses too: reword the commit that names it. `--direct` composes no
+squash message, so it reads the carried issues only.
+
 A person may take the decision at the ship's human door, and only with a name: an open door plus
 `--answered-by <name>` passes the row, and the 🚢 / ✅ comment says the question was passed by the human
 door and names that person. A door with no name does not pass it, and a `--batch` member never passes it
-— land that member serially through the door. Measured: on an `auto-trunk` repo, `--reopen` restored
+— land that member serially through the door.
+
+A staged batch is read again before it lands (#850): the same reading, over every issue each member
+carries and every issue the batch's commits close (#854), because its combined run leaves time to ask. An open question stops the landing as a declared
+hold does — the batch is discarded, nothing lands, and the rebuild leaves that member out. An issue the
+tracker could not return refuses and keeps the batch. Measured: on an `auto-trunk` repo, `--reopen` restored
 `needs-decision` and the same ship pass landed the branch 22 minutes later, with every row green; the
 coordinator had read the thread before the reopen. The reference reading is `shipOpenQuestion` and
 `shipDecisionRow` in `tools/lib/decision-record.js`, fed by the same `decisionPairFor` that
 `colab decision --record` and `--list` use.
+
+A hold the repo declares under `holds:` stops the ship too, with no door at all (#847):
+[`readiness.md`, *Holds*](readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
 
 ## Decision options — what a ruling chooses between (#126)
 

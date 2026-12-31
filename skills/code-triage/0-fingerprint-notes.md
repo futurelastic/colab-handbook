@@ -116,10 +116,16 @@ behind them — moved here verbatim (#524).
   backup every time it wraps, it is the other sufficient explanation for the measured 24/27
   call median. §5.1 only ever asks two things of a branch — *does one exist carrying this
   issue's number*, and *does it have real commits* — and returns the same verdict for the
-  1st push and the 12th. So digest that: filter remote refs to ones whose **trailing number
-  run** matches an *open* issue number (the same convention §3 writes and §5.1 reads;
-  `<trunk>`, `HEAD` and `dependabot/*` excluded), and pair each with a 0/1 ahead-of-trunk
-  flag rather than its sha. A repeat push to an already-matched, already-ahead branch no
+  1st push and the 12th. So digest that: keep a remote ref when **any** number in its **whole
+  trailing number run** is an *open* issue — the same `(-[0-9]+)+$` extraction §3 writes and
+  `code-ship` B1b harvests, kept whole so a grouped `…-A-B` still counts while A is open and B
+  is closed (#815). `<trunk>`, `HEAD` and `dependabot/*` are excluded; the tool-owned
+  `claim/<N>` locks are no longer matched (the anchored run needs a `-` before the number, a
+  claim lock has none, and nothing in triage reads one — a claim is input 4's slice, and §5.1
+  looks a branch up as `*-<B>`). Pair each kept ref with a 0/1 ahead-of-trunk flag rather than
+  its sha, and expect one full pass per repo, once: the extraction changes every stored input-5
+  digest (#815), the same price #244's narrowing paid. A repeat push to an already-matched,
+  already-ahead branch no
   longer re-arms the fingerprint. The `B5 <total refs> <matched>` line is this input's
   receipt, load-bearing for a different reason than the others: after narrowing, an *empty*
   match set is a normal, common state, and hashing empty input is the same

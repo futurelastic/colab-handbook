@@ -52,7 +52,9 @@ anywhere, naming the ref and how to continue it. Each machine sweeps its own wor
   cut), and a commit on trunk whose message references `#N`. When content has no answer (trunk
   has since rewritten the same lines), the tip's **tree** being exactly the tree of such a trunk
   commit proves it too, again only with a commit ahead. A **prepared revert**
-  `<type>/revert-<sha>-N` counts when `<sha>` is a commit on trunk. Only these candidates are
+  `<type>/revert-<sha>-N` counts when `<sha>` is a commit on trunk. `<sha>` is read as the hex
+  prefix (7–40 hex chars) whether or not it is all digits, so `fix/revert-1234567-99` names issue
+  `99`, not `1234567` — a digits-only sha prefix is a sha, never an issue number (#824). Only these candidates are
   fetched (one fetch), so a claim with no branch carrier stays fetch-free. A failed fetch, a branch
   that moved since `ls-remote`, or an `unknown` keeps the branch a carrier. Each skipped ref is
   printed with the reason and its delete command, on success and before a refusal. Nothing is
@@ -128,6 +130,14 @@ lost race: there the latest labeler is the winner, whose assignee must stay.
 
 Why, with the measurements: [ADR 363](../../docs/adr/363-claim-release-rationale.md).
 
+**A release for an issue the tracker does not have clears the claim; it does not retry** (#824).
+The tracker answers "no such issue" for `#N`, so the claim is gone with it — `colab release N`
+(and every path through it) reports that, drops the local record, and posts no `✅ Released`
+comment. This is the one failure that must NOT be kept as *release pending*: a pending record is
+retried, and a retry against a number the tracker has never heard of can never succeed. Only the
+tracker saying **this** number is absent counts — a resolve failure naming a different issue, a
+missing *repository*, a generic `404`, and a network or rate-limit failure are all still pending.
+
 Assignee plus `in-progress` is the claim's **mirror for people**, not its lock: it is what a
 human reading the Issue sees, and the half-claim rule above still governs it exactly. It is
 no longer what a claim is refused against across machines — that is the branch on the remote,
@@ -173,7 +183,9 @@ The rule: [CONVENTIONS.md, *Rules*](../../CONVENTIONS.md#rules), items 1–2.
   another). `rework` is a reject whose
   recommended fix needs no authority the coordinator lacks, posted as a direction the author
   follows unless a human overrules (#328, #406). It is emitted only at `round=1`, and it is
-  held, never cleared. Attributes are read by name, never position; an optional
+  held, never cleared. A ship pass that finds a landing breaks **another** wrapped branch posts
+  the same reject on that branch's issue, under this marker, and changes none of its labels, claims
+  or branch (#865). Attributes are read by name, never position; an optional
   `reviewer=<lane>` names which review produced the verdict, and absent means the ship grade. Read by equality, never by
   prefix or heading text; an unrecognised token or a missing marker both mean "not
   cleared", never a silent default to the safe-looking value — the same *degrade, never

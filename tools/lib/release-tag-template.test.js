@@ -24,7 +24,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const TEMPLATE = path.join(REPO_ROOT, 'templates', 'release-tag.yml');
@@ -60,6 +60,21 @@ function stepScript(name) {
   }
   const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.indexOf(l.trim())));
   return body.map((l) => l.slice(indent)).join('\n');
+}
+
+/** The raw lines of the step named `name`, from `- name:` up to the next step at its indent. */
+function stepBlock(name) {
+  const lines = TEXT.split('\n');
+  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+  assert.ok(at >= 0, `step "${name}" not found in the template`);
+  const indent = lines[at].indexOf('-');
+  const block = [lines[at]];
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() && l.indexOf(l.trim()) <= indent) break;
+    block.push(l);
+  }
+  return block.join('\n');
 }
 
 function git(cwd, ...args) {
@@ -102,6 +117,50 @@ function runStep(dir, name, env) {
     if (eq > 0) o[line.slice(0, eq)] = line.slice(eq + 1);
   }
   return o;
+}
+
+/**
+ * Runs one lifted step under bash with a stub `gh` first on PATH; returns the step's exit, its
+ * stdout/stderr, its $GITHUB_OUTPUT and the `gh` argv lines it made. The stub answers
+ * `release view` with `viewExit` (0 = a Release exists) and `release upload` with `uploadExit`.
+ */
+function runStepWithGh(dir, name, env, { viewExit = 1, uploadExit = 0 } = {}) {
+  const bin = tmpdir('release-tag-bin-');
+  const log = path.join(bin, 'gh.log');
+  fs.writeFileSync(path.join(bin, 'gh'), [
+    '#!/bin/sh',
+    `echo "$*" >> ${JSON.stringify(log)}`,
+    `if [ "$1 $2" = "release view" ]; then exit ${viewExit}; fi`,
+    `if [ "$1 $2" = "release upload" ]; then exit ${uploadExit}; fi`,
+    'exit 1',
+  ].join('\n'), { mode: 0o755 });
+  const out = path.join(tmpdir('gh-out-'), 'output');
+  fs.writeFileSync(out, '');
+  const r = spawnSync('bash', ['-c', stepScript(name)], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      GITHUB_OUTPUT: out,
+      GITHUB_STEP_SUMMARY: path.join(dir, 'summary'),
+      GITHUB_REPOSITORY: 'o/r',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      ...env,
+    },
+  });
+  const o = {};
+  for (const line of fs.readFileSync(out, 'utf8').split('\n')) {
+    const eq = line.indexOf('=');
+    if (eq > 0) o[line.slice(0, eq)] = line.slice(eq + 1);
+  }
+  return {
+    status: r.status,
+    stdout: r.stdout,
+    stderr: r.stderr,
+    output: o,
+    calls: fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [],
+  };
 }
 
 function release(dir, tag) {
@@ -196,4 +255,67 @@ test('the header ships the safe deploy-trigger example', () => {
   assert.match(TEXT, /^#\s+- "v\*\.\*\.\*"/m);
   assert.match(TEXT, /^#\s+- "!v\*\.\*\.\*-\*"/m);
   assert.doesNotMatch(TEXT, /deploy workflow both key off v\*\.\*\.\*/, 'the unsafe trigger comment is back');
+});
+
+// ---- an existing Release keeps its text; only files are attached (#810) ----------------------
+//
+// Since #803 `colab release finalize` publishes the final's page itself right after the tag
+// push (and `colab release cut` a candidate's), so this workflow is normally the SECOND
+// publisher. Before #810 it always published with a `body_path`, which the action uses to
+// replace an existing page's text — the command's `Release record` section included.
+
+test('an existing Release is detected, so the publish action can be skipped (#810)', () => {
+  const dir = repo();
+  const seen = runStepWithGh(dir, 'Detect existing Release', { GITHUB_REF_NAME: 'v1.3.0' }, { viewExit: 0 });
+  assert.strictEqual(seen.status, 0, seen.stderr);
+  assert.strictEqual(seen.output.exists, 'true');
+  assert.deepStrictEqual(seen.calls, ['release view v1.3.0 --repo o/r']);
+
+  const absent = runStepWithGh(dir, 'Detect existing Release', { GITHUB_REF_NAME: 'v1.3.0' }, { viewExit: 1 });
+  assert.strictEqual(absent.status, 0, absent.stderr);
+  assert.strictEqual(absent.output.exists, 'false');
+});
+
+test('the files are attached to an existing Release without touching its text (#810)', () => {
+  const dir = repo();
+  fs.mkdirSync(path.join(dir, 'release-artifacts', 'app'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'release-artifacts', 'app', 'app.zip'), 'x');
+  const r = runStepWithGh(dir, 'Attach files to the existing Release',
+    { GITHUB_REF_NAME: 'v1.3.0', ATTACH_ARTIFACTS: 'true' }, { viewExit: 0 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(r.calls, ['release upload v1.3.0 --repo o/r release-artifacts/app/app.zip --clobber']);
+  // Only an upload happened: nothing edits or replaces the page, so its text and flags stand.
+  assert.ok(!r.calls.some((c) => /\brelease (create|edit)\b/.test(c)), 'the existing page must not be rewritten');
+});
+
+test('an existing page is never given a body by this run, and only the no-page action carries one (#810)', () => {
+  // The body_path and generated notes live on the create-path action alone; the existing-page
+  // path (a `gh release upload`) has neither, so it cannot replace the text.
+  const attach = stepBlock('Attach files to the existing Release');
+  assert.doesNotMatch(attach, /body_path|generate_release_notes/);
+  assert.doesNotMatch(attach, /uses: softprops\/action-gh-release/);
+
+  const publish = stepBlock('Publish GitHub Release');
+  assert.match(publish, /^\s+if: steps\.existing\.outputs\.exists != 'true'$/m);
+  assert.match(publish, /body_path: \$\{\{ steps\.notes\.outputs\.body-file \}\}/);
+  assert.match(publish, /generate_release_notes: true/);
+  assert.match(publish, /prerelease: \$\{\{ steps\.tags\.outputs\.prerelease == 'true' \}\}/);
+});
+
+test('nothing is attached to an existing Release when ATTACH_ARTIFACTS is off (#810)', () => {
+  const attach = stepBlock('Attach files to the existing Release');
+  assert.match(attach, /^\s+if: steps\.existing\.outputs\.exists == 'true' && env\.ATTACH_ARTIFACTS == 'true'$/m);
+});
+
+test('a tag with no Release still gets the grouped notes, with the right pre-release flag (#810)', () => {
+  const dir = fixture();
+  const det = runStepWithGh(dir, 'Detect existing Release', { GITHUB_REF_NAME: 'v1.3.0' }, { viewExit: 1 });
+  assert.strictEqual(det.output.exists, 'false', 'a 404 means the publish action runs');
+
+  const fin = release(dir, 'v1.3.0');
+  assert.strictEqual(fin.prerelease, 'false');
+  assert.match(fin.body, /### Features\n\n- new thing/);
+
+  const rc = release(dir, 'v1.3.0-rc.1');
+  assert.strictEqual(rc.prerelease, 'true');
 });

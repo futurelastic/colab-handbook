@@ -190,6 +190,21 @@ function ghCreateUploads(line) {
   return pos.slice(1).some(looksLikeAsset);
 }
 
+// The `env.X == 'true'` switch on the `if:` of the step that contains line `i`, if any. A
+// `run:` block's command sits below its step's `if:`, unlike a keyed action's `files:`, so the
+// step header has to be read for a `gh release upload` (#810).
+function stepGuardSwitch(lines, i) {
+  for (let j = i; j >= 0; j--) {
+    if (!/^\s*-\s/.test(lines[j])) continue;
+    for (let k = j; k <= i; k++) {
+      const m = stripComment(lines[k]).match(/\bif:\s*.*?env\.(\w+)\s*==\s*'true'/);
+      if (m) return m[1];
+    }
+    return null;
+  }
+  return null;
+}
+
 /** Workflow lines that upload GitHub Release assets. Returns [{ wf, line, text }]. */
 function releaseAssetUploads(workflows, readFile) {
   const out = [];
@@ -200,6 +215,13 @@ function releaseAssetUploads(workflows, readFile) {
     lines.forEach((raw, i) => {
       const line = stripComment(raw);
       let hit = /(^|[\s;&|(])gh\s+release\s+upload\b/.test(line) || ghCreateUploads(line) || ASSET_ACTION_ALWAYS.test(line);
+      let sw = null;
+      if (hit && /(^|[\s;&|(])gh\s+release\s+upload\b/.test(line)) {
+        // A `gh release upload` step gated by `if: … env.X == 'true'` is off while the file
+        // declares `X: "false"` — the template's ATTACH_ARTIFACTS opt-in, as shipped (#810).
+        sw = stepGuardSwitch(lines, i);
+        if (sw && switchedOff(`env.${sw} == 'true'`, text)) hit = false;
+      }
       if (!hit) {
         const keyed = ASSET_ACTION_KEYED.find((k) => k.re.test(line));
         if (keyed) {
@@ -211,14 +233,28 @@ function releaseAssetUploads(workflows, readFile) {
             if (!l.trim()) continue;
             const ind = l.search(/\S/);
             if (ind <= stepIndent) break;
-            if (keyed.key.test(stripComment(l))) { hit = !switchedOff(l, text); break; }
+            if (keyed.key.test(stripComment(l))) {
+              hit = !switchedOff(l, text);
+              const m = stripComment(l).match(/env\.(\w+)\s*==\s*'true'/);
+              if (hit && m) sw = m[1];
+              break;
+            }
           }
         }
       }
-      if (hit) out.push({ wf, line: i + 1, text: line.trim() });
+      if (hit) out.push({ wf, line: i + 1, text: line.trim(), sw });
     });
   }
-  return out;
+  // One opt-in switch that drives two mechanisms (an action's `files:` key and a step-level
+  // `if:`, mutually exclusive per run) is one upload site, not two (#810).
+  const seen = new Set();
+  return out.filter((u) => {
+    if (!u.sw) return true;
+    const k = `${u.wf}\0${u.sw}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 const ASSET_RULE = 'GitHub Release assets are not an install path — a private compiled tool pushes its binaries as dist refs (templates/dist-refs.yml) and installs with `npx github:<org>/<repo>#vX.Y.Z` (CONVENTIONS.md §6, Distribution, #442)';

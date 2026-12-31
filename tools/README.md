@@ -313,6 +313,13 @@ record — it is kept marked `releasePending` with a `releaseNote` (retry hint),
 shows a `⚠` instead of the claim silently vanishing while GitHub still shows `in-progress`. Retry
 with `colab release <N>`.
 
+The one failure kept **out** of `releasePending` is the tracker saying it has **no such issue**
+(#824). A `Could not resolve to an issue or pull request with the number of <N>` naming the issue
+being released clears the local record instead — a retry against a number the tracker never had
+can never succeed, so `colab release` reports it, drops the claim, and posts no `✅ Released`
+comment. A resolve failure naming a *different* number, a missing repository, a bare `404`, and a
+rate limit are all still pending as above.
+
 **Release unassigns the claimer, not just `@me` (#363).** The release write reads who holds the
 claim from the issue — the account behind the latest `labeled in-progress` event, via two REST
 reads so a GraphQL-exhausted release can still make them — and unassigns it alongside the caller,
@@ -431,6 +438,51 @@ whose work trunk has since **rewritten** will *conflict* against trunk rather th
 is omitted rather than reported — being wrong in that direction would mean telling someone unmerged
 work was finished. **The list is honest, not exhaustive**; a periodic human sweep is still worth
 doing. Issue #17's own cleanup hit exactly this case.
+
+The one command that does delete refs on a shared remote is `colab branches prune` (next section).
+
+## Finished branches — `colab branches prune` (#848)
+
+A remote branch is **finished** when every issue number at the end of its name was closed as
+completed at least **the repo's wait** ago, the default branch has its work, and nobody holds it.
+
+The wait, in days, at least 1: `--days`, else `branches: prune-after: <N>d` in `.github/project.yml`
+([`project.schema.md`](../project.schema.md#branches--optional)), else 14. The key is read from the
+remote's default branch, again for each group of 25; a value that cannot be read stops the run. The
+output names the wait and where it came from. The rule, and what it cannot see, are in
+[ADR 848](../docs/adr/848-delete-finished-branches.md).
+
+```sh
+colab branches prune                                  # dry run: every branch and why
+colab branches prune --keep-file held.txt             # plus the branches other machines hold
+colab branches prune --apply --backup ~/branch-backups
+```
+
+- **The dry run deletes nothing.** It fetches, then asks GitHub in batches: 100 issues per query,
+  100 open pull requests or protected branches per page. Several hundred branches take under 20 calls.
+- **Holders here** are read from every clone colab knows of this repository (`config.json` `repos`,
+  `repos.txt`, its records, the current directory), stopped rebases and bisects included. The output
+  names them; `colab register <path>` adds one. A known clone is another repository only when the two
+  histories share no first commit. Anything that cannot be read stops the run.
+- **`held.txt`** is one branch name per line. Only this machine's worktrees can be read, so collect
+  the list on the others (`git worktree list --porcelain | sed -n 's#^branch refs/heads/##p'`). A line
+  matching no remote branch is named in the output.
+- **`--apply`** writes `<repo>-branches-<time>.refs.tsv` and `.bundle` into `--backup`, which must be
+  outside every git checkout. The list names **every** remote branch (commit, name, keep or delete,
+  `bundle` or `default`) after a first line naming the default branch's commit. The bundle holds them
+  without the commits the default branch already holds: a branch wholly on it is in the list only, and
+  when every branch is, there is no bundle. Both are read back. Then, 25 at a time: read everything
+  again, delete with `--force-with-lease=<ref>:<backed-up sha>`, read the remote back. A moved,
+  reopened, claimed or refused branch stays and is named. A default branch rewritten since the
+  backup (it no longer contains the commit on the list's first line) stops the run there.
+- **Restore one** in a full clone (not a shallow one) that contains the default-branch commit named in
+  the list; the bundle alone is not enough. For a branch marked `bundle`:
+  `git fetch <bundle> refs/heads/<branch> && git push origin <sha>:refs/heads/<branch>`. For one marked
+  `default`: `git push origin <sha>:refs/heads/<branch>`. A backup written before #856 holds every
+  branch in its bundle, so the first form restores any of them.
+- **Forgejo** records no close reason, so it lists and deletes nothing.
+- **Exit:** 0 for a completed dry run or every delete confirmed; 1 for a refusal, a failed forge
+  read, or a branch pushed for deletion that is still there.
 
 ## Session identity (which conversation)
 
@@ -693,6 +745,7 @@ broken, and `Lock stuck` names it with its age (#712).
 | `notifyUrl` | **absent by default** — optional observer endpoint, or a list of them, see below. Unset means colab makes no network call of its own, ever. |
 | `journal` | **absent by default** — set to `true` for a local append-only record of every state transition and invocation in `~/.colab/journal.jsonl`, see below. Unset means colab writes no journal file, ever. Unrelated to `notifyUrl`: local file vs. remote push. |
 | `policy` | **absent by default** — `policy["migration-grant"]` is this machine's migration-grant policy (#598), written only by `COLAB_HUMAN=1 colab config set migration-grant <human\|reviewer\|unset>`. See *Machine-level reviewer policy*. |
+| `coauthor` | **absent by default** — a JSON array: the command `colab coauthor` runs to learn who asked, on a desk several people share (#793). See [Co-author credit](docs/branches.md#co-author-credit-on-a-shared-desk-793). |
 | `claimIdentity` | **absent by default** (`login,host` behaviour, unchanged) — set to `login,host,session` to distinguish two of your own sessions on one machine in the claim tie-break (#267). See *Identity granularity* under *Claim lifecycle* above; only safe where `--session` is stable across a resume. |
 
 ### `notifyUrl` — optional event push (off by default)
@@ -766,6 +819,22 @@ so. So an observer announces itself, and colab reads the announcement instead of
   missing, with the `colab config add-notify-url` fix. A configured URL the file does not declare
   (a remote observer, say) is a deliberate value and reported as nothing. No file, no line: silence
   stays the default for a machine with no observer. Logic: `lib/notify-endpoint.js`.
+
+**A receiver that asks for a token (#852).** The observer writes `<COLAB_HOME>/notify-token`
+(mode 0600), one line per observer: its address exactly as in `notify-endpoint`, one space, the
+token. Lines starting with `#` are comments.
+
+```
+# <address>                        <token>
+http://127.0.0.1:9000/api/events s3cret
+```
+
+colab then sends `Authorization: Bearer <token>` with each event, to that address only, and only
+when the address is in `notifyUrl` **and** declared in `notify-endpoint`; any other receiver gets no
+header. A redirect is not followed. The token is passed to the sending child in its environment,
+never its arguments, and is never printed. A missing, empty, unreadable or malformed file changes
+nothing: the event is sent without the header and the command does not fail. `colab doctor` says
+whether a token is in use, without showing it.
 
 **Two senses of the word "journal", and they are not the same thing.** Whatever a `notifyUrl`
 receiver keeps on its own side is *its* record: remote, someone else's, and possibly empty, since
@@ -1129,18 +1198,20 @@ Run `colab <cmd> --help` for full detail.
 | `worktree rm <name> [--force] [--repo P]` | remove a worktree; release its group; free its ports. Refuses on uncommitted work — tracked changes **or** untracked, non-ignored files (the latter is the only category with no copy in the index, a commit, or the remote; ignored build output and copied `.env` files never block) — **or** processes the worktree owns (cwd inside it); `--force` overrides both, terminating the owned processes. Ports still bound afterwards are reported as such, never as freed. Directory removal (and the pre-remove hook) is bounded at 5min (`COLAB_TEARDOWN_TIMEOUT_MS`); a failed or timed-out removal leaves the claim(s) and state record in place for a retry instead of releasing them anyway, unless `--force`. A directory missing `.git` (an earlier removal interrupted partway) is recognized as a **husk** and finished by hand rather than re-fought with `git worktree remove`, which can never succeed against it |
 | `worktree tag <name> --session S [--session-name S]` | **repair** session identity on an existing worktree **and its claims** (see *Session identity*) |
 | `worktrees [--json]` | list worktrees (status + on-disk liveness); also reports directories git never linked at all (no `.git`) but that look worktree-shaped (`CLAUDE.md` + `.github/project.yml`) — reports only, never prunes (#99) |
+| `branches prune [--apply --backup D] [--days N] [--keep-file F] [--repo P]` | list, or with `--apply` delete, remote branches whose work shipped longer ago than the repo's wait (`branches: prune-after`, 14 days if not set); backup first (#848, *Finished branches*) |
 | `ship [--worktree N \| --branch B \| --direct \| --batch B1,B2[,B3]] [--message M] [--keep-worktree] [--delete-branch \| --keep-branch] [--adopt \| --handoff REF] [--session S] [--dry]` | `code-ship`: squash-merge a session branch → trunk. `--batch` (#373): up to `ship-batch:` green branches tested as one combined head, then one fast-forward (see *Batch landing*). The branch is **kept** unless `--delete-branch` — except a Refs-only ship (nothing closed), which deletes it unless `--keep-branch` (#368). Gated by repo autonomy (see *Phase B autonomy ladder*). `--direct` (#302): evidence-close for a branchless trunk-direct unit — this session's no-worktree, no-branch claims, once the work is published; refused where #350's core-path rule is active and the unit touched a core path (#351 — redo it on a branch). `--adopt` (#324): required to ship a no-digit branch that exists only on origin with no local claim — or whose local ref a git checkout here created from origin's copy (reflog, #343); the squash records a `Colab-Adopted:` trailer. `--handoff REF` (#578): land a branch whose claim lives on another machine from its executor's hand-off comment, named forge-neutrally as `<forge-host>/<owner>/<repo>#<N>@comment:<id>` or by its URL (alias) and read through the tracker adapter — the Forgejo engine on a forge remote (#740) — verified against the remote head and the executor's live claim, nothing claimed here, branch kept, `Colab-Handoff:` trailer recording the neutral form; refuses rather than takes over. A head moved only by clean base-sync merges since the hand-off still verifies (#579), so a stale branch is synced by the lander and lands without a new hand-off. After it closes an issue, it also closes that issue's native parent, with an evidence comment, when `lib/container-close.js` says the container is spent: labelled `epic`, every sub-issue closed, no unticked item in its body (#371), no `Done when` line or heading in its body — such an epic stays open with a one-line comment asking the coordinator to check it (#713). It also closes every open PR whose head is the landed branch — the PR opened only to obtain branch CI, which the forge never sees as merged by a squash — with a comment naming the squash sha and the issues, provided the PR's head commit is the landed tip or an ancestor of it; a PR carrying commits that did not land is kept open with a warning. Best-effort: a failed list or close is a warning after `✓ Shipped`, never a failed ship (#584) |
 | `promote [--repo P] [--message M] [--dry] [--auto] [--json]` | **promotion** trunk → main (`--no-ff`). Gated by `deploy` + `promotion`; never tags/deploys directly. `--auto` is the release workflow's unattended mode (see *Promotion*) |
 | `deliver [--repo P] [--dry] [--json] [--reopen]` | **delivery** to the owner's branch, only where `project.yml` declares `owner:` (#394): opens or refreshes ONE PR trunk → `owner.branch`, never merges it. Delivered is read from PR state (squash/rebase safe); a rejected last PR stops it (exit 3). Writes need `COLAB_HUMAN=1`; `--dry` is read-only |
 | `doctor [--prune] [--ttl H] [--json] [--sync]` | heal dead worktrees / orphan + stale claims / orphan ports; report records whose branch or path cannot be resolved, including a zero-claim `pending` stub (no TTL — see *Records that cannot be acted on*); flip + sweep **merged** worktrees (see *Worktree lifecycle*); **list** shipped branches awaiting deletion (never deletes them); `--sync` also flags a worktree-less claim the tracker no longer shows assigned+in-progress (no TTL either), spent `group:<key>` labels, and open PRs whose head commit already landed in trunk (#584 — report-only, `--prune` never closes a PR) |
 | `release-notes [<range>] [--repo P] [--out F] [--headline "..."]` | grouped Markdown release summary from git history (see below) |
 | `release cut [--repo P] [--sha S] [--auto \| --bump patch\|minor --reason "..."] [--dry] [--json]` | cut a release **candidate** `vX.Y.Z-rc.N` on `origin/main` (its head, or the commit `--sha` names, #622) where §6's routes allow it and all four conditions plus the three pre-tag checks hold on that commit; `--auto` computes the bump (majors included) and honours the route's cadence; never a final tag — except on route `library-fast`, where the cut (by hand or `--auto`) tags the final once a first final exists (#590), and route `deploy-tag-fast`, where `--auto` tags the final itself (#446) (see *Release cut*, below) |
-| `release finalize [--repo P] [--auto \| --tag RC [--answered-by N [--early]]] [--dry] [--json]` | a candidate's next step under §6's routes; `--auto` finalizes the newest candidate clean on its own clock, `--tag` any open one (an older one on its own clean clock, #548), `--early` the newest one before its period elapses on an automatic-final route, as a human act (#627) — `testing` / `held` / `needs-new-candidate` / `refused` / `candidate-ready` / `finalized`, re-checked every run, one tracking issue per version; tags the final only where the rung row makes it automatic, or behind the human bar (see *Release finalize*, below) |
+| `release finalize [--repo P] [--auto \| --tag RC [--answered-by N [--early]]] [--dry] [--json]` | a candidate's next step under §6's routes; `--auto` finalizes the newest candidate clean on its own clock, `--tag` any open one (an older one on its own clean clock, #548, or — on a human-final row behind the human bar — before its period ends, #866), `--early` the newest one before its period elapses on an automatic-final route, as a human act (#627) — `testing` / `held` / `needs-new-candidate` / `refused` / `candidate-ready` / `finalized`, re-checked every run, one tracking issue per version; tags the final only where the rung row makes it automatic, or behind the human bar (see *Release finalize*, below) |
 | `release npm [--repo P] [--json]` | whether release-auto.yml's `npm` job publishes this repo, and what: the package, its directory and the gate, read from `release.npm` / `release.npm-gate`; read-only (see *Release npm*, below) |
 | `template [<name>] [--dest F] [--repo P] [--force]` | copy a handbook workflow template into a repo, **stamped** with the handbook version (see below) |
 | `update [<repo>...] [--apply] [--json] [--quiet]` | sweep the fleet registry for stamped copies that fell behind a changed template; `--apply` refreshes the **pristine** ones. Never commits; never touches a hand-edited copy (see below) |
 | `register [<path>] [--remove] [--list]` | add/remove a repo in **both** fleet registries at once; `--list` flags drift (see below) |
-| `config [show \| add-repo P \| rm-repo P \| add-reserved-file P \| rm-reserved-file P \| add-notify-url U \| rm-notify-url U \| set K V]` | manage config (`set` keys: `claimTTLHours`, `portRange`, `worktreeSubdir`, `notifyUrl`, `journal`, `claimIdentity`) |
+| `config [show \| add-repo P \| rm-repo P \| add-reserved-file P \| rm-reserved-file P \| add-notify-url U \| rm-notify-url U \| set K V]` | manage config (`set` keys: `claimTTLHours`, `portRange`, `worktreeSubdir`, `notifyUrl`, `journal`, `claimIdentity`, `coauthor`) |
+| `coauthor [--repo P]` | the one line a branch commit adds for the person who asked, on a shared desk (#793): `Co-authored-by: …`, or a `Co-author-omitted: …` note ship reports and strips; prints nothing when not configured, on a public repo, or for nobody. Exit 2 = could not find out ([Co-author credit](docs/branches.md#co-author-credit-on-a-shared-desk-793)) |
 | `adopt [--repo P] [--json] [--no-verify] [--axis a,b] [--room R] [--exposure E] [--writes W] [--channels C] [--production U\|none] [--deploy D] [--stack S] [--answered-by N] [--reason "..."]` | detect + ask + derive + WRITE CONVENTIONS.md [§9](../CONVENTIONS.md#9-adopting-this)'s five rows (`tier`, `room`, `exposure`, `writes`, `channels`) in one act (#199) — asks only the gating rows (`production`/`deploy`, `exposure`); `room`/`writes`/`channels` are optional, asked only via `--axis` or their own flag, and named in one report line (#533); a single trunk of any spelling (`master` included) adopts as `exposure: none`, a `main` beside it is refused (#522); a human-gated refusal prints the one command to run as its first line — a complete descriptor just reports; a flag makes the whole run non-interactive, a TTY prompts, neither refuses fast. Lowering `exposure` (or a first `none`/`self`) needs a human (`COLAB_HUMAN=1` + `--answered-by`, or a terminal); raising, or a first `live`/`released`, does not. Append-only — never rewrites an existing byte; never writes `tier` unless `exposure` ends unanswered. On a repo with no descriptor before the run and no `CLAUDE.md`, it also writes the thin-shell `CLAUDE.md` (`@AGENTS.md` + the Conventions block, stamped and filled) and an `AGENTS.md` stub if none exists (#417, CONVENTIONS.md §9 step 5) — never over an existing `CLAUDE.md`, never under `--local`. Every plain run also hides the scratch dirs and the worktree subdir (`.worktrees/` or the configured `worktreeSubdir`) in the clone's `.git/info/exclude` — machine-local, idempotent — so a repo adopted before `worktree new` excluded its own dir is covered too (#527). **`--local --trunk <integration-branch> [--no-labels]`** (#393): for a repo the fleet does not own — hides `.github/project.yml`, `CLAUDE.local.md`, the scratch dirs (`.plans/`, `.briefs/` or their `COLAB_PLANS_DIR`/`COLAB_BRIEFS_DIR` overrides, plus the legacy `.claude/plans/` — #488) and the worktree subdir via `.git/info/exclude`, writes the descriptor into the main checkout with trunk = the fleet's integration branch (exposure required, usually `self`), writes a stub `CLAUDE.local.md`, ensures the four load-bearing labels, moves the main checkout onto that branch when clean, and prints what it did not do and why (CONVENTIONS.md [§9, *Working in a repo you don't own*](../CONVENTIONS.md#working-in-a-repo-you-dont-own)) |
 | `instruction-files [--base B \| --staged] [--repo P] [--json]` | is every tracked `CLAUDE.md` `@AGENTS.md` + tool blocks (CONVENTIONS.md [§9](../CONVENTIONS.md#9-adopting-this) step 5, #588)? One judgement shared with the audit, the pre-commit hooklet and the reusable CI workflow; `--base` ratchets against the merge base, `--staged` judges the index. A fork declaring `instruction-files: upstream` in `.github/project.yml` passes unjudged — read on the judged side, and `colab adopt` writes it on a detected fork (#602). Exit 0 pass · 1 fail · 2 cannot judge |
 
@@ -1182,7 +1253,7 @@ them), and any one failing refuses the cut:
 |---|---|
 | `release-policy` | the rung row + the `release:` block leave candidates off, or the block is invalid — `tools/lib/release-policy.js`, the audit's own reading |
 | `prerelease-trigger` | a deploy workflow's tag trigger matches `v1.2.0-rc.1` — `tools/lib/workflow-triggers.js`, the audit's own check (#332), either severity |
-| `version` | no bump is owed, a major is (a breaking change on ≥1.0, `--bump major`, the 0.x → 1.0.0 step), there is no final tag yet, or the version is already final |
+| `version` | no bump is owed, a major is (a breaking change on ≥1.0, `--bump major`, the 0.x → 1.0.0 step unless a live `release.first-stable` decision sets it), there is no final tag yet, or the version is already final |
 | `already-candidate` | the commit already carries a candidate of that version. Under `--auto` a **no-op** (#443): main's head already being a candidate is the guarantee holding, so the daily schedule and a CI re-run are safe |
 | `ci-green` | §6 condition 1: not every run at the commit finished with one success — `colab ship`'s whole-sha check |
 | `full-suite` | §6 condition 2: some workflow that ran at the commit has no successful run (a cancelled-only workflow never ran its tests; `ci-green` alone reads that as green) |
@@ -1256,6 +1327,18 @@ patch, feat → minor, a breaking change → minor pre-1.0 and a refusal from 1.
 override it to patch or minor with a `--reason`; the chosen bump, the override and every condition's
 detail are recorded in the annotated tag's message. The tag is pushed to origin; if the push fails
 the local tag is deleted again, so a refusal or a failure never leaves a candidate behind.
+**The step from `0.x` to `1.0.0` is a recorded decision (#869).** On an open issue, the repo owner
+writes `decision.md` with exactly one `First stable version: v1.0.0` line plus the reasoning, then
+records it with `colab decision <N> --record --ruled-by "<owner's name>" --body-file decision.md`.
+The line is read from the recorded `⚖ Decision recorded` comment (not the issue body). The repo
+names the issue in `release.first-stable: <N>`. While the record is live — `decision-recorded` label,
+a live trusted `⚖ Decision recorded` comment, not reopened — a `0.x` repo's next cut is
+`v1.0.0-rc.N` on every route that cuts candidates, with the same checks (a breaking change still
+needs `MIGRATION.md` for `v1.0.0`); on `library-fast` the cut makes a candidate for this one
+version. Without a live decision (or with an unread or reopened one) the `0.x` → `1.0.0` step is
+refused. The `v1.0.0` final is never automatic on any route: `release finalize` stops at
+`candidate-ready` and hands over the human command. A tag or final at `1.0.0` or above spends the
+decision. See [ADR 869](../docs/adr/869-first-stable-version-is-decided.md).
 
 **Every cut publishes its GitHub pre-release** (#443) — before, only the release workflow's own
 publish step made one, so a `release cut` run by hand left a bare tag with no release page. The
@@ -1289,11 +1372,12 @@ stays skipped. `already-final` replaces `already-candidate` (a head already fina
 `release-hold` is checked; nothing else from `deploy-tag-fast` below applies. On
 `release.version-source: manifest` (the route's default) the version is the manifest's
 (`decideManifestVersion`): equal to the last final is a **no-op**, never a stall; lower, a
-pre-release, manifests that disagree, `0.x` → `1.0.0` (a human tags it), a major without its
-`MIGRATION.md` section, or a breaking signal the bump under-declares (a major from 1.0, a minor below)
-**refuses**; `--bump` has nothing to override there. No manifest stating a version, or
-`version-source: tag`, computes the bump as for a candidate. A `final: human` narrowing makes every
-final a human act, and `release-policy` says so by route name.
+pre-release, manifests that disagree, `0.x` → `1.0.0` without a live `release.first-stable`
+decision (with one, the cut makes a `v1.0.0-rc.N` candidate and the final is a person's go), a
+major without its `MIGRATION.md` section, or a breaking signal the bump under-declares (a major
+from 1.0, a minor below) **refuses**; `--bump` has nothing to override there. No manifest stating
+a version, or `version-source: tag`, computes the bump as for a candidate. A `final: human`
+narrowing makes every final a human act, and `release-policy` says so by route name.
 
 **Route `deploy-tag-fast` — the cut is the final (#446).** On a `deploy: tag` repo that declares
 `release.route: deploy-tag-fast` with the operator's grant and a health gate
@@ -1302,14 +1386,14 @@ final a human act, and `release-policy` says so by route name.
 Release (`### Release record`), moves `stable` instead of `next`, posts `Released in vX.Y.Z` on every
 issue it carries (#426, the same helper `release finalize` uses) and closes an open tracking issue
 for the version. `--json` adds `final: true`, `deploy: { healthUrl, rollback }`, `grant: { issue,
-ruledBy }` and `handoff`; the keys are present on every route (`final: false`, `deploy: null`
-elsewhere), so the release workflow reads one shape. Without `--auto` it **refuses**: a final cut by
+ruledBy }`, `handoff` and `heldUntil`; the keys are present on every route (`final: false`, `deploy: null`,
+`heldUntil: null` elsewhere), so the release workflow reads one shape. Without `--auto` it **refuses**: a final cut by
 hand would reach production with no deploy job behind it. In place of `already-candidate` and on top
 of every condition above:
 
 | condition | refuses when |
 |---|---|
-| `spacing` | `--auto` only: the newest final (a human's counts) is younger than `release.final-spacing` (default and floor `1h`). A **no-op**: the first run after it tags main's head |
+| `spacing` | `--auto` only: the newest final (a human's counts) is younger than `release.final-spacing` (default and floor `1h`). A **no-op**: the first run after it tags main's head. When it is the **only** condition refusing, `--json` `heldUntil` names that moment (ISO), else `null`; the release workflow waits until then and cuts again (#849) |
 | `already-final` | main's head already carries a final — a **no-op** under `--auto` |
 | `final-grant` | `release.final-grant`'s decision issue does not resolve — the #441 reader, unchanged: recorded, trusted, not reopened |
 | `release-hold` | an open issue carries `release-hold` — repo-wide, since this route has no candidate issue to put it on; an unread issue list refuses |
@@ -1350,7 +1434,9 @@ daemon: every run re-measures from git and GitHub, and the decision is `tools/li
 - **Candidates** are annotated `vX.Y.Z-rc.N` tags on origin whose message's first line ends
   `(colab release cut)` and whose commit is on `origin/main`. The newest open one (highest version,
   then highest `N`) is the candidate unless `--tag` names another open one (#548, below); a
-  lightweight or hand-made one is refused, never finalized.
+  lightweight or hand-made one is refused, never finalized. The message also records the run that
+  pushed the tag (`Cut-Run: <id>`, or `Cut-Run: none` for a cut by hand, #819), which `release
+  finalize`'s `cut-run` check reads to tell that run from another that merely began at the same commit.
 - **One tracking issue per version**, opened by the first non-`--dry` run for that version:
   title `release: vX.Y.Z`, body's first line `<!-- colab:release version=vX.Y.Z -->` (only the
   marker identifies it, and only at the body's start — leading whitespace tolerated; an issue that
@@ -1383,28 +1469,38 @@ daemon: every run re-measures from git and GitHub, and the decision is `tools/li
 | condition | what it checks | blocks |
 |---|---|---|
 | `release-policy` | the rung row is a `released-*` row and the `release:` block is valid | always |
-| `candidate` | a candidate exists, made by `colab release cut`, on `origin/main`; `--tag` names an open one (an older one is marked so, #548) | always |
+| `candidate` | a candidate exists, made by `colab release cut`, on `origin/main`; `--tag` names an open one (an older one is marked so, #548, and named with how many commits on `main` the final leaves out, #866) | always |
 | `tracking-issue` | exactly one findable record for the version | always |
 | `release-hold` | no hold on it or on a superseded open record | always |
 | `regressions` | as above | always |
-| `test-period` | the period has ended | automatic-final row, or an older `--tag` (#548) — reported, not required, on an early human final (#627) |
-| `trunk-green` | every run created since the period began on `main` — and on `trunk:` too where that is another branch (`trunk: dev`, #437: there `main` gets CI only at promotions, so a `main`-only window is close to vacuous) — of the workflows that ran at the candidate (not `pull_request`), finished without going red — a `cancelled` one needs a later success; a read that hit its limit fails closed | automatic-final row, an older `--tag`, and an early human final (read up to now, #627) |
+| `test-period` | the period has ended | automatic-final row, or an older `--tag` (#548) unless the human bar names it on a human-final row — reported, not required, on an early human final (#627) or that older `--tag` (#866) |
+| `trunk-green` | every run created since the period began on `main` — and on `trunk:` too where that is another branch (`trunk: dev`, #437: there `main` gets CI only at promotions, so a `main`-only window is close to vacuous) — of the workflows that ran at the candidate (not `pull_request`), finished without going red — a `cancelled` one needs a later success; a read that hit its limit fails closed | automatic-final row, an older `--tag`, an early human final (read up to now, #627), and an older `--tag` under the human bar on a human-final row (read up to the final, #866) |
 | `ci-green` · `full-suite` · `schema-additive` · `switch-dependencies` | §6's four candidate conditions, re-measured at the candidate's commit by the same code `release cut` uses | always |
 | `heavy-lane` | #610, under every `integration-profile`: the heavy workflow (`heavy-workflow:`, default `ci-heavy.yml`) has a green run at the candidate's exact commit. Red refuses; not yet run or still running keeps the candidate `testing` (the release workflow starts it at each candidate). No heavy workflow at the commit → passes, nothing to gate | always, where a heavy lane exists |
-| `cut-run` | #566: the run that cut the candidate — every workflow run at its commit in progress at the tag's date, minus the calling run, a cancelled one with zero jobs (a pending run displaced from the concurrency group), and a skipped one whose every job skipped (#749: a post-cut workflow gated off by its own `if: vars.<LANE>_CI` — neutral, named once as *skipped by its own gate*) — concluded `success`. A cancelled cutter is a failure: what it publishes after the cut (an image, a package) may not exist. An earlier green run at the same commit that cut nothing never vouches for it — `full-suite` sets the cancelled run aside as superseded (#461), this does not. A skipped cutter whose jobs ran or could not be read still refuses, without a re-run hint — the same `if:` skips a re-run again. No run around the cut (cut by hand) passes | always |
+| `cut-run` | #566: the run that cut the candidate — every workflow run at its commit in progress at the tag's date, minus the calling run, a cancelled one with zero jobs (a pending run displaced from the concurrency group), and a skipped one whose every job skipped (#749: a post-cut workflow gated off by its own `if: vars.<LANE>_CI` — neutral, named once as *skipped by its own gate*) — concluded `success`. A cancelled cutter is a failure: what it publishes after the cut (an image, a package) may not exist. An earlier green run at the same commit that cut nothing never vouches for it — `full-suite` sets the cancelled run aside as superseded (#461), this does not. A skipped cutter whose jobs ran or could not be read still refuses, without a re-run hint — the same `if:` skips a re-run again. #819: `release cut` writes the run that pushed the tag into its message (`Cut-Run: <id>`, or `Cut-Run: none` for a cut by hand), and a run of a `ship-ignore-workflows` workflow that is neither that run nor on the candidate's own tag is named and set aside, so a run that began at the same commit but cut nothing no longer refuses. A tag with no such record — cut before #819, or an id it could not read — sets nothing aside (refuse when unsure, as before), and the recorded cutter is counted even where it falls outside the window around the tag's date. No run around the cut (cut by hand) passes | always |
 | `deploy-report` | #565: present only when a run at the candidate's commit failed **only** in deploy jobs (a job whose name contains `deploy`, e.g. the release workflow's *Deploy to staging*) while its build, test and publish jobs passed — jobs read lazily, and only once `ci-green`, `full-suite` or `cut-run` already failed. On a **human** final it is a report: those three conditions are re-read with that run counted as passed, so the release owner sees the failure without being blocked by it. On an **automatic** final it stays a gate: the three read the run as failed. A failed build/test/publish job, or jobs that could not be read, never qualify | never (informational) |
 | `manifest-version` · `on-trunk` · `outranks-final` | #424's pre-tag checks (see *Release cut*), on the final `vX.Y.Z` | always |
 | `final-grant` | #441: the decision issue `release.final-grant` names still carries a recorded, trusted, not-reopened ruling (`decision-recorded` label + live `⚖ Decision recorded` comment) | granted `deploy-tag` only; reported — failing takes the automatic final away (→ `candidate-ready`) |
 | `migration-grant` | #441: no migration file (any, destructive or not) since the last final, or a live migration grant on the version's tracking issue bound to `vX.Y.Z` (`COLAB_HUMAN=1 colab migration-grant <tracking> --branch vX.Y.Z`) | granted `deploy-tag` only; reported — failing takes the automatic final away (→ `candidate-ready`) |
 | `early-final` | #627, present only with `--early`: the human bar is met, the final is automatic by the row (not by `final-grant`), and the candidate is the newest open one. Its detail says how much of the period had elapsed | always, when `--early` is passed |
-| `human` | human-final row only (and an early final): `COLAB_HUMAN=1` + `--answered-by` + `--tag` (the `adopt` gate's precedent) | reported; absent → `candidate-ready` |
+| `first-stable` | #869, present only for a `v1.0.0` candidate: the decision issue `release.first-stable` names still carries a live, trusted, not-reopened record whose body has exactly one `First stable version: v1.0.0` line. A withdrawn record leaves its `v1.0.0` candidates out of the open set; an unread one refuses the run | always for a `v1.0.0` candidate |
+| `human` | human-final row, every route for a `v1.0.0` candidate (#869), and an early final: `COLAB_HUMAN=1` + `--answered-by` + `--tag` (the `adopt` gate's precedent) | reported; absent → `candidate-ready` |
 
-The human bar never shortens a test period and never overrides a hold — on a human-final row the
-period is informational, and `release: test-period: 0d` declares none (#549). Where it is met, the final's
+The human bar never overrides a hold — on a human-final row the period is informational, also for an
+older `--tag` candidate it names (#866), and `release: test-period: 0d` declares none (#549). Where it is met, the final's
 annotated message records who answered. On a granted `deploy-tag` repo (#441) the final is automatic
 only while both grant checks pass; the tag message then names the grant and its decision issue
 (`Automatic final granted by: …`), and `--json` carries it as `grant: {issue, ruledBy}`. A human bar
 there takes the human path, never the grant's.
+
+**A `v1.0.0` candidate is always handed to a person (#869).** A live `release.first-stable` decision
+sets the version to `v1.0.0`, never the final. On an automatic route the candidate still runs its
+test period (3 days on `library-fast` too) and `trunk-green`; once it is clean `release finalize`
+ends at `candidate-ready` with the handoff `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N
+--answered-by "<your name>"`, even under `--auto`. On `deploy-tag` the human bar is as it always was.
+The tag message adds `Version decided by: release.first-stable -> decision #N, ruled by …`. A
+reopened or deleted decision leaves open `v1.0.0-rc.N` candidates unfinalized (listed in `skipped`);
+a tag at or above `1.0.0` spends the decision.
 
 **An early human final (#627).** On an automatic-final row the period floor binds the machine, not a
 person who answers for the release. `--early`, with the whole human bar (`COLAB_HUMAN=1` + `--tag`
@@ -1417,18 +1513,38 @@ tag message carries an `Early final:` line and `Finalized by: <name> (human bar:
 `Early final: answered by <name> after <N>h of the <M>h test period.`; `--json` carries
 `early: {answeredBy, elapsedHours, periodHours, at}`. Refused (`early-final` fails) on a human-final
 row, on a `final-grant` row (a human final there already skips the period), and on an older
-candidate (#548's own-clock rule stands). Run once the period has elapsed, it is an ordinary human
-final with no early record.
+candidate on an automatic-final row (#548's own-clock rule stands there; on a human-final row the
+bar alone finalizes an older `--tag` candidate, #866). Run once the period has elapsed, it is an
+ordinary human final with no early record.
 
-**An older candidate by `--tag` (#548).** On an active trunk every merge cuts a candidate, and each
-starts its own clock — so a final that may only name the newest needs trunk to stop merging for a
-whole test period. `--tag` therefore names **any open candidate**. An older one is judged exactly as
-`--auto` judges it: `test-period` and `trunk-green` become required on every row (read over its own
-window `[start, endsAt)`, so a red run after it closed is about newer code), and `release-hold`,
-`regressions` and every pre-tag check apply as always — still testing → `testing`, red inside its
-window → `needs-new-candidate`; the human bar never shortens its period. The newest candidate keeps
-the human row's rule (period informational, `0d` allowed). The newer candidates stay open for the
-next version: a final closes only the records of versions below it.
+**The final's Release page (#803).** The run that tags a final also publishes its Release page
+itself — on GitHub as on a forge, marked latest, with or without a `downloads:` block — because a
+final a person tags (early, or a human-final row) has no run to publish it, and `release-auto.yml`'s
+downloads sweep exits at "No downloads: block" before it looks for one. Its notes are built like an
+automatic final's: the `release-notes` summary since the last final, and — on GitHub — GitHub's own
+generated notes appended below it (`gh release create --generate-notes`, #813), the same body
+`release-auto.yml` and `release-tag.yml` produce. A page another publisher
+already made is left as it is, and a create that races one is the same skip — this command only ever
+creates, so it never fails or overwrites a page that is already there. `--json` carries
+`published: {ok, detail}` — `null` when no final was tagged this run; a failure is a warning naming
+the by-hand `gh release create` command, never an undo of the final.
+
+**An older candidate by `--tag` (#548/#866).** On an active trunk every merge cuts a candidate, and
+each starts its own clock — so a final that may only name the newest needs trunk to stop merging for
+a whole test period. `--tag` therefore names **any open candidate**. An older one on an
+automatic-final row is judged exactly as `--auto` judges it: `test-period` and `trunk-green` become
+required on every row (read over its own window `[start, endsAt)`, so a red run after it closed is
+about newer code), and `release-hold`, `regressions` and every pre-tag check apply as always — still
+testing → `testing`, red inside its window → `needs-new-candidate`. On a human-final row, without
+the bar the same own-clock rule applies; with the human bar a person's yes counts for the exact
+candidate it names (#866): the older candidate is finalized also before its period ends,
+`test-period` is reported not required, and `trunk-green` stays required over its window from start
+up to the final (red inside it → `needs-new-candidate`, pending → `testing`); a hold, a regression
+and every pre-tag check still stop it. The candidate verdict names the newer open candidates and how
+many commits on `main` the final leaves out; `--auto` does not change
+([ADR 866](../docs/adr/866-a-persons-yes-names-its-candidate.md)). The newest candidate keeps the
+human row's rule (period informational, `0d` allowed). The newer candidates stay open for the next
+version: a final closes only the records of versions below it.
 
 **`--auto` (#423)** is the release workflow's daily run, and changes only *which* candidate is
 judged. Without it, the newest candidate is the one judged — so on a repo cutting a candidate every
@@ -1683,11 +1799,20 @@ colab ship --batch fix/a-11,fix/b-12,fix/c-13 [--split] [--dry]
 | members | each: pushed head = local head · its own `ship --dry --json` ok · an ordinary auto-trunk squash into trunk · `green` at its own head (or no run can arrive) · edits no workflow. File-disjoint first, capped at the batch size (N, or the adaptive step — below) | none → exit 4 |
 | build | trunk head + one squash commit per member (own `Closes #N`, `Ship-Batch:` trailer) in a throwaway detached worktree; a member conflicting with those already in drops to the next batch → push `ship-batch/<trunk-sha7>` | **exit 3** — wait on the combined run, then run the same command |
 | verdict | every run at the batch head: pending → exit 3 · red on attempt 1 → exit 4 with `gh run rerun <id> --failed` for a `red:infra` (ref kept), and — two or more members — the `--split` command for a `red:finding` · red again, or `--split`: two or more members → **split** (#557): the same ref is rebuilt with the first half, exit 3; one member → exit 4, ref deleted · green → land | |
-| land | trunk not moved → `merge --ff-only` + a plain, non-forced push; a rejected push rolls back and exits 3 (rebuild on the next call). Then the ref is deleted, post-ship runs once, and each member gets B3–i2 with its own squash sha; the 🚢 comment names the combined run | **exit 0** |
+| land | trunk not moved → `merge --ff-only` + a plain, non-forced push; a rejected push rolls back and exits 3 (rebuild on the next call). Trunk moved but gained **only docs** (#830) → the tested batch is **kept**: `merge --no-ff` onto the new tip, same non-forced push. Then the ref is deleted, post-ship runs once, and each member gets B3–i2 with its own squash sha; the 🚢 comment names the combined run | **exit 0** |
 
 A trunk that moved since the batch was built deletes the stale ref and rebuilds on the new head —
-nothing untested ever reaches trunk. While trunk's own run for a landed batch head is still in
-flight, `ship`'s trunk-CI row accepts the batch ref's green run for that same sha, only when the
+nothing untested ever reaches trunk. **Except when the move gained only docs** (#830): if every path
+trunk gained since the batch's base is docs-only (`lib/docs-only.js`; a `ci-docs-skip:` path does not
+count, and `ci-docs-skip: off` disables the rule), the batch's combined run is green, and the batch
+merges cleanly onto the new tip leaving a tree that differs from the tested tree only in those gained
+docs paths, the tested batch is **kept** — merged (`--no-ff`) and pushed — and its evidence names the
+tested commit and the docs paths gained after it. A kept batch whose run is still in flight waits
+(exit 3) rather than being deleted; any failed git read, a non-doc path, a conflict, or a tree that
+differs in anything else rebuilds as before. The same rule applies to a chain root named by `--onto`;
+a child of a kept root waits on it, and once the root lands by merge the child's own `--onto` call
+finds the kept child and lands it the same way — no rebuild, no second combined run. While trunk's
+own run for a landed batch head is still in flight, `ship`'s trunk-CI row accepts the batch ref's green run for that same sha, only when the
 workflows firing on a trunk push and on a `ship-batch/**` push are the same set.
 
 A member dropped at build is recorded on the batch head as `Ship-Batch-Dropped: <ref>
@@ -1791,9 +1916,13 @@ Required properties, and how each is met:
   was reviewed for.
 - **Visible from any machine.** Both the label and the comment live on the tracker, exactly like
   the `deps-checked` readiness marker — `ship` may run on a different machine than the one that
-  granted, so nothing here is written or read local-only. Without a usable `gh`, every
-  `migration-grant` subcommand refuses rather than write (or read) something invisible to the
-  machine that will later run `ship`.
+  granted, so nothing here is written or read local-only. Without a usable `gh` and not on a
+  configured forge remote, every `migration-grant` subcommand refuses rather than write (or read)
+  something invisible to the machine that will later run `ship`. On a Forgejo/Gitea forge remote
+  (#872), `ship` reads grants through the forge engine, while `migration-grant` writes nothing: it
+  prints the exact comment body (stdout) and the applying steps (stderr) — the grant comment and
+  `migration-granted` label are added by hand in the forge UI. `--revoke` prints the label removal
+  and receipt. `--list` and release-version bindings refuse on a forge; grant a branch instead.
 - **Covers the whole ship set, not one member of it (requirement 5).** `ship` validates the grant
   over **every issue the branch carries** (`--issues`, never narrowed by `--refs`) — a migration
   cannot be mechanically attributed to one member of a group branch, so if any claimed issue
@@ -1804,6 +1933,15 @@ Required properties, and how each is met:
   schema change, when, and for which branch, straight from the issue's own comment history.
 - **Reviewable while outstanding.** `colab migration-grant --list` shows every issue with a live
   grant right now, the branch it is bound to, who granted it, and when.
+
+**Round-trip proof on a forge (#872).** A Forgejo commit status alone cannot prove a job ran
+(skipped maps to `success` with `Has been skipped`, and any write token can post a status). R reads
+the run, raw statuses and `/actions/tasks`; only a runner task at the head whose run is finished,
+whose status is clean (or absent with a successful run), and whose job is not a reusable `uses:`
+call can pass. A dispatch-only repo defines no leg and cannot pass R; an unread result or page-cap
+hit refuses. A branch editing any workflow folder (`.forgejo/workflows/`, `.gitea/workflows/`,
+`.github/workflows/`) cannot pass R and ships on a human grant. The ACL and grant readers use the
+forge's label actors, permissions and UTC-normalised comment timestamps.
 
 **Nothing else changes.** CI green, claim corroboration, the trunk-checkout check, and the
 hand-merge conflict check all still run in full on a granted branch — a grant only ever widens
@@ -1899,6 +2037,10 @@ for the full command reference.
 With `--message`, the subject is yours and a `— Closes #N, …` trailer is appended. Without it, the
 message is composed (`tools/lib/squash.js`, unit-tested):
 
+- **No skip directive** — `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]`, `[actions skip]` and
+  `skip-checks: true` are removed from every commit subject, body and trailer the message takes in (the
+  rest of the line stays), so a work-in-progress commit cannot stop CI on the batch ref or on trunk. A
+  `--message` carrying one is refused (#841).
 - **Subject** — the branch's **highest-weight** commit, among the ones it actually wrote itself:
   breaking > `feat` > `fix` > `perf` > `refactor` > `docs` > `test` > `chore`, ties going to the
   **oldest** (the commit that established what the branch is for). Not the newest commit. That was
@@ -1943,7 +2085,8 @@ delete a branch that is still checked out.
 
 **The exception: a Refs-only ship deletes the branch (#368).** Everything above assumes a kept
 branch is harmless clutter. It is, while every number it carries is closed: every name-keyed reader
-sees a closed issue and moves on, and `code-sweep` lists the ref as `spent-remote`. A ship that
+sees a closed issue and moves on, `code-sweep` lists the ref as `spent-remote`, and `colab branches
+prune` deletes it after the repo's wait (`branches: prune-after`, 14 days if not set; #848). A ship that
 closes **nothing** — every issue it names is `Refs #N`, via `--refs` or the `tracking` label — breaks
 that. Its issue stays open by design, so the kept ref carries the number of an **open** issue for as
 long as that issue lives, and triage's ref enumeration, `git branch -a --list '*<n>*'` and a

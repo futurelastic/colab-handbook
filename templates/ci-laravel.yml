@@ -218,8 +218,9 @@ jobs:
       # runs-on: classes
       # runner-lane: my-repo-lane # only for a capped lane (rule 3)
       #
-      # EDIT: name your trunk-only jobs below (deploy, publish) when they sit outside the gate (#717).
-      # trunk-only-jobs: Deploy
+      # EDIT: name your trunk-only jobs below (deploy, publish) when they sit outside the gate (#717), and the
+      # browser/e2e jobs the `changes` job filters (#808) — a branch run that skipped one is then still reused.
+      # trunk-only-jobs: Deploy, Browser tests, E2E tests
       #
       # EDIT: bump deliberately, not automatically.
       # gitleaks-version: "8.30.1"
@@ -228,6 +229,126 @@ jobs:
   #   needs: ci
   #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.ci.outputs.tested != 'true' }}
   # Trunk-only and ungated: no `if:` on the guard, and list the job's name in `trunk-only-jobs` above.
+
+  # ---------------------------------------------------------------------------
+  # Path filter for the heavy browser / e2e jobs (#808). This job asks one question — which of
+  # the jobs that need a browser could this push have changed? — and answers with a flag per
+  # class. It compares the push with its merge base with trunk (the GitHub compare API, no
+  # checkout, no third-party action). On a trunk ref every flag is true; when the diff cannot be
+  # read in full (300 paths or more), every flag is true (fail open, never skip on doubt). A job it gates is SKIPPED, not
+  # failed: this job always succeeds, so the run is never "wholly skipped", and the skipped job is
+  # named in the call's `trunk-only-jobs` so the dedupe gate still reuses the branch's verdict (#511).
+  #
+  # Keep or delete: a repo with no browser/e2e job has no use for it — delete the job.
+  # EDIT: the globs. A file matching any glob of a class sets that class's flag. `*` matches `/`.
+  # Whatever matches no glob (docs, another lane's CI config) runs neither class on a branch push.
+  # ---------------------------------------------------------------------------
+  changes:
+    name: Which browser jobs does this push touch?
+    runs-on: ubuntu-latest # EDIT: self-hosted → the quick class (CONVENTIONS.md §7, "Runner classes").
+    timeout-minutes: 5 # one compare call; a hung one must not hold the slot.
+    permissions:
+      contents: read
+    outputs:
+      browser: ${{ steps.filter.outputs.browser }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+    steps:
+      - name: Compare with trunk
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          # EDIT: the same refs as `concurrency` above — `colab template` writes both (#526).
+          IS_TRUNK: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
+          # EDIT: this repo's trunk — the branch a push is compared with. `colab template` writes it (#526).
+          TRUNK: dev
+          # EDIT: globs per class, whitespace-separated. Browser = a change a browser test can see.
+          BROWSER_PATHS: |
+            .github/workflows/ci.yml
+            resources/*
+            public/*
+            tests/Browser/*
+            e2e/*
+            package.json
+            package-lock.json
+            pnpm-lock.yaml
+            vite.config.*
+            playwright.config.*
+          # E2E = everything an end-to-end run exercises: the browser paths plus the backend.
+          E2E_PATHS: |
+            .github/workflows/ci.yml
+            resources/*
+            public/*
+            tests/Browser/*
+            e2e/*
+            package.json
+            package-lock.json
+            pnpm-lock.yaml
+            vite.config.*
+            playwright.config.*
+            app/*
+            routes/*
+            database/*
+            config/*
+            bootstrap/*
+            composer.json
+            composer.lock
+        run: |
+          set -uo pipefail
+          all() {
+            printf 'browser=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
+            echo "::notice title=path-filter::$1 — every browser/e2e job runs"
+            echo "Path filter: $1 — every browser/e2e job runs." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          [ "$IS_TRUNK" != true ] || all "trunk ref"
+          # Added, modified, renamed (both names) and removed files since the merge base with trunk.
+          # The compare API returns at most 300 files, all on page 1 (`--paginate` would page the COMMITS, not
+          # the files), and cuts a longer diff without an error — so 300 paths or more is "cannot be read in
+          # full". `per_page=1` keeps the commit list, which this step does not read, to one entry.
+          if ! files="$(gh api "repos/$REPO/compare/$TRUNK...$SHA?per_page=1" \
+                          --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null)"; then
+            all "the diff against $TRUNK could not be read"
+          fi
+          [ "$(printf '%s\n' "$files" | grep -c .)" -lt 300 ] || all "the diff has 300 paths or more, more than the compare API returns"
+          matches() {
+            local f p
+            set -f # a glob in the list is a pattern for `case`, never expanded against the runner's files
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              for p in $1; do
+                # shellcheck disable=SC2254
+                case "$f" in $p) set +f; return 0 ;; esac
+              done
+            done <<< "$files"
+            set +f
+            return 1
+          }
+          matches "$BROWSER_PATHS" && browser=true || browser=false
+          matches "$E2E_PATHS" && e2e=true || e2e=false
+          printf 'browser=%s\ne2e=%s\n' "$browser" "$e2e" >> "$GITHUB_OUTPUT"
+          echo "Path filter vs $TRUNK: browser=$browser e2e=$e2e ($(printf '%s\n' "$files" | grep -c .) paths)." >> "$GITHUB_STEP_SUMMARY"
+
+  # A browser / e2e job of your own, filtered. Ungated on purpose: it runs where its flag is set —
+  # always on a trunk ref — and `needs: ci` only so a red build does not start a browser. Name each
+  # in the call's `trunk-only-jobs` (above) so a branch run that skipped it is still reused (#511).
+  # browser:
+  #   name: Browser tests
+  #   needs: [ci, changes]
+  #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.changes.outputs.browser == 'true' }}
+  #   runs-on: ubuntu-latest # EDIT: self-hosted → the browser class (CONVENTIONS.md §7, "Runner classes").
+  #   timeout-minutes: 30
+  #   steps:
+  #     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+  #       with:
+  #         persist-credentials: false
+  #     # EDIT: install, then your browser suite.
+  # e2e:
+  #   name: E2E tests
+  #   needs: [ci, changes]
+  #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.changes.outputs.e2e == 'true' }}
+  #   ... as above, with the e2e command.
 
   # ---------------------------------------------------------------------------
   # Migration round-trip — see the header for what each engine catches.

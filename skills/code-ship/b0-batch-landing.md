@@ -25,6 +25,11 @@ arrive), merge-clean against trunk — land through one command instead of one s
    ```sh
    colab ship --batch <b1>,<b2>[,…] --repo <repo>
    ```
+   **A member whose issue must stay open joins too** (#864): write it on the member,
+   `<b1>#refs=12+13` (with a hand-off, `<b1>#refs=12@<ref>`) — that member's `--refs 12,13`.
+   A branch that delivers only part of an issue does not go serial for that. Repeat the same
+   list on every call: a staged batch built with a different `#refs` is rebuilt, not landed.
+   The hold B2 asks for on a non-code leftover is the same as for a serial `--refs`.
    It re-reads each member's own ship gates, builds trunk + one squash commit per member on
    `ship-batch/<trunk-sha7>`, and pushes it. (A coordinator that wants the **next** batch
    tested while this one is still in CI adds `--onto ship-batch/<sha7>`: the batch is built on
@@ -47,7 +52,12 @@ arrive), merge-clean against trunk — land through one command instead of one s
      exactly as B1a records one; the batch ref stays for the next pass.
    - **`0` — landed.** Trunk fast-forwarded to the tested head; each member's claim, worktree,
      branch and 🚢 comment are handled as a serial ship handles them. Go to B2b for the
-     per-issue evidence (the 🚢 line already names the combined run).
+     per-issue evidence (the 🚢 line already names the combined run). When trunk moved since the
+     batch's base but gained **only docs** (#830), it is the same `0`: the tested batch is kept
+     and merged (`--no-ff`) onto the new tip, its evidence naming the tested commit and the docs
+     paths gained after it — nothing is rebuilt. (If its combined run is still in flight it is
+     kept and waits, exit `3`, not deleted; a non-doc path, a conflict, or a tree differing in
+     anything else rebuilds as before.)
    - **`4` — declined; nothing landed.** The last line is `→ SERIAL: colab ship --branch …` —
      ship those members one at a time from B0. If the reason was a **red combined run**, first
      classify it like any branch red (B1a, *Telling infra from finding*): `red:infra` → run the
@@ -60,6 +70,16 @@ arrive), merge-clean against trunk — land through one command instead of one s
    - **A split (`3`, `splitting (#557)`)** is a batch like any other: wait on its run and call
      again. A red half splits again; a green one lands. After it lands, step 0 gathers again —
      the held members are ready candidates like any other.
+   - **`3` with `does not land — … declared hold`** (#847) — a member's issue got a label the repo
+     lists under `holds:` after the batch was staged. The batch is discarded and nothing landed: run
+     the same command again, and the rebuild leaves the held member out. Never take the label off to
+     get it through; that is its owner's act. (If the line says an issue could not be read, the batch
+     is kept: run again once the tracker answers.)
+   - **`3` with `does not land — … needs-decision`** (#850) — a question opened on a member's issue,
+     closing or `Refs`, or on one a member's commit closes by keyword, after the batch was staged. The batch is discarded and nothing landed: run the
+     same command again, and the rebuild leaves that member out. Settle the question as
+     `colab decision` says, never by taking the label off. (If the line says an issue could not be
+     read, the batch is kept: run again once the tracker answers.)
    - **`3` with `⏸ BATCH-CHAINED`** (#605) — a batch built `--onto` another is green, but
      its parent has not landed yet. Wait on the parent (land it with its own command), then
      call again: once trunk's tip is the parent's head it lands with no second run. A red or

@@ -45,7 +45,7 @@
 //     log_dir: log
 //     gotchas_dir: docs/gotchas.d
 //     gotchas_file: docs/gotchas.md      # the curated, hand-maintained guide (optional)
-//     router_max_bytes: 40960            # 40 KB — same advisory ceiling audit.mjs uses (#64)
+//     router_max_bytes: 8192             # 8 KB — same advisory ceiling audit.mjs uses (#64)
 // Omitting the whole `docs_lint:` block is the common case; every default above
 // mirrors the plain-prose convention this handbook already states elsewhere.
 //
@@ -188,7 +188,7 @@ function buildConfig(repoRoot) {
     logDir: block.log_dir ?? "log",
     gotchasDir: block.gotchas_dir ?? "docs/gotchas.d",
     gotchasFile: block.gotchas_file ?? "docs/gotchas.md",
-    routerMaxBytes: Number(block.router_max_bytes ?? 40 * 1024) || 40 * 1024,
+    routerMaxBytes: Number(block.router_max_bytes ?? 8 * 1024) || 8 * 1024,
   };
 }
 

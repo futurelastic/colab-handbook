@@ -1,6 +1,6 @@
 ---
 name: release-rung
-description: "The MANUAL FALLBACK and explainer for ONE repo's release rung (CONVENTIONS.md §6). The driver is the release workflow (templates/release-auto.yml: `colab release cut --auto` on green trunk, `colab release finalize --auto` daily, publish in the same run); run this skill only when that workflow cannot run — not copied in yet, disabled, a runner outage, a failed run to finish, or a human asking what the rung is doing and why. Walks it from a coordinator session: decide whether a release is owed and at what bump, cut the -rc candidate through `colab release cut`, watch its test period, respect a human's release-hold veto, cut a new candidate when a regression lands, and take the final — tagged by `colab release finalize` where the rung row makes it automatic, handed to a human as one command where the final reaches production. No daemon: every run re-measures from git and GitHub, and the only stored state is the version's tracking issue. Never tags by hand, never a major, never removes release-hold. Trigger phrases: 'cut a release', 'is a release owed', 'release candidate', 'finalize the release', 'check the release', 'how is the candidate doing', 'is the test period over', 'tag the final'; and — when this session's last act was a release-rung pass — the re-ping forms 'again', 'check again', or a bare 'go'. Scoped to the repo the session runs in. Separate from code-ship, which never tags."
+description: "The manual fallback and explainer for ONE repo's release rung (CONVENTIONS.md §6), for when the release workflow cannot run: decide whether a release is owed and at what bump, cut the -rc candidate, watch its test period, respect a release-hold veto, take the final. Triggers: 'cut a release', 'is a release owed', 'release candidate', 'finalize the release'. Never tags by hand."
 ---
 
 # release-rung — trigger → bump → candidate → test period → final
@@ -106,11 +106,14 @@ and the release would never finalize.
 - **Reads the diff since the last final, not only its subjects**, for the breaking change the
   types don't reveal: a destructive schema change, a config-format change, an API contract
   change. A breaking change pre-1.0 ships as a minor. On a ≥1.0 repo it means **stop**: a
-  major is a human decision, so report what you found and cut nothing.
+  major is a human decision, so report what you found and cut nothing. The one `0.x` exception
+  is a live `release.first-stable` decision, whose recorded ruling sets the fixed step to
+  `v1.0.0` (its candidate still owes `MIGRATION.md`'s `v1.0.0` section when breaking).
 
 **Refuses:**
 - No bump owed (docs/chore only).
-- A major, in any form.
+- A major, in any form — except the `v1.0.0` candidate under a live `release.first-stable`
+  decision (`release-policy` passes; the final stays a person's go).
 - No final tag yet: the first version is a human's to choose.
 
 ## 2. Candidate — cut it, open its record, draft its notes
@@ -129,7 +132,8 @@ and the release would never finalize.
    - `switch-dependencies`
 2. Run `colab release finalize --json`. On a new version this opens the tracking issue and
    posts the candidate's "test period starts" event. Its `state` will be `testing` (or
-   `candidate-ready` on a human-final row, once everything else passes).
+   `candidate-ready` on a human-final row, or for a `v1.0.0` candidate on any route,
+   once everything else passes).
 3. Post the release-notes draft on the tracking issue, as one comment:
    - the output of `colab release-notes <last final>..<candidate>`;
    - the bump chosen and why;
@@ -150,8 +154,8 @@ and the release would never finalize.
 | `held` | Report who holds it and on which issue (the `release-hold` check names it). Stop. **Never remove the label, never comment asking for it to be removed.** A hold ends when a human lifts it. |
 | `needs-new-candidate` | A regression was fixed after the period began, or trunk went red during it. Once the fix is on main and trunk is green, go back to stage 2. `cut` issues `-rc.N+1` of the same version (or a new version if the bump changed), and its period starts afresh. If the fix is not on main yet, report the blocker and stop. |
 | `refused` | Report every failed required check. A later run may clear it (a trunk run re-run, an open regression closed). Nothing to force. |
-| `candidate-ready` | Stage 4, human branch. |
-| `finalized` | Stage 4, automatic branch. |
+| `candidate-ready` | Stage 4, human branch. For `v1.0.0` this is every route, automatic rows included — report the handoff command verbatim and stop. |
+| `finalized` | Stage 4, automatic branch (never a `v1.0.0` final, #869). |
 | `already-final` | Report it. The command has closed a stale tracking issue. |
 | `no-candidate` | Back to stage 1. |
 
@@ -163,6 +167,8 @@ names the candidate. It **never clears one**.
 
 **Automatic row** (`final: auto`, only `exposure: released` with `production: null` and
 `deploy: none`):
+- **A `v1.0.0` candidate is never automatic (#869):** `release finalize` stops at
+  `candidate-ready` and hands over the human command — follow the human row below.
 - **Does:** when stage 3 reads `finalized` in a `--dry` run, run `colab release finalize --json`
   for real. It re-checks everything at that moment. Then it tags an annotated `vX.Y.Z` on the
   candidate's commit, pushes it, and closes the tracking issue.
@@ -173,6 +179,9 @@ names the candidate. It **never clears one**.
   told and who could not be read. A run that died between the tag push and these comments is
   finished by the next run, which reads `already-final` and posts only what is missing.
 - **Then publish the GitHub Release:**
+  - `colab release finalize` publishes it itself, in the run that tags — marked latest, the grouped
+    release-notes summary, plus GitHub's own generated notes on GitHub (`--generate-notes`,
+    #803, #813).
   - A repo carrying `templates/release-tag.yml` publishes it on the tag push.
   - A repo carrying `templates/release-auto.yml` already published it in the run that tagged.
   - On the handbook itself, its own `release-auto.yml` publishes in the same run (#428);
@@ -186,17 +195,47 @@ narrowed it):
   verbatim, and stop. The command has already posted it on the tracking issue. Running it is
   the human's act. It requires the human flag and `--answered-by`, pins the exact candidate
   with `--tag`, and re-checks everything before tagging.
-- **Refuses:** everything past the handoff. Copy the command into the report, never into a
-  shell.
+- **The page comes from that same command, not a separate step.** In the run that tags the final
+  the command publishes the GitHub Release (or the forge's own release object), marked latest,
+  with notes built like an automatic final's — the grouped summary since the last final, plus
+  GitHub's own generated notes on GitHub (`--generate-notes`, #803, #813). A repo also carrying
+  `templates/release-tag.yml` may publish the page on the tag push first; an existing page is left
+  as it is, so nothing is raced or overwritten. No hand step publishes the page.
+- **Refuses:** everything past the handoff, except the owner's own card answer below. Copy the
+  command into the report, never into a shell.
+
+**One exception — the owner's own card answer (#805).** When the owner will not type the
+handoff, this session may raise a decision card instead and run the handoff itself, **only** on
+the owner's answer in that same session, choosing the release option for that exact candidate
+tag. Every part is required:
+
+- **Raised and answered in this session.** The session that runs the handoff holds the owner's
+  answer itself — a go relayed from another session, a chat line, or a comment on the tracking
+  issue does not count. The owner is at this session; a headless or scheduled run never takes
+  this door.
+- **That exact candidate tag.** The card names the repo and the candidate tag, and the chosen
+  option releases the candidate stage 2 cut. Any other answer — hold, ask again, no release —
+  closes the card, comments on the tracking issue, and changes nothing.
+- **`--answered-by` records the owner and the card id**, e.g. `--answered-by "<owner> (card <id>)"`.
+- **The card leads with what changed** since the previous final: the issues closed by commits
+  since that tag, one plain line each, `Change | Kind` with Kind `New` or `Fix` — every `New` row
+  before any `Fix` row, then internal work as one count row. It also states, in one plain line,
+  what waiting costs. It leaves out the sha, the gate state, the dates and the checks list unless
+  something is wrong.
+
+Without such a card answer, nothing changes: relay the handoff, stop.
 
 ## Never
 
 - `git tag` or a tag push by hand, for a candidate or a final. The commands are the only path.
 - Drive the rung by hand while the release workflow is alive — explain its state instead.
 - Post `Released in vX.Y.Z` on an issue by hand. `colab release finalize` posts it, once.
-- Set the human flag yourself, or finalize a human-final row on a human's behalf.
+- Set the human flag yourself, or finalize a human-final row on a human's behalf — the owner's
+  own decision-card answer in this same session (§4) is the one exception.
 - Remove `release-hold`, clear a `blocked_by` edge, or close a tracking issue by hand.
-- Cut a major, including the pre-1.0 → `1.0.0` step.
+- Cut a major — the one exception is cutting the `v1.0.0-rc.N` candidate while a recorded
+  `release.first-stable` decision is live; never record or revoke that decision, and never give
+  the `v1.0.0` final go yourself.
 - Cut a new candidate while the current one is `testing`.
 - Run as part of `code-ship`, `code-wrap` or `code-sweep`, or promote anything.
 
@@ -212,3 +251,9 @@ One block per run:
   where its Release was published, and which issues were told `Released in` it.
 
 A run that changed nothing since the last one says so in one line.
+
+## Full former `description:` — kept verbatim (#799)
+
+The front-matter `description:` is now the ≤400-byte trigger summary the loader reads (#799). The fuller text it used to carry is kept here verbatim, because the rule is move, never drop:
+
+> The MANUAL FALLBACK and explainer for ONE repo's release rung (CONVENTIONS.md §6). The driver is the release workflow (templates/release-auto.yml: `colab release cut --auto` on green trunk, `colab release finalize --auto` daily, publish in the same run); run this skill only when that workflow cannot run — not copied in yet, disabled, a runner outage, a failed run to finish, or a human asking what the rung is doing and why. Walks it from a coordinator session: decide whether a release is owed and at what bump, cut the -rc candidate through `colab release cut`, watch its test period, respect a human's release-hold veto, cut a new candidate when a regression lands, and take the final — tagged by `colab release finalize` where the rung row makes it automatic, handed to a human as one command where the final reaches production. No daemon: every run re-measures from git and GitHub, and the only stored state is the version's tracking issue. Never tags by hand, never a major, never removes release-hold. Trigger phrases: 'cut a release', 'is a release owed', 'release candidate', 'finalize the release', 'check the release', 'how is the candidate doing', 'is the test period over', 'tag the final'; and — when this session's last act was a release-rung pass — the re-ping forms 'again', 'check again', or a bare 'go'. Scoped to the repo the session runs in. Separate from code-ship, which never tags.

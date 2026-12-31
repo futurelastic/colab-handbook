@@ -478,3 +478,27 @@ for (const file of FILES) {
     }
   });
 }
+
+// #808: the light callers' path filter skips a browser/e2e job on a branch push that cannot affect it.
+// That skip must read neutral to the dedupe gate: the filtered jobs are named in `trunk-only-jobs`, so a
+// branch run that skipped them is still reused (the browser job then runs on the trunk push, flag set),
+// and a skip that is NOT named still refuses reuse — a filtered job nobody declared is not excused.
+test('#808: a cited run whose path-filtered browser/e2e jobs were skipped is reused when they are declared', { skip: !HAVE_JQ && 'jq not installed' }, () => {
+  const { run, cleanup } = makeRunner(guardScript(jobsOf(read(REUSABLE)).dedupe));
+  try {
+    const green = runObj(77, 'feat/x-1', 'bbb222', 'T1');
+    const jobs = [
+      { name: GUARD, conclusion: 'skipped' },
+      { name: 'ci / Build', conclusion: 'success' },
+      { name: 'Which browser jobs does this push touch?', conclusion: 'success' },
+      { name: 'Browser tests', conclusion: 'skipped' },
+      { name: 'E2E tests', conclusion: 'skipped' },
+    ];
+    const base = { list: [green], trees: { bbb222: 'T1' }, jobs: { 77: jobs } };
+    let r = run({ ...base, env: { TRUNK_ONLY_JOBS: 'Browser tests, E2E tests' } });
+    assert.deepStrictEqual(r.out, { tested: 'true', cited: 'https://github.com/o/r/actions/runs/77' });
+    r = run(base);
+    assert.strictEqual(r.out.tested, 'false');
+    assert.match(r.stdout, /Run 77 skipped Browser tests, E2E tests/);
+  } finally { cleanup(); }
+});

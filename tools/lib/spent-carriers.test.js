@@ -18,6 +18,14 @@ test('revertShape: the revert segment, sha first, the trailing run as issues', (
   assert.deepStrictEqual(revertShape('fix/revert-1234567-760'), { sha: '1234567', issues: [760] });
 });
 
+// #824 — reverting to the shared shape must not loosen the prepared-revert test: a bare
+// `revert-<sha>` names no issue, so it is still not a prepared revert.
+test('revertShape: a revert-<sha> with no issue run is not a prepared revert', () => {
+  for (const b of ['fix/revert-3b6fa56', 'fix/revert-1234567', 'ada/box-a/fix/revert-3b6fa56aa']) {
+    assert.strictEqual(revertShape(b), null, b);
+  }
+});
+
 test('revertShape: anything else is not a prepared revert', () => {
   for (const b of ['fix/revert-760', 'fix/revert-xyz1234-760', 'fix/revert-abc-760', 'fix/unrevert-3b6fa56-760',
     'revert/revert-3b6fa56-760', 'fix/revert-3b6fa56', 'claim/760', '', null]) {

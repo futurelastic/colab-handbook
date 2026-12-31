@@ -36,6 +36,55 @@ function Run([string]$mode, [string]$name, [string]$file, [string]$path, [string
   $text = ((& $obj $mode 2>&1) | Where-Object { "$_" -notmatch '^::add-mask::' } | Out-String)
   return @{ exit = $LASTEXITCODE; text = $text }
 }
+# run-all <mode> <name> <file> <path> [attempt] -> @{ exit; text } keeping the mask lines (#828)
+function RunAll([string]$mode, [string]$name, [string]$file, [string]$path, [string]$attempt = '1') {
+  $env:AS_NAME = $name; $env:AS_FILE = $file; $env:AS_PATH = $path; $env:GITHUB_RUN_ATTEMPT = $attempt
+  $env:GITHUB_OUTPUT = Join-Path $t 'out'
+  $text = ((& $obj $mode 2>&1) | Out-String)
+  return @{ exit = $LASTEXITCODE; text = $text }
+}
+function LineIndex([string]$text, [string]$needle, [bool]$exact = $false) {
+  $lines = $text -split "`r?`n"
+  for ($i = 0; $i -lt $lines.Length; $i++) {
+    if ($exact) {
+      if ($lines[$i] -eq $needle) { return $i }
+    } elseif ($lines[$i].IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $i }
+  }
+  return -1
+}
+# CheckMasks: a get against an unreachable endpoint fails after curl names the host; the URL,
+# host:port and host mask lines must all come before that first client output (#828).
+# A failure echoes the captured output with its add-mask lines defused: printed at the start of
+# a line they would register the test endpoint as a job secret in the runner's log.
+function MaskText([string]$text) {
+  $lines = @()
+  foreach ($line in ($text -split "`r?`n")) {
+    if ($line.StartsWith('::add-mask::')) { $lines += '[add-mask line]' } else { $lines += $line }
+  }
+  return ($lines -join "`n")
+}
+function CheckMasks([string]$label, [string]$endpoint, [string]$hostPort, [string]$hostOnly) {
+  $saved = [Environment]::GetEnvironmentVariable('AS_ENDPOINT')
+  $env:AS_ENDPOINT = $endpoint
+  $r = RunAll 'get' 'handoff' 'handoff.bin' (Join-Path $t ("got/mask-$label.bin"))
+  $env:AS_ENDPOINT = $saved
+  if ($r.exit -eq 0) { Fail "$label`: a get from an unreachable store must fail: $(MaskText $r.text)" }
+  $first = LineIndex $r.text 'curl exit' $false
+  if ($first -lt 0) { Fail "$label`: no curl error in the output: $(MaskText $r.text)" }
+  $masks = @(
+    ('::add-mask::' + $endpoint),
+    ('::add-mask::' + $endpoint.TrimEnd('/')),
+    ('::add-mask::' + $hostPort),
+    ('::add-mask::' + $hostOnly)
+  )
+  $unique = @()
+  foreach ($m in $masks) { if ($unique -notcontains $m) { $unique += $m } }
+  foreach ($m in $unique) {
+    $at = LineIndex $r.text $m $true
+    if ($at -lt 0) { Fail "$label`: missing mask line '$m': $(MaskText $r.text)" }
+    if ($at -ge $first) { Fail "$label`: mask line '$m' came after the client's output: $(MaskText $r.text)" }
+  }
+}
 function Bytes([string]$p) { return [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)) }
 
 $src = Join-Path $t 'handoff.bin'
@@ -84,6 +133,15 @@ if ($env:AS_EXPECT_REGION_CHECK -eq 'true') {
   $env:AS_REGION = $keep['AS_REGION']
   if ($r.exit -eq 0 -or $r.text -notmatch 'HTTP 400 ') { Fail "a wrong region must fail with the store's error: $($r.text)" }
 }
+
+# Mask lines precede the client's first output for a host that does not resolve and one that
+# refuses the connection (#828).
+CheckMasks 'no-dns' 'http://no-such-store.invalid:8333/' 'no-such-store.invalid:8333' 'no-such-store.invalid'
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$closedPort = $listener.LocalEndpoint.Port
+$listener.Stop()
+CheckMasks 'refused' "http://127.0.0.1:$closedPort/" "127.0.0.1:$closedPort" '127.0.0.1'
 
 $r = Run 'put' 'dir' '' $t
 if ($r.exit -eq 0 -or $r.text -notmatch 'is not a file') { Fail "put must refuse a directory: $($r.text)" }

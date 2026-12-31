@@ -73,13 +73,17 @@ print(sorted(k for k,v in s.get("claims",{}).items() if os.path.realpath(v["repo
       sorted(n for n,w in s.get("worktrees",{}).items() if os.path.realpath(w["repo"])==r))' "$REPO"
 
 OPEN=$(printf '%s\n' "$OUT2" | grep '^I ' | awk '{print $2}' | sort -u)   # open issue numbers, free — already in hand from input 2
+OPENF="$GITDIR/.triage-open.tmp"                                   # same $GITDIR scratch pattern §3's net uses
+printf '%s\n' "$OPEN" > "$OPENF"
 git for-each-ref 'refs/remotes/origin/**' --format='%(refname) %(objectname)' \
   | awk '{n=$1; sub("refs/remotes/origin/","",n); print n, $2}' \
   | grep -vE '^(HEAD|<trunk>|dependabot/)' > "$GITDIR/.triage-branches.tmp"
 MATCHED=""
 while read -r NAME SHA; do
-  NUM=$(printf '%s' "$NAME" | grep -oE '[0-9]+$') || continue      # trailing number run — same convention §3 writes, §5.1 reads
-  printf '%s\n' "$OPEN" | grep -qx "$NUM" || continue               # only branches carrying an OPEN issue number
+  # the WHOLE trailing number run, any of whose numbers open — §3's extraction, itself `code-ship` B1b's, never a fresh one (#815)
+  HITS=$(printf '%s' "$NAME" | grep -oE '(-[0-9]+)+$' | tr -- '-' '\n' \
+         | grep -E '^[0-9]+$' | sort -u | grep -xFf "$OPENF" | wc -l | tr -d ' ')
+  [ "${HITS:-0}" -gt 0 ] || continue     # only branches carrying an OPEN issue number in their trailing run
   AHEAD=0
   [ "$(git rev-list --count "origin/<trunk>..origin/$NAME")" -gt 0 ] && AHEAD=1
   MATCHED="$MATCHED
@@ -90,7 +94,7 @@ MATCHEDCOUNT=$(printf '%s\n' "$MATCHED" | grep -c '^B ')
 echo "B5 $TOTALREFS $MATCHEDCOUNT"                                 # ← the read's own receipt — empty match is a legitimate state, not a failed one
 printf '%s\n' "$(printf '%s\n' "$MATCHED" | grep '^B ' | sort)" \
   | shasum -a 256 | cut -c1-16                                     # 5. session-branch digest (local, 0 calls)
-rm -f "$GITDIR/.triage-branches.tmp"
+rm -f "$GITDIR/.triage-branches.tmp" "$OPENF"
 ```
 
 All five equal to the stored run, **and no pending wake is now met, and trunk is not red

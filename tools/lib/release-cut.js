@@ -53,7 +53,8 @@
  * same closed vocabulary:
  *
  *   spacing              --auto only — finals at least release.final-spacing apart; inside the window
- *                        the run is a NO-OP, and the first run after it tags main's head
+ *                        the run is a NO-OP, and the first run after it tags main's head (`heldUntil` names that
+ *                        moment when nothing else refuses, #849)
  *   already-final        replaces already-candidate — a head already carrying a final is a NO-OP
  *   final-grant          the operator's recorded decision still resolves (release-policy.js
  *                        finalGrantVerdict — the #441 reader, unchanged)
@@ -79,7 +80,10 @@ const { stripCode } = require('./instruction-file');
 const verifyRuns = require('./verify-runs');
 
 const VERSION_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const CANDIDATE_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.([1-9][0-9]*)$/;
 const BUMPS = Object.freeze(['patch', 'minor']);
+// #869: the version a live `release.first-stable` decision takes 0.x to.
+const FIRST_STABLE = 'v1.0.0';
 
 /**
  * The branch a candidate is cut on and a final is tagged on — `main`, whatever `trunk:` says (§6:
@@ -148,7 +152,40 @@ function parseVersion(tag) {
   return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]) } : null;
 }
 
+/** `vX.Y.Z-rc.N` -> { major, minor, patch, rc }, or null for anything else. */
+function parseCandidate(tag) {
+  const m = CANDIDATE_RE.exec(String(tag || ''));
+  return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), rc: Number(m[4]) } : null;
+}
+
 function formatVersion(v) { return `v${v.major}.${v.minor}.${v.patch}`; }
+
+function compareCore(a, b) { return (a.major - b.major) || (a.minor - b.minor) || (a.patch - b.patch); }
+
+function compareCandidate(a, b) { return compareCore(a, b) || (a.rc - b.rc); }
+
+/**
+ * #867: the base for the documentation-only question — NOT for the version, bump signals or notes,
+ * which stay measured from `lastFinal`. The newest candidate on the push remote that is newer than
+ * the last final and that the cut commit contains; otherwise the last final.
+ *
+ *   lastFinal    the final release tag
+ *   candidates   release tag names (the cut passes only the push remote's)
+ *   isAncestor   (tag) => whether that tag's commit is an ancestor of the commit being cut
+ */
+function docsOnlyBase({ lastFinal, candidates, isAncestor }) {
+  if (!lastFinal) return null;
+  const last = parseVersion(lastFinal);
+  if (!last) return lastFinal;
+  let best = null;
+  for (const name of candidates || []) {
+    const c = parseCandidate(name);
+    if (!c || compareCore(c, last) <= 0) continue;
+    if (!isAncestor || !isAncestor(name)) continue;
+    if (!best || compareCandidate(c, best.c) > 0) best = { name, c };
+  }
+  return best ? best.name : lastFinal;
+}
 
 function escapeRe(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
@@ -165,24 +202,82 @@ function nextCandidateNumber(tags, version) {
 }
 
 /**
+ * #869: the owner's recorded decision to take 0.x to v1.0.0.
+ *
+ * `firstStable` is the fact the caller built: null when `release.first-stable` is absent, else
+ * `{ issue, ...firstStableVerdict() }` — { ok, version, ruledBy, detail, unread? }.
+ * `breaking` is the list of breaking signals found since `lastFinal` (empty = none).
+ * `migration` is a function (version) => parseMigrationSection result, or a result — asked only
+ * when a breaking signal exists. `checked` are the signal lines the tag message lists when none did.
+ *
+ * Returns:
+ *   null                                   — key absent: compute as before
+ *   { spent: true, note }                  — a final at or above 1.0 exists: not applied, compute as before
+ *   { ok: false, detail, unread?, ... }    — refused (standing unless `unread`): never a 0.x fallback
+ *   { ok: true, version: 'v1.0.0', … }     — the decision sets the version
+ */
+function decideFirstStable({ lastFinal, tags, firstStable, breaking = [], migration = null, checked = [] }) {
+  if (!firstStable) return null;
+  const list = tags || [];
+  const higher = list.map((t) => ({ t, v: parseVersion(t) })).find((x) => x.v && x.v.major >= 1);
+  const last = parseVersion(lastFinal);
+  if ((last && last.major >= 1) || higher) {
+    return { spent: true, note: `release.first-stable #${firstStable.issue} is not applied — ${higher ? higher.t : lastFinal} is a final at or above 1.0, so the decision is spent` };
+  }
+  const issueN = firstStable.issue;
+  if (firstStable.unread) {
+    return { ok: false, unread: true, detail: `${lastFinal} -> ${FIRST_STABLE} refused: ${firstStable.detail}. An unread decision is retried; the version is never computed as 0.x while release.first-stable: #${issueN} is declared` };
+  }
+  if (!firstStable.ok) {
+    return { ok: false, detail: `${lastFinal} -> ${FIRST_STABLE} refused: ${firstStable.detail}. The version is never computed as 0.x while release.first-stable: #${issueN} is declared — delete the key to compute the version as before` };
+  }
+  if (firstStable.version && firstStable.version !== FIRST_STABLE) {
+    return { ok: false, detail: `${lastFinal} -> ${FIRST_STABLE} refused: the decision names ${firstStable.version}, not ${FIRST_STABLE}` };
+  }
+  const brk = Array.isArray(breaking) ? breaking : [];
+  let mig = null;
+  if (brk.length) {
+    mig = typeof migration === 'function' ? migration(FIRST_STABLE) : (migration || null);
+    if (!mig || !mig.ok) {
+      return {
+        ok: false, bump: 'major', migration: mig,
+        detail: `${lastFinal} -> ${FIRST_STABLE} is the owner's recorded first stable version (determined by release.first-stable #${issueN}), but a breaking change was found (${brk.join('; ')}), refused: ${mig ? mig.detail : `no migration section read for ${FIRST_STABLE}`}`,
+      };
+    }
+  } else {
+    mig = { ok: true, none: true, checked: checked || [], detail: `no breaking change found since ${lastFinal}` };
+  }
+  const why = `the owner's recorded decision — release.first-stable #${issueN}${firstStable.ruledBy ? `, ruled by ${firstStable.ruledBy}` : ''}`;
+  return {
+    ok: true,
+    detail: `${lastFinal} -> ${FIRST_STABLE} (major, first stable version: ${why})`,
+    version: FIRST_STABLE, bump: 'major', why, overridden: null, migration: mig,
+    firstStable: { issue: issueN, ruledBy: firstStable.ruledBy || null },
+  };
+}
+
+/**
  * Which version the candidate is for.
  *
  *   lastFinal   the nearest final tag on main (release-tag.js — candidates skipped), or null
  *   suggestion  release-status's `semverSuggestion` shape: { bump: 'major'|'minor'|'patch'|null, why }
  *   override    { bump, reason } from --bump/--reason, either may be absent
  *   tags        every tag name in the repo, to refuse a version that is already final
+ *   firstStable #869 — the first-stable fact (decideFirstStable), or null
+ *   migration   #869 — (version) => parseMigrationSection result, asked for a decided v1.0.0 with a break
  *
- * Returns { ok, detail, version?, bump?, why?, overridden? }. Refusal order is deliberate: a request
- * for a major is refused before anything is read about the commits, because no fact changes it.
+ * Returns { ok, detail, version?, bump?, why?, overridden?, firstStable? }. Refusal order is
+ * deliberate: a request for a major is refused before anything is read about the commits, because
+ * no fact changes it.
  */
-function decideVersion({ lastFinal, suggestion, override, tags }) {
+function decideVersion({ lastFinal, suggestion, override, tags, firstStable = null, migration = null, breaking = null, checked = null }) {
   const o = override || {};
   const s = suggestion || { bump: null, why: 'no suggestion' };
   const refuse = (detail) => ({ ok: false, detail });
 
   if (o.bump !== undefined && o.bump !== null) {
     if (o.bump === 'major') {
-      return refuse('--bump major refused: a major — including the pre-1.0 -> 1.0.0 step — is a human decision (CONVENTIONS.md §6, Versioning); no flag lets an agent cut one');
+      return refuse('--bump major refused: a major — including the pre-1.0 -> 1.0.0 step — is a human decision (CONVENTIONS.md §6, Versioning); no flag lets an agent cut one. To take v1.0.0, the owner records the decision (First stable version: v1.0.0) and names it in release.first-stable: <N>');
     }
     if (!BUMPS.includes(o.bump)) return refuse(`--bump ${JSON.stringify(o.bump)} is not patch or minor`);
     if (!o.reason || !String(o.reason).trim()) {
@@ -194,12 +289,31 @@ function decideVersion({ lastFinal, suggestion, override, tags }) {
   const last = parseVersion(lastFinal);
   if (!last) return refuse(`the last release tag ${lastFinal} is not vX.Y.Z — cannot compute a bump from it`);
 
+  let spentNote = null;
+  if (firstStable) {
+    const fsCheck = decideFirstStable({
+      lastFinal, tags, firstStable,
+      breaking: Array.isArray(breaking) ? breaking : (s.bump === 'major' ? [s.why || 'a breaking change'] : []),
+      migration,
+      checked: Array.isArray(checked) ? checked : [s.bump ? `release status: ${s.bump}${s.why ? ` — ${s.why}` : ''}` : 'release status: no bump computed'],
+    });
+    if (fsCheck && fsCheck.spent) spentNote = fsCheck.note;
+    else if (fsCheck) {
+      if (!fsCheck.ok) return fsCheck;
+      if (o.bump !== undefined && o.bump !== null) {
+        return refuse(`--bump ${o.bump} refused: the owner's recorded decision (release.first-stable #${firstStable.issue}) sets ${FIRST_STABLE} — a bump flag has no say over a decided first stable version`);
+      }
+      return fsCheck;
+    }
+  }
+  const note = (v) => (spentNote && v && v.detail ? { ...v, detail: `${v.detail} — ${spentNote}` } : v);
+
   let computed = s.bump || null;
   let why = s.why || '';
   if (computed === 'major') {
     if (last.major > 0) {
-      return refuse(`a breaking change since ${lastFinal} (${why}) on a >=1.0 repo — ${last.major + 1}.0.0 is a human decision, so nothing is cut (CONVENTIONS.md §6). ` +
-        'If the change is not in fact breaking, a human says so; --bump does not override a detected breaking change');
+      return note(refuse(`a breaking change since ${lastFinal} (${why}) on a >=1.0 repo — ${last.major + 1}.0.0 is a human decision, so nothing is cut (CONVENTIONS.md §6). ` +
+        'If the change is not in fact breaking, a human says so; --bump does not override a detected breaking change'));
     }
     computed = 'minor';
     why = `${why}; pre-1.0, a breaking change ships as a minor (SemVer §4, CONVENTIONS.md §6)`;
@@ -207,7 +321,7 @@ function decideVersion({ lastFinal, suggestion, override, tags }) {
 
   const bump = o.bump || computed;
   if (!bump) {
-    return refuse(`${why || 'no bump computed'} — nothing to cut. If a release is owed anyway, pass --bump patch|minor --reason "<why>"`);
+    return note(refuse(`${why || 'no bump computed'} — nothing to cut. If a release is owed anyway, pass --bump patch|minor --reason "<why>"`));
   }
 
   const next = bump === 'minor'
@@ -215,16 +329,16 @@ function decideVersion({ lastFinal, suggestion, override, tags }) {
     : { major: last.major, minor: last.minor, patch: last.patch + 1 };
   // Unreachable through the arithmetic above — kept so a future edit that lets a major through
   // fails here, loudly, rather than tagging one.
-  if (next.major !== last.major) return refuse(`${formatVersion(next)} changes the major version — a human decision`);
+  if (next.major !== last.major) return note(refuse(`${formatVersion(next)} changes the major version — a human decision`));
 
   const version = formatVersion(next);
-  if ((tags || []).includes(version)) return refuse(`${version} is already a final tag — a candidate for a released version is meaningless`);
+  if ((tags || []).includes(version)) return note(refuse(`${version} is already a final tag — a candidate for a released version is meaningless`));
 
   const overridden = o.bump && o.bump !== computed ? { from: computed, to: o.bump, reason: String(o.reason).trim() } : null;
   const detail = overridden
     ? `${lastFinal} -> ${version} (${bump}, overridden from ${computed || 'no bump'}: ${overridden.reason})`
     : `${lastFinal} -> ${version} (${bump}: ${why})`;
-  return { ok: true, detail, version, bump, why, overridden };
+  return note({ ok: true, detail, version, bump, why, overridden });
 }
 
 // ---- --auto: the computed bump (#422) ---------------------------------------------------------
@@ -411,14 +525,39 @@ function parseMigrationSection(text, version) {
  *   migration  (version) => parseMigrationSection result — asked only when the bump is a major
  * Returns decideVersion's shape plus { signals, migration }.
  */
-function decideAutoVersion({ lastFinal, signals, migration, tags }) {
+/**
+ * #867: the range from the newest release tag the cut contains is documentation only — the release
+ * workflow cuts nothing. `range.base` names that tag (the newest candidate newer than the last final
+ * and an ancestor of the cut commit, else the last final). The next change that is not documentation
+ * cuts as usual, and the release notes include the documentation commits.
+ */
+function docsOnlyRangeVerdict(lastFinal, range) {
+  const base = (range && range.base) || lastFinal;
+  return {
+    ok: false, nothing: true, docsOnly: true, base,
+    detail: `documentation-only range — ${range.reason} since ${base}: nothing is cut, and the next change that is not documentation cuts as usual`,
+  };
+}
+
+function decideAutoVersion({ lastFinal, signals, migration, tags, docsOnly = null, firstStable = null }) {
   const refuse = (detail, extra = {}) => ({ ok: false, detail, ...extra });
   const s = signals || { total: 0, breaking: [], minor: [], patch: [], unread: [] };
-  if (s.unread && s.unread.length) return refuse(`a bump signal could not be read — fail closed: ${s.unread.join('; ')}`, { unread: true });
   if (!lastFinal) return refuse('no final release tag (vX.Y.Z) on main yet — the first version is a human decision, not a computed bump');
+  if (docsOnly && docsOnly.docsOnly) return docsOnlyRangeVerdict(lastFinal, docsOnly);
+  if (s.unread && s.unread.length) return refuse(`a bump signal could not be read — fail closed: ${s.unread.join('; ')}`, { unread: true });
   const last = parseVersion(lastFinal);
   if (!last) return refuse(`the last release tag ${lastFinal} is not vX.Y.Z — cannot compute a bump from it`);
   if (!s.total && !s.breaking.length && !s.minor.length) return refuse(`nothing merged since ${lastFinal} — nothing to cut`, { nothing: true });
+
+  let spentNote = null;
+  if (firstStable) {
+    const fsCheck = decideFirstStable({
+      lastFinal, tags, firstStable, breaking: s.breaking, migration, checked: s.lines || [],
+    });
+    if (fsCheck && fsCheck.spent) spentNote = fsCheck.note;
+    else if (fsCheck) return fsCheck;
+  }
+  const note = (v) => (spentNote && v && v.detail ? { ...v, detail: `${v.detail} — ${spentNote}` } : v);
 
   let bump; let why;
   if (s.breaking.length) {
@@ -435,11 +574,11 @@ function decideAutoVersion({ lastFinal, signals, migration, tags }) {
   if (bump === 'major') {
     mig = typeof migration === 'function' ? migration(version) : (migration || null);
     if (!mig || !mig.ok) {
-      return refuse(`${lastFinal} -> ${version} is a major (${why}), refused: ${mig ? mig.detail : `no migration section read for ${version}`}`, { bump, migration: mig });
+      return note(refuse(`${lastFinal} -> ${version} is a major (${why}), refused: ${mig ? mig.detail : `no migration section read for ${version}`}`, { bump, migration: mig }));
     }
   }
-  if ((tags || []).includes(version)) return refuse(`${version} is already a final tag — a candidate for a released version is meaningless`);
-  return { ok: true, detail: `${lastFinal} -> ${version} (${bump}, computed: ${why})`, version, bump, why, overridden: null, migration: mig };
+  if ((tags || []).includes(version)) return note(refuse(`${version} is already a final tag — a candidate for a released version is meaningless`));
+  return note({ ok: true, detail: `${lastFinal} -> ${version} (${bump}, computed: ${why})`, version, bump, why, overridden: null, migration: mig });
 }
 
 // ---- #590: library-fast — the version the manifest already says ------------------------------
@@ -455,7 +594,7 @@ function decideAutoVersion({ lastFinal, signals, migration, tags }) {
  * under --auto) and `fallback` (no manifest declares a version: the caller computes the bump as on
  * version-source: tag).
  */
-function decideManifestVersion({ lastFinal, manifests, tags, breaking, migration }) {
+function decideManifestVersion({ lastFinal, manifests, tags, breaking, migration, firstStable = null, checked = [] }) {
   const refuse = (detail, extra = {}) => ({ ok: false, detail, ...extra });
   if (!lastFinal) return refuse('no final release tag (vX.Y.Z) on main yet — the first version is a human decision, not a computed bump');
   const last = parseVersion(lastFinal);
@@ -475,28 +614,44 @@ function decideManifestVersion({ lastFinal, manifests, tags, breaking, migration
   if (cmp(v, last) === 0) {
     return refuse(`${where} still says ${values[0]}, the last final ${lastFinal} — nothing to release until a merge bumps it (route library-fast, release.version-source: manifest)`, { nothing: true });
   }
-  if (cmp(v, last) < 0) return refuse(`${where} says ${values[0]}, below the last final ${lastFinal} — the manifest moved backwards`);
-  if ((tags || []).includes(version)) return refuse(`${version} is already a final tag`);
+  const brk = breaking || [];
+  let spentNote = null;
+  if (firstStable) {
+    const fsCheck = decideFirstStable({
+      lastFinal, tags, firstStable, breaking: brk, migration, checked,
+    });
+    if (fsCheck && fsCheck.spent) spentNote = fsCheck.note;
+    else if (fsCheck) {
+      if (!fsCheck.ok) return fsCheck;
+      if (version !== FIRST_STABLE) {
+        return refuse(`${where} says ${values[0]} — the owner's recorded decision (release.first-stable #${firstStable.issue}) sets the first stable version ${FIRST_STABLE}: set the manifest to 1.0.0, or delete release.first-stable to keep the computed version`, { bump: 'major' });
+      }
+      return fsCheck;
+    }
+  }
+  const note = (x) => (spentNote && x && x.detail ? { ...x, detail: `${x.detail} — ${spentNote}` } : x);
+
+  if (cmp(v, last) < 0) return note(refuse(`${where} says ${values[0]}, below the last final ${lastFinal} — the manifest moved backwards`));
+  if ((tags || []).includes(version)) return note(refuse(`${version} is already a final tag`));
 
   const bump = v.major !== last.major ? 'major' : v.minor !== last.minor ? 'minor' : 'patch';
-  const brk = breaking || [];
   let mig = null;
   if (bump === 'major') {
     if (last.major === 0) {
-      return refuse(`${where} says ${values[0]} — the step from 0.x to ${version} is a human decision (CONVENTIONS.md §6, Versioning): tag it by hand, and later finals follow the manifest`, { bump });
+      return note(refuse(`${where} says ${values[0]} — the step from 0.x to ${version} is a human decision (CONVENTIONS.md §6, Versioning): to take v1.0.0, the owner records the decision (First stable version: v1.0.0) and names it in release.first-stable: <N>; later finals follow the manifest`, { bump }));
     }
     mig = typeof migration === 'function' ? migration(version) : (migration || null);
     if (!mig || !mig.ok) {
-      return refuse(`${lastFinal} -> ${version} is a major, refused: ${mig ? mig.detail : `no migration section read for ${version}`}`, { bump, migration: mig });
+      return note(refuse(`${lastFinal} -> ${version} is a major, refused: ${mig ? mig.detail : `no migration section read for ${version}`}`, { bump, migration: mig }));
     }
   } else if (brk.length) {
     const owed = last.major === 0 ? 'minor' : 'major';
     if (owed === 'major' || bump === 'patch') {
-      return refuse(`a breaking change since ${lastFinal} (${brk.join('; ')}) but ${where} only bumps to ${values[0]} (a ${bump}) — a break needs a ${owed}. Bump the manifest on trunk, or show the change is not breaking`, { bump });
+      return note(refuse(`a breaking change since ${lastFinal} (${brk.join('; ')}) but ${where} only bumps to ${values[0]} (a ${bump}) — a break needs a ${owed}. Bump the manifest on trunk, or show the change is not breaking`, { bump }));
     }
   }
   const why = `${where} says ${values[0]}${brk.length ? ` (breaking since ${lastFinal}: ${brk.join('; ')})` : ''}`;
-  return { ok: true, detail: `${lastFinal} -> ${version} (${bump}, from the manifest: ${why})`, version, bump, why, overridden: null, migration: mig };
+  return note({ ok: true, detail: `${lastFinal} -> ${version} (${bump}, from the manifest: ${why})`, version, bump, why, overridden: null, migration: mig });
 }
 
 // ---- --auto: cadence (#422) ------------------------------------------------------------------
@@ -588,11 +743,12 @@ function migrationHandoff(tracking, version) {
 // ---- #443: the newest candidate names trunk's head -------------------------------------------
 
 /** Events that run DOWNSTREAM of the suite (the release workflow itself) — never part of "head is green". */
-const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_dispatch']);
+const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_dispatch', 'repository_dispatch']); // #849: the spacing wait
 
 /**
- * #443's guarantee, read back: once main's head is green, the newest candidate names it. `colab
- * release-status` flags a head that has been green for longer than one CI cycle and carries no tag.
+ * #443's guarantee, read back: once main's head is green, the newest candidate names the newest
+ * commit that is not documentation only. `colab release-status` flags a head that has been green for
+ * longer than one CI cycle and carries no tag.
  *
  *   candidatesAuto   the effective policy says candidates: auto (else nothing is owed: 'off')
  *   sha              main's head
@@ -602,6 +758,8 @@ const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_d
  *                    updatedAt}; null when the read failed
  *   promotion        on `trunk:` other than main, measurePromotion's verdict — a head that is not a
  *                    promotion is cut by hand, never by --auto, so it is not flagged (null elsewhere)
+ *   docsOnly         #867 — the shared range verdict: when its range from the newest release tag the
+ *                    head contains is documentation only, nothing is owed for documentation
  *   now              ISO timestamp (the module stays clock-free)
  *
  * "One CI cycle" is measured, not configured: the longest suite run at this sha (updatedAt -
@@ -609,13 +767,15 @@ const DOWNSTREAM_EVENTS = Object.freeze(['workflow_run', 'schedule', 'workflow_d
  * whole suite-duration after it went green is one the release run did not tag.
  *
  * Returns { state, flag, detail, greenAt, cycleMs } — state is one of: off · named · nothing-owed ·
- * no-final · not-promotion · unread · not-green · pending · untagged. `untagged` and `no-final` flag.
+ * no-final · docs-only · not-promotion · unread · not-green · pending · untagged. `untagged` and
+ * `no-final` flag; `docs-only` does not — a documentation-only landing after a final or candidate is
+ * left untagged on purpose.
  *
  * `no-final` (#467): candidates are automatic but there is no final tag to compute a bump from, so
  * `release cut --auto` refuses on every run, forever, until a human tags the first version. That is a
  * stall, not "nothing owed" — reading it as nothing-owed is how a repo sat green for days with no tag.
  */
-function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, promotion, now }) {
+function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, promotion, docsOnly = null, now }) {
   const at = `main@${String(sha || '').slice(0, 7)}`;
   const out = (state, detail, extra = {}) => ({ state, flag: state === 'untagged' || state === 'no-final', detail, greenAt: null, cycleMs: null, ...extra });
   if (!candidatesAuto) return out('off', 'candidates are not automatic here — nothing names the head by itself');
@@ -624,6 +784,9 @@ function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, prom
   if (owed === 0) return out('nothing-owed', `nothing merged on main since the last final — no candidate is owed`);
   if (owed === null || owed === undefined) {
     return out('no-final', 'no final tag yet — `release cut --auto` refuses every run until a human tags the first version (CONVENTIONS.md §6, Versioning); release stalled');
+  }
+  if (docsOnly && docsOnly.docsOnly) {
+    return out('docs-only', `${at} is documentation only since ${docsOnly.base || 'the last final'} — nothing is owed for documentation, and no candidate is cut until a change that is not documentation`, { base: docsOnly.base || null });
   }
   if (promotion && !promotion.ok) return out('not-promotion', `${at} is not a promotion of trunk — --auto never cuts it (${promotion.detail})`);
   if (!Array.isArray(runs)) return out('unread', `gh run list failed — cannot tell whether ${at} is green`);
@@ -657,9 +820,15 @@ function prereleaseArgs(tag, notesFile) {
   return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--prerelease', '--latest=false'];
 }
 
-/** #446: a deploy-tag-fast final's GitHub Release — a full release, marked latest. */
+/**
+ * #446: a deploy-tag-fast final's GitHub Release — a full release, marked latest.
+ * #813: `--generate-notes` too, so a final the command publishes carries GitHub's own generated
+ * notes below our grouped summary — the same body `release-auto.yml`/`release-tag.yml` produce for
+ * an automatic final (both pass it alongside their notes file). Without it a human-final row's page
+ * (a person's tag, `final: human`) was the only one with no generated section.
+ */
 function finalReleaseArgs(tag, notesFile) {
-  return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--latest'];
+  return ['release', 'create', tag, '--verify-tag', '--title', tag, '--notes-file', notesFile, '--generate-notes', '--latest'];
 }
 
 /**
@@ -1493,20 +1662,36 @@ function decide(facts) {
   if (trig.length) add('prerelease-trigger', false, `a deploy would fire on a candidate tag: ${trig.map((t) => t.text).join('; ')}`);
   else add('prerelease-trigger', true, 'no deploy workflow fires on a pre-release tag');
 
+  // #869: a hand cut with a recorded first stable version reads the same bump signals --auto uses
+  // (guards, exports, switches) so a breaking change the commit sumaries miss still finds MIGRATION.md.
+  const fsSig = f.firstStableSignals || null;
   const computed = () => (f.auto
-    ? decideAutoVersion({ lastFinal: f.lastFinal, signals: f.auto.signals, migration: f.auto.migration, tags: f.tags })
-    : decideVersion({ lastFinal: f.lastFinal, suggestion: f.suggestion, override: f.override, tags: f.tags }));
+    ? decideAutoVersion({ lastFinal: f.lastFinal, signals: f.auto.signals, migration: f.auto.migration, tags: f.tags, docsOnly: f.auto.docsOnly || null, firstStable: f.firstStable || null })
+    : (fsSig && fsSig.unread && fsSig.unread.length
+      ? { ok: false, unread: true, detail: `a bump signal could not be read — fail closed: ${fsSig.unread.join('; ')}` }
+      : decideVersion({
+        lastFinal: f.lastFinal, suggestion: f.suggestion, override: f.override, tags: f.tags,
+        firstStable: f.firstStable || null, migration: f.migration || null,
+        breaking: fsSig ? (fsSig.breaking || []) : null, checked: fsSig ? (fsSig.lines || []) : null,
+      })));
+  const docsRange = f.auto && f.auto.docsOnly && f.auto.docsOnly.docsOnly ? f.auto.docsOnly : null;
   let v;
-  if (library && versionSourceOf(p) === 'manifest') {
+  if (docsRange) {
+    // #867: a documentation-only range cuts nothing on EVERY route — the manifest route and the
+    // deploy/final routes too, where a manifest or route would otherwise compute a version.
+    v = docsOnlyRangeVerdict(f.lastFinal, docsRange);
+  } else if (library && versionSourceOf(p) === 'manifest') {
     // #590: the manifest is the version; the signals only decide whether it under-declares a break.
     if (f.override && f.override.bump) v = { ok: false, detail: `--bump ${f.override.bump} has nothing to override — on route library-fast with release.version-source: manifest the version is the manifest's; bump it on trunk` };
     else {
-      const sig = f.auto ? (f.auto.signals || {}) : null;
+      const sig = f.auto ? (f.auto.signals || {}) : fsSig;
       if (sig && sig.unread && sig.unread.length) v = { ok: false, unread: true, detail: `a bump signal could not be read — fail closed: ${sig.unread.join('; ')}` };
       else {
         const breaking = sig ? (sig.breaking || [])
           : (f.suggestion && f.suggestion.bump === 'major' ? [f.suggestion.why || 'a breaking change'] : []);
-        v = decideManifestVersion({ lastFinal: f.lastFinal, manifests: f.manifests, tags: f.tags, breaking, migration: f.auto ? f.auto.migration : f.migration });
+        const checked = sig ? (sig.lines || [])
+          : [f.suggestion && f.suggestion.bump === 'major' ? `release status: major — ${f.suggestion.why || 'a breaking change'}` : 'commits: no commit marked breaking'];
+        v = decideManifestVersion({ lastFinal: f.lastFinal, manifests: f.manifests, tags: f.tags, breaking, migration: f.auto ? f.auto.migration : f.migration, firstStable: f.firstStable || null, checked });
         if (v.fallback) v = computed();
       }
     }
@@ -1515,12 +1700,16 @@ function decide(facts) {
   // "Nothing merged since the last final" is a no-op for the release workflow, not a failure.
   if (f.auto && v.nothing) noop = true;
 
+  // #869: on route library-fast a decided first stable version is a CANDIDATE like any other — the
+  // final v1.0.0 still needs its own human go, so `final` is false and the candidate branch is taken.
+  const firstStableCandidate = !!(v.ok && library && v.firstStable && v.version === FIRST_STABLE);
+  const finalNow = finalRoute && !firstStableCandidate;
   let tag = null;
   let derivable = [];
-  if (v.ok && finalRoute) {
-    const finalHere = (f.tagsAtSha || []).filter((t) => VERSION_RE.test(t));
-    if (finalHere.length) {
-      add('already-final', false, `this commit is already the final ${finalHere.join(', ')} — a head that carries a final is the route holding`);
+  if (v.ok && finalNow) {
+    const finalAtSha = (f.tagsAtSha || []).filter((t) => VERSION_RE.test(t));
+    if (finalAtSha.length) {
+      add('already-final', false, `this commit is already the final ${finalAtSha.join(', ')} — a head that carries a final is the route holding`);
       if (f.auto) noop = true;
     } else {
       tag = v.version;
@@ -1574,7 +1763,7 @@ function decide(facts) {
     : (sg && sg.ok && v.ok && sg.version === v.version ? sg.issue : null);
   const routeName = fast ? 'deploy-tag-fast' : library ? 'library-fast' : (p && p.effective && p.effective.route) || 'the candidate route';
   if (measuredDestructive && granted) {
-    schema = { ok: true, detail: `${schema.detail} — cleared by a person's decision: the migration grant on the tracking issue #${granted}${v.ok ? ` for ${v.version}` : ''} (${fast || library ? `route ${routeName}` : routeName}, CONVENTIONS.md §6 contract item 4)` };
+    schema = { ok: true, detail: `${schema.detail} — cleared by a person's decision: the migration grant on the tracking issue #${granted}${v.ok ? ` for ${v.version}` : ''} (${finalNow ? `route ${routeName}` : routeName}, CONVENTIONS.md §6 contract item 4)` };
   } else if (measuredDestructive && !fast && v.ok) {
     // #733: the refusal prints the one command that lets it through.
     schema = { ...schema, detail: `${schema.detail} — a person lets it through with the migration grant on ${v.version}'s tracking issue: ${migrationHandoff(f.trackingIssue, v.version)} (read the migration first — the grant is the review)${sg && !sg.ok && sg.issue && sg.reason ? `; the grant read: ${sg.reason}` : ''}` };
@@ -1592,7 +1781,7 @@ function decide(facts) {
   // #610: a final needs the heavy lane green at its exact sha, under every integration profile. Only
   // the two final routes tag a final here; a candidate is gated at `release finalize`. A heavy run
   // still to start or still running is the route holding (a no-op under --auto), not a refusal.
-  if (finalRoute && tag && f.heavy) {
+  if (finalNow && tag && f.heavy) {
     add('heavy-lane', f.heavy.ok, f.heavy.detail, f.heavy.pending);
     if (!f.heavy.ok && f.heavy.pending && f.auto) noop = true;
   }
@@ -1609,7 +1798,7 @@ function decide(facts) {
     const mig = f.migrations || { ok: false, detail: 'migrations since the last final were not measured' };
     add('migration-grant', mig.ok, mig.detail, !f.migrations || isUnread(mig));
     if (!mig.ok && v.ok && mig.paths && mig.paths.length) handoff = migrationHandoff(f.trackingIssue, v.version);
-  } else if (library) {
+  } else if (library && finalNow) {
     // #590: a human veto still holds an automatic final; nothing else the fast route adds applies.
     const h = f.holds || { ok: false, detail: `${HOLD_LABEL} was not measured` };
     add('release-hold', h.ok, h.detail, !f.holds || isUnread(h));
@@ -1624,14 +1813,22 @@ function decide(facts) {
   const standing = ok || noop ? [] : refusals
     .filter((c) => STANDING_CONDITIONS.includes(c.condition) && !unreadSet.has(c.condition))
     .map((c) => c.condition);
+  // #849: the moment the spacing ends — set only when the spacing is the ONE thing holding this cut,
+  // so a wait until then ends in a release. Anything else refusing beside it (a brake, red CI, nothing
+  // owed, a head already final) is not something time clears.
+  const heldOnlyBySpacing = !ok && refusals.length === 1 && refusals[0].condition === 'spacing';
+  const heldUntil = heldOnlyBySpacing ? (f.auto.spacing && f.auto.spacing.nextAt) || null : null;
+  const docsOnly = !!(v.ok === false && v.docsOnly);
   return {
-    ok, noop: !ok && noop, standing, checks, refusals, version: v.ok ? v.version : null, tag: ok ? tag : null,
+    ok, noop: !ok && noop, standing, heldUntil, checks, refusals, version: v.ok ? v.version : null, tag: ok ? tag : null,
     bump: v.ok ? v.bump : (v.bump || null), overridden: v.ok ? v.overridden : null,
     signals: f.auto ? f.auto.signals || null : null, migration: v.migration || null,
+    versionDecision: v.ok && v.firstStable ? v.firstStable : null,
     derivable,
     versionSourceDeclared: !!(p && p.effective && p.effective.versionSourceDeclared),
-    final: finalRoute, route: finalRoute ? (fast ? 'deploy-tag-fast' : 'library-fast') : null, grant, handoff,
+    final: finalNow, route: finalNow ? (fast ? 'deploy-tag-fast' : 'library-fast') : null, grant, handoff,
     healthGate: fast ? p.effective.healthGate : null,
+    docsOnly, ...(docsOnly ? { docsOnlyBase: v.base || (f.auto.docsOnly && f.auto.docsOnly.base) || f.lastFinal } : {}),
   };
 }
 
@@ -1640,8 +1837,21 @@ function versionSourceOf(policy) {
   return policy && policy.effective && policy.effective.versionSource === 'tag' ? 'tag' : 'manifest';
 }
 
+/**
+ * #819: the value of the tag's `Cut-Run:` header line, read from the environment that cuts.
+ * Inside Actions with a numeric run id: that id, so finalize can tell the cutter from an unrelated run
+ * of an ignored workflow. Inside Actions with no usable id: null — the tag is written with no line and
+ * finalize refuses rather than set anything aside. Not inside Actions: `'none'` — a hand cut, no run
+ * pushed the tag.
+ */
+function cutRunFromEnv(env) {
+  if (!env || env.GITHUB_ACTIONS !== 'true') return 'none';
+  const id = env.GITHUB_RUN_ID === null || env.GITHUB_RUN_ID === undefined ? '' : String(env.GITHUB_RUN_ID);
+  return /^\d+$/.test(id) ? id : null;
+}
+
 /** The annotated tag's message — where the chosen bump, its reason and every checked condition are recorded. */
-function tagMessage(verdict, { sha, lastFinal, checkedBy }) {
+function tagMessage(verdict, { sha, lastFinal, checkedBy, cutRun }) {
   // #446: a fast-route final. Its subject deliberately does NOT end in "(colab release cut)", so no
   // reader of candidates (cutCandidates, finalize's CUT_SUBJECT_SUFFIX) ever mistakes it for one.
   const fast = !!verdict.final;
@@ -1653,10 +1863,19 @@ function tagMessage(verdict, { sha, lastFinal, checkedBy }) {
     `Since: ${lastFinal}`,
     // #673: which colab decided — two channels reading one commit differently is then visible here.
     ...(checkedBy ? [`Checked by: ${checkedBy}`] : []),
+    // #819: which run cut this — finalize needs it to tell an unrelated, ignored sibling run from the
+    // cutter. `none` is a hand cut; no line at all (null) is a cut inside Actions with no usable id.
+    ...(cutRun ? [`Cut-Run: ${cutRun}`] : []),
     `Bump: ${verdict.bump}${verdict.overridden ? ` (overridden from ${verdict.overridden.from || 'no bump'} — reason: ${verdict.overridden.reason})` : ''}${verdict.signals ? ' (computed by --auto)' : ''}`,
+    ...(verdict.versionDecision ? [`Version decided by: release.first-stable -> decision #${verdict.versionDecision.issue}${verdict.versionDecision.ruledBy ? `, ruled by ${verdict.versionDecision.ruledBy}` : ''}`] : []),
     '',
     ...(verdict.signals ? ['Signals (every input the bump read):', ...verdict.signals.lines.map((l) => `- ${l}`), ''] : []),
     ...(verdict.migration && verdict.migration.section ? ['Migration:', '', verdict.migration.section, ''] : []),
+    ...(verdict.migration && verdict.migration.none ? [
+      `Migration: none needed — no breaking change found since ${lastFinal}`,
+      ...(verdict.migration.checked || []).map((l) => `- ${l}`),
+      '',
+    ] : []),
     ...(fast && verdict.grant ? [`Automatic final granted by: release.final-grant -> decision #${verdict.grant.issue}${verdict.grant.ruledBy ? `, ruled by ${verdict.grant.ruledBy}` : ''} (an operator's per-repo grant; deleting it, or route: deploy-tag, revokes it)`] : []),
     ...(fast && verdict.healthGate ? [`Health gate: ${verdict.healthGate.url} (rollback: ${verdict.healthGate.rollback}) — the release workflow deploys this tag in the same run and verifies it there`, ''] : []),
     // #484: a defaulted `tag` says so — the stale manifest is named on every cut, so an artifact that
@@ -1678,12 +1897,12 @@ function tagMessage(verdict, { sha, lastFinal, checkedBy }) {
 
 module.exports = {
   sqlRebuilds, sqlUpText,
-  CONDITIONS, FAST_CONDITIONS, STANDING_CONDITIONS, BUMPS, MIGRATION_FILE, RELEASE_BRANCH, HOLD_LABEL,
-  isFastRoute, isLibraryRoute, decideManifestVersion, spacingVerdict, holdsVerdict, migrationHandoff,
-  parseVersion, formatVersion, candidateNumbers, nextCandidateNumber, decideVersion,
-  parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, cadenceVerdict, qualifiedShaVerdict,
+  CONDITIONS, FAST_CONDITIONS, STANDING_CONDITIONS, BUMPS, MIGRATION_FILE, RELEASE_BRANCH, HOLD_LABEL, FIRST_STABLE,
+  isFastRoute, isLibraryRoute, decideFirstStable, decideManifestVersion, spacingVerdict, holdsVerdict, migrationHandoff,
+  parseVersion, parseCandidate, formatVersion, compareCore, compareCandidate, docsOnlyBase, candidateNumbers, nextCandidateNumber, decideVersion,
+  parseGuardOutput, exportsDiff, switchRemovalsSince, autoSignals, parseMigrationSection, decideAutoVersion, docsOnlyRangeVerdict, cadenceVerdict, qualifiedShaVerdict,
   fullSuiteVerdict, withoutOwnWorkflow, withoutSkippedOnlyWorkflows, verifyingRunsForCut, verifyingNote, isMigrationPath, schemaVerdict, addedLinesFromDiff,
   parseSwitchMarkers, switchVerdict,
-  promotionVerdict, decide, tagMessage, versionSourceOf,
+  promotionVerdict, decide, tagMessage, cutRunFromEnv, versionSourceOf,
   DOWNSTREAM_EVENTS, headCandidateVerdict, prereleaseArgs, finalReleaseArgs, handoffTrackingBody, schemaGrantTrackingBody,
 };

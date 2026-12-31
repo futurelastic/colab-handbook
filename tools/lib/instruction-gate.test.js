@@ -376,3 +376,165 @@ test('#595 PR: a caller that checked out the head (no merge commit) keeps base.s
   assert.strictEqual(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, new RegExp(`ratchet base: ${baseSha}`));
 });
+
+// --- #870: the workflow checks out with blob:none — old contents fetched on demand -----------
+//
+// The first checkout keeps fetch-depth: 0 (the merge base must stay reachable) and adds
+// filter: blob:none so a repository whose release tags hold binaries does not download its whole
+// history before the checker runs. These tests pin the checkout inputs and exercise the workflow
+// against a REAL blob:none partial clone (commits and trees present, old blobs absent until asked
+// for) so the merge base and old CLAUDE.md/AGENTS.md are still read on every event.
+
+/** The first `- uses: actions/checkout` step's lines, through its `with:` block. */
+function firstCheckoutBlock() {
+  const lines = fs.readFileSync(WORKFLOW, 'utf8').split('\n');
+  const at = lines.findIndex((l) => /^\s*- uses: actions\/checkout@/.test(l));
+  assert.ok(at > 0, 'the workflow checks out the caller repository');
+  const indent = lines[at].search(/\S/);
+  const block = [];
+  for (const l of lines.slice(at)) {
+    if (block.length && l.trim() && l.search(/\S/) <= indent && /^\s*- /.test(l)) break;
+    block.push(l);
+  }
+  return block.join('\n');
+}
+
+test('#870: the first checkout keeps fetch-depth: 0 AND filters blobs out; credentials stay persisted', () => {
+  const block = firstCheckoutBlock();
+  assert.match(block, /^\s+fetch-depth: 0\b/m, 'the merge base must stay reachable — fetch-depth: 0');
+  assert.match(block, /^\s+filter: blob:none\b/m, 'old file blobs must not be downloaded up front — filter: blob:none');
+  assert.doesNotMatch(block, /^\s+persist-credentials:\s*false\b/m,
+    'a private repository needs the checkout credentials for the lazy blob fetch the checker triggers');
+});
+
+/**
+ * A `blob:none` partial clone of a real `origin` bare repo. `base` is commit 1, `later` commit 2 on
+ * `main`; the clone checks out commit 2, so commit 1's differing blobs are absent until fetched.
+ */
+function partialClone(base, later, prepare = null) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'instruction-gate-partial-'));
+  TMP.push(root);
+  const origin = path.join(root, 'origin.git');
+  const seed = path.join(root, 'seed');
+  const dir = path.join(root, 'clone');
+  const gitAt = (cwd) => (...args) => execFileSync('git', ['-c', 'protocol.file.allow=always', ...args],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  gitAt(origin)('config', 'uploadpack.allowFilter', 'true');
+  execFileSync('git', ['clone', '-q', origin, seed], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const s = gitAt(seed);
+  s('config', 'user.email', 'test@example.invalid');
+  s('config', 'user.name', 'gate test');
+  write(seed, base);
+  s('add', '-A');
+  s('commit', '-q', '-m', 'chore: base');
+  const baseSha = s('rev-parse', 'HEAD').trim();
+  write(seed, later);
+  s('add', '-A');
+  s('commit', '-q', '-m', 'chore: later');
+  s('push', '-q', 'origin', 'main');
+  const mainSha = s('rev-parse', 'HEAD').trim();
+  // prepare builds the ref the CI checkout will land on (a branch, a merge commit) and names it.
+  const at = prepare ? prepare({ seed, s, mainSha }) : 'main';
+  // Check out that ref directly, the way actions/checkout does: old blobs of the merge base that are
+  // not in the checked-out tree are never downloaded.
+  execFileSync('git', ['-c', 'protocol.file.allow=always', 'clone', '-q', '--filter=blob:none', '--branch', at,
+    `file://${origin}`, dir], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const g = gitAt(dir);
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'gate test');
+  g('config', 'core.hooksPath', path.join(dir, '.nohooks'));
+  fs.symlinkSync(ROOT, path.join(dir, '.colab-handbook-checker'));
+  return { dir, g, origin, baseSha, mainSha };
+}
+
+/** Object ids reported missing in the local clone — read without triggering a lazy fetch. */
+function missingBlobs(dir) {
+  const out = execFileSync('git', ['rev-list', '--objects', '--all', '--missing=print'],
+    { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  return out.split('\n').filter((l) => l.startsWith('?')).map((l) => l.slice(1));
+}
+
+const BASE_FILES = {
+  '.github/project.yml': YML,
+  'CLAUDE.md': LEGACY,
+  'AGENTS.md': AGENTS,
+  'README.md': '# r\n',
+};
+const LATER_FILES = {
+  'CLAUDE.md': LEGACY + '\n- docs/main.md — main prose\n',
+  'AGENTS.md': AGENTS + '\nMain-branch prose.\n',
+};
+
+test('#870 push to trunk: on a blob:none clone the merge base is found and the old files are read', () => {
+  const { dir, g, baseSha } = partialClone(BASE_FILES, LATER_FILES);
+  const oldClaude = g('rev-parse', `${baseSha}:CLAUDE.md`).trim();
+  const oldAgents = g('rev-parse', `${baseSha}:AGENTS.md`).trim();
+  const before = missingBlobs(dir);
+  assert.ok(before.includes(oldClaude), 'fixture: the base CLAUDE.md blob starts missing');
+  assert.ok(before.includes(oldAgents), 'fixture: the base AGENTS.md blob starts missing');
+  const r = runWorkflow(dir, { EVENT: 'push', REF: 'refs/heads/main', BEFORE: baseSha, PR_BASE: '' });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr); // pushes the legacy file → touched, red
+  assert.match(r.stdout, new RegExp(`ratchet base: ${baseSha}`));
+  const after = missingBlobs(dir);
+  assert.ok(!after.includes(oldClaude), 'the old CLAUDE.md blob was fetched and read');
+  assert.ok(!after.includes(oldAgents), 'the old AGENTS.md blob was fetched and read');
+});
+
+test('#870 push to a branch: on a blob:none clone origin/<trunk> is the base and the old files are read', () => {
+  const { dir, g, mainSha } = partialClone(BASE_FILES, LATER_FILES, ({ seed, s }) => {
+    s('checkout', '-q', '-b', 'feat/x-1');
+    write(seed, { 'CLAUDE.md': LEGACY + '\n- docs/branch.md — branch prose\n', 'AGENTS.md': AGENTS + '\nBranch prose.\n' });
+    s('add', '-A');
+    s('commit', '-q', '-m', 'feat: branch edit');
+    s('push', '-q', 'origin', 'feat/x-1');
+    return 'feat/x-1';
+  });
+  const oldClaude = g('rev-parse', `${mainSha}:CLAUDE.md`).trim();
+  const oldAgents = g('rev-parse', `${mainSha}:AGENTS.md`).trim();
+  const before = missingBlobs(dir);
+  assert.ok(before.includes(oldClaude), 'fixture: the base CLAUDE.md blob starts missing');
+  assert.ok(before.includes(oldAgents), 'fixture: the base AGENTS.md blob starts missing');
+  const r = runWorkflow(dir, { EVENT: 'push', REF: 'refs/heads/feat/x-1', BEFORE: '0'.repeat(40), PR_BASE: '' });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr); // the branch changes the legacy files → red
+  assert.match(r.stdout, /ratchet base: origin\/main\n/); // the workflow's base ref for a branch push
+  const after = missingBlobs(dir);
+  assert.ok(!after.includes(oldClaude), 'the old CLAUDE.md blob was fetched and read');
+  assert.ok(!after.includes(oldAgents), 'the old AGENTS.md blob was fetched and read');
+});
+
+test('#870 pull request: on a blob:none clone the merge commit first parent is the base and the old files are read', () => {
+  const { dir, g, mainSha } = partialClone(BASE_FILES, LATER_FILES, ({ seed, s }) => {
+    s('checkout', '-q', '-b', 'feat/x-1');
+    write(seed, { 'CLAUDE.md': LEGACY + '\n- docs/pr.md — PR prose\n', 'AGENTS.md': AGENTS + '\nPR prose.\n' });
+    s('add', '-A');
+    s('commit', '-q', '-m', 'feat: the PR');
+    s('checkout', '-q', '--detach', 'main');
+    s('merge', '-q', '--no-ff', '--no-edit', 'feat/x-1');
+    s('push', '-q', 'origin', 'HEAD:refs/heads/pr-merge');
+    return 'pr-merge';
+  });
+  const oldClaude = g('rev-parse', `${mainSha}:CLAUDE.md`).trim();
+  const oldAgents = g('rev-parse', `${mainSha}:AGENTS.md`).trim();
+  const before = missingBlobs(dir);
+  assert.ok(before.includes(oldClaude), 'fixture: the base CLAUDE.md blob starts missing');
+  assert.ok(before.includes(oldAgents), 'fixture: the base AGENTS.md blob starts missing');
+  const r = runWorkflow(dir, { EVENT: 'pull_request', REF: 'refs/pull/7/merge', PR_BASE: mainSha, BEFORE: '' });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr); // the PR changes the legacy files → red
+  assert.match(r.stdout, new RegExp(`ratchet base: ${mainSha}`));
+  const after = missingBlobs(dir);
+  assert.ok(!after.includes(oldClaude), 'the old CLAUDE.md blob was fetched and read');
+  assert.ok(!after.includes(oldAgents), 'the old AGENTS.md blob was fetched and read');
+});
+
+test('#870: a blob fetch that fails is an error (ok:false), never a silent conforming pass', () => {
+  // The head migrated CLAUDE.md to the thin shell; the base still carries the legacy file. With
+  // the base blob unfetchable, reading it as "absent" would judge the base conforming and pass.
+  const { dir, g, baseSha } = partialClone(BASE_FILES, { 'CLAUDE.md': SHELL + '\n' + CONV, 'AGENTS.md': AGENTS });
+  const oldClaude = g('rev-parse', `${baseSha}:CLAUDE.md`).trim();
+  assert.ok(missingBlobs(dir).includes(oldClaude), 'fixture: the base CLAUDE.md blob starts missing');
+  g('remote', 'remove', 'origin'); // the old blobs at the base can no longer be fetched
+  const r = gateLib.gate({ cwd: dir, base: baseSha });
+  assert.strictEqual(r.ok, false, 'a missing blob that is in the tree is not "absent"');
+  assert.match(r.error, /cannot read CLAUDE\.md at .*could not be fetched/);
+});

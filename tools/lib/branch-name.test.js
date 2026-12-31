@@ -30,6 +30,8 @@ const ROUND_TRIP = [
   ['fix/import-fixes-115-114-113', { login: null, machine: null, type: 'fix', slug: 'import-fixes', issues: [115, 114, 113] }],
   ['ada/box-a/feat/onboard-redesign-23', { login: 'ada', machine: 'box-a', type: 'feat', slug: 'onboard-redesign', issues: [23] }],
   ['ada/box-a/fix/import-fixes-115-114-113', { login: 'ada', machine: 'box-a', type: 'fix', slug: 'import-fixes', issues: [115, 114, 113] }],
+  // #824: the all-digit sha stays in the slug, so `slug` and `issues` cannot disagree
+  ['fix/revert-1234567-99', { login: null, machine: null, type: 'fix', slug: 'revert-1234567', issues: [99] }],
 ];
 
 for (const [name, want] of ROUND_TRIP) {
@@ -207,4 +209,39 @@ test('#485 claimIssueNumbers: session branches read exactly as branchIssueNumber
   }
   // a branch merely CONTAINING the word is not a bot ref — the prefix is anchored
   assert.deepStrictEqual(bn.claimIssueNumbers('feat/bump-dependabot-config-9'), [9]);
+});
+
+// --- #824: a prepared revert's all-digit sha prefix is not an issue number -----------------------
+
+test('#824 branchIssueNumbers: a revert claims only the run AFTER the sha, prefix or not', () => {
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/revert-1234567-99'), [99]);
+  assert.deepStrictEqual(bn.branchIssueNumbers('ada/box/fix/revert-1234567-99'), [99]);
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/revert-1234567-115-114'), [115, 114]);
+  // `revert-<sha>` with no issue names nothing — the sha is never read as an issue
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/revert-1234567'), []);
+  assert.deepStrictEqual(bn.branchIssueNumbers('ada/box/fix/revert-3b6fa56aa'), []);
+  // a hex sha reads the same either way, and a short `revert-42` was never the sha shape
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/revert-abc1234-42'), [42]);
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/revert-42'), [42]);
+  // a grouped name is untouched by the revert rule
+  assert.deepStrictEqual(bn.branchIssueNumbers('fix/import-fixes-115-114-113'), [115, 114, 113]);
+});
+
+test('#824 parse: `slug` is `rest` minus exactly the issues `issues` reports', () => {
+  for (const [name, slug, issues] of [
+    ['fix/revert-1234567-99', 'revert-1234567', [99]],
+    ['fix/revert-abc1234-42', 'revert-abc1234', [42]],
+    ['fix/revert-1234567', 'revert-1234567', []],
+    ['fix/revert-42', 'revert', [42]],
+    ['feat/oauth2-login-88', 'oauth2-login', [88]],
+  ]) {
+    const p = bn.parse(name);
+    assert.ok(p, name);
+    assert.deepStrictEqual(p.issues, issues, `${name} issues`);
+    assert.strictEqual(p.slug, slug, `${name} slug`);
+  }
+  // the shared shape is exported, and the sha is separated from the run on purpose
+  assert.deepStrictEqual(bn.revertSegment('revert-1234567-99'), { sha: '1234567', issues: [99] });
+  assert.deepStrictEqual(bn.revertSegment('revert-1234567'), { sha: '1234567', issues: [] });
+  assert.strictEqual(bn.revertSegment('import-fixes-115'), null);
 });

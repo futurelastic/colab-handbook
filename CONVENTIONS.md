@@ -93,8 +93,8 @@ The hard set is short:
 | Evidence on the issue | `colab close` refuses an issue with no evidence comment |
 | Publication guards | the secret-scan and identity-scan pre-commit hooks; the npm pack allowlist |
 
-The rest of `colab ship`'s preconditions (trunk CI green and its cure rule and ci-grant
-doors, core-path review), the place-claim and `writes: isolated` refusals, and a few
+The rest of `colab ship`'s preconditions (trunk CI green and its cure rule, ci-grant and
+documentation-only doors, core-path review), the place-claim and `writes: isolated` refusals, and a few
 `colab adopt` refusals are gated too, and each is marked where it is stated. An older marker,
 `**[Hard — gate: …]**`, names the command that refuses; it passes until its section is
 rewritten. How a rule is enforced moves with the tool that enforces it: the `colab` CLI's
@@ -521,7 +521,7 @@ Why, with the measurement: [ADR 345](docs/adr/345-docs-only-autonomy-exception-r
 - any symlink change;
 - an empty diff.
 
-**[Hard C2.autonomy.01 — refuse: using the docs-only exception to skip any precondition other than the autonomy gate]** The exception relaxes the autonomy gate and only that gate: grade, trunk CI, migrations, writes, claims and the push stay as they are, and it grants nothing past the trunk merge, so promotion, deploys and tags stay human. Nothing widens the allowlist: no field, flag or variable can add to it, and widening it is a reviewed handbook change. Where the lists are silent the exclusions read at the strict end. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
+**[Hard C2.autonomy.01 — refuse: using the docs-only exception to skip any precondition other than the autonomy gate]** The exception relaxes the autonomy gate and only that gate: grade, trunk CI, migrations, writes, claims and the push stay as they are, and it grants nothing past the trunk merge, so promotion, deploys and tags stay human. The #867 documentation-only door is a separate rule and does not widen this exception. Nothing widens the allowlist: no field, flag or variable can add to it, and widening it is a reviewed handbook change. Where the lists are silent the exclusions read at the strict end. Mechanics: [`tools/docs/autonomy.md`](tools/docs/autonomy.md).
 
 ### Autonomy — the tuning-only class (#561)
 
@@ -773,7 +773,9 @@ still pass the unprefixed name. Undeclared, the unprefixed shape stays the defau
 shapes conform everywhere: the issue numbers stay in the **trailing** `-<N>` run, and every
 reader (ship's harvest, the remote-claim check, the skills) anchors there, so none of them
 needs to know the prefix exists. An opt-in CI check for either shape ships as
-`templates/branch-name.yml`.
+`templates/branch-name.yml`. In a prepared revert `<type>/revert-<sha>-<N…>` the leading
+value is the commit's hex prefix, not an issue number — and an all-digit prefix is still a
+sha — so `fix/revert-1234567-99` names issue `99`, never `1234567` (#824).
 
 **A branch may carry a group of related issues** — suffix them all:
 `fix/import-fixes-115-114-113`. Claim every issue in the group before starting, and
@@ -874,9 +876,8 @@ by grouping on these prefixes. A commit with no prefix is invisible in release n
   `(#N)` — GitHub auto-closes only on the keyword. Why: [ADR 539](docs/adr/539-branches-and-commits-rationale.md).
 - **Before merging to trunk, trunk's CI must have run at its head commit and be green there** —
   invariants 1 and 2 of [the CI contract](#what-ship-reads--the-ci-contract-607); a genuinely red
-  trunk takes only its fix, through the *Red-trunk exemption* or the *Cure rule* below. How the CLI
-  reads that verdict (which runs count, the newest run per workflow, cancelled runs, the bounded
-  wait): [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#trunk-ci--by-commit-not-by-recency).
+  trunk takes only its fix, through the *Red-trunk exemption* or *Cure rule*, or a
+  [documentation-only landing](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867) (#867). How the CLI reads that verdict (which runs count, the newest run per workflow, cancelled runs, the bounded wait): [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#trunk-ci--by-commit-not-by-recency).
 
 **The landing contract (#638).** Whatever tooling a repo uses, landing a branch on trunk keeps these
 rules. How this repo's CLI carries them out — the squash it composes, the close gates and the doors
@@ -914,7 +915,9 @@ through them, the landed check and its CI advisory — is documented with the CL
 8. A squash is titled by the branch's most significant Conventional Commit type; when no commit
    carries a recognised type, the subject is stated, never guessed.
 9. A squash on a public repository publishes no host or machine identity; where the visibility
-   cannot be read, the identity is left out.
+   cannot be read, the identity is left out. A person credited for asking, on a shared desk, is a
+   `Co-authored-by:` trailer with their forge noreply address, under the same rule
+   ([`tools/docs/branches.md`](tools/docs/branches.md#co-author-credit-on-a-shared-desk-793)).
 
 ### Branch CI — the candidate's own run, read as a class (#314)
 
@@ -925,9 +928,9 @@ classes, the bounded wait, the one re-run) is the CLI's:
 
 ### Docs-only — no CI wait (#606)
 
-A change that touches only documentation does not wait for CI — the one exception to
+A change that touches only documentation does not wait for CI — an exception to
 invariant 3 of [the CI contract](#what-ship-reads--the-ci-contract-607). Which paths count, and
-how the CLI decides: [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#docs-only--no-ci-wait-606).
+how the CLI decides: [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#docs-only--no-ci-wait-606). **Documentation has its own line to trunk (#867, owner ruling 2026-12-29):** a documentation-only branch with a clean secret scan lands over a red trunk without a cure or grant, and the landing is not a cure; a docs-only range since the last final also cuts no release. How: [`red-trunk.md`](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867), [`releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867).
 
 ### Who may touch a branch — the coordinator never edits implementer work (#409)
 
@@ -962,7 +965,9 @@ has not moved since, it is not repeated.
 ### Batch landing — one combined run, then a fast-forward (#373)
 
 Several branches land together only after CI has passed on their combined result; trunk then
-moves to exactly that tested commit. How the CLI builds, reads and lands a batch:
+moves to exactly that tested commit — or, when trunk moved past the batch's base but gained only
+docs-only paths, to the merge of that tested commit onto the new tip (#830). How the CLI builds,
+reads and lands a batch:
 [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#batch-landing--one-combined-run-then-a-fast-forward-373).
 
 ### Is a shipped half actually shippable? — the mechanical gate is not the judgement call (#263)
@@ -1040,6 +1045,21 @@ How the CLI answers it — its verdicts, and the advisory that asks whether the 
 cut from was green — is documented with the CLI, in
 [`tools/docs/branches.md`](tools/docs/branches.md#has-it-landed--the-clis-check).
 
+### Finished branches — deleted after the ship (#848)
+
+**A finished remote branch is deleted after the repo's wait** (`branches: prune-after`, 14 days if
+not set) from the close of its issues, by `colab branches prune`: a dry run by default, `--apply`
+only after a verified backup of every remote branch. This replaces "report only, never delete"
+(#331) for finished branches only.
+
+- **Finished** = every trailing issue number closed as completed, the last at least the wait ago
+  (`--days` wins; at least 1); the default branch holds all its commits, or names each issue with no
+  commit of the branch as new as that ship (or its content there); no open pull request, claim or worktree.
+- **Not known means kept.** A failed read is never "no pull request" or "issue closed", and a wait
+  that cannot be read is never 14 days: the run stops.
+- **Never deleted:** the default, release and integration branches, claim refs, a name with no issue
+  number. Open, reopened and closed-unshipped are listed for a person. Why: [ADR 848](docs/adr/848-delete-finished-branches.md).
+
 ---
 
 ## 5. Claiming work — how to say "I'm on this"
@@ -1086,7 +1106,7 @@ disposition marker, the decision record and the grants — is documented with th
    asks again because time has passed.
 9. **[Hard C5.contract.09 — refuse: landing a migration that carries no valid grant]**
    Some acts only a person decides: landing a migration (or a declared reviewer, where the repo opts
-   in), landing onto a red trunk without a proven cure (or a declared release-only red), a promotion or a final that deploys,
+   in), landing onto a red trunk outside a door that opens for it (a cure, a documentation-only landing under #867, a declared release-only red, or a valid grant), a promotion or a final that deploys,
    production access, credentials, and destructive or non-undoable operations. A grant is bound to
    one branch and expires with its issue, an agent never mints one, and "a person is behind this" is
    transcribed from that person in a live conversation, never inferred.
@@ -1351,10 +1371,16 @@ How this generalises the `Ask:` line: [ADR 279](docs/adr/279-disposition-park-ra
 
 The three hold kinds that recur in adopting repos, and the measurements behind this subsection: [ADR 360](docs/adr/360-holds-rationale.md).
 
+**[Hard C5a.holds.26 — refuse: a merge closing an issue that wears a declared hold]** **A declared
+hold stops a merge as well as a start (#847).** The labels are read when the merge is made, an answer
+that cannot be read refuses, and only taking the label off clears it. An issue the merge only
+references, and a hold the repo does not declare, get a warning. Why:
+[ADR 847](docs/adr/847-declared-hold-stops-a-merge.md).
+
 Every hold that stops a start names its owner and a checkable wake when it is applied, and the
 newest record for a label is the live one; a hold with no owner or no wake is a stall and never
 ready — the [claims and decisions contract](#5-claiming-work--how-to-say-im-on-this), item 5. A repo
-declares which labels are start holds in its descriptor ([`holds`](project.schema.md#holds--optional));
+declares which labels are holds in its descriptor ([`holds`](project.schema.md#holds--optional));
 absent means none declared, and nothing infers a hold from a name. The consumer-hold map, the
 `Hold:` record, the descriptor line and how a legacy hold is transcribed:
 [`tools/docs/readiness.md`](tools/docs/readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
@@ -1498,8 +1524,7 @@ accepted issue for it, or a re-run in flight, must exist. How triage and the CLI
 
 #### Red-trunk exemption — the one-shot door through trunk-CI-green (#105)
 
-Onto a red trunk only its fix lands (invariant 1 of
-[the CI contract](#what-ship-reads--the-ci-contract-607)). One door is a recorded grant, bound to
+Onto a red trunk only its fix lands (invariant 1 of [the CI contract](#what-ship-reads--the-ci-contract-607)), or a documentation-only change under the [documentation-only door](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867). One door is a recorded grant, bound to
 one branch and the red commit, given by a person or — where a repo opts in with
 [`ci-grant`](project.schema.md#ci-grant--optional) — by a reviewer. The mechanics:
 [`tools/docs/red-trunk.md`](tools/docs/red-trunk.md#red-trunk-exemption--the-one-shot-door-through-trunk-ci-green-105).
@@ -1534,7 +1559,7 @@ these rules, whatever tool runs it:
   trunk only where the repo granted it that autonomy, or where the landing route itself measures the
   change as documentation only, and under the same gates as any other caller. A red trunk with no
   proven cure and no valid grant is human-gated, not self-clearing: the driver parks, says so once and
-  stops, and never mints a grant.
+  stops, and never mints a grant — save a documentation-only change the #867 door admits, which asks for neither and is still not a cure.
 - **[Hard C5c.drivers.36 — refuse: a driver promoting or tagging outside the release routes]** It
   never promotes and never tags, except the release workflow's two route commands, each of which
   refuses on any failed condition; a refusal is the run's whole output, never a reason to retry around
@@ -1987,21 +2012,21 @@ Nothing about C widens what an agent may do: `autonomy: auto-trunk` still only e
 merges into `dev`, which does not deploy.
 
 **[Hard — gate: colab release finalize stops]** **Release routes — how a repo releases, and the one human gate (#420; formerly *The release
-rung*, #330 — tool messages citing that name mean this paragraph).** Every version number is computed, every candidate is cut by a trigger, and a human
+rung*, #330 — tool messages citing that name mean this paragraph).** Every version number is computed — save the one recorded step to `v1.0.0` (`release.first-stable`, *Versioning*) — every candidate is cut by a trigger, and a human
 is asked exactly once: **for the final tag on a repo where that tag deploys production**
 (`deploy: tag`, and `deploy: manual`, where a person deploys from it) — one click, number
 pre-filled — unless the operator has granted one `deploy: tag` repo an automatic final
 (*An operator-granted automatic final*, below), or a final on every green head with no
 candidate at all (*A final on every green head*, below). Everything else is automatic, and a human can still veto any candidate with
 `release-hold`. Every candidate is `vX.Y.Z-rc.N`; the final `vX.Y.Z` is that candidate's
-commit, tagged final — on every route but `library-fast`/`deploy-tag-fast`, which cut none.
+commit, tagged final — on every route but `library-fast`/`deploy-tag-fast`, which cut none. A `v1.0.0` final is never automatic: it is a person's go on every route (#869).
 
 | Route | For | Candidate `vX.Y.Z-rc.N` | Final `vX.Y.Z` |
 |---|---|---|---|
 | `none` | `exposure: none` / `self` — nothing consumes a tag | no tags | no tags |
 | `rapid-app` | a fast-moving app with few installers | automatic, on every green trunk head | automatic: the **newest** candidate clean for the test period; a newer candidate does not restart an older one's clock |
 | `public-tool` | a public CLI or handbook — adopters install it, nothing deploys | automatic, on every green trunk head (#443) | automatic after a clean test period |
-| `library-fast` | a library released per merge, its consumers pin | none | **[Hard — gate: colab release cut refuses]** automatic once a first final exists (a human's): `colab release cut` tags it on a green trunk head and the release run publishes it; under `version-source: manifest` the version is the manifest's, so a merge that bumps it releases that version and one that does not is a no-op; the route's checks still apply, nothing deploys (#590) |
+| `library-fast` | a library released per merge, its consumers pin | none — except `v1.0.0-rc.N` while `release.first-stable` is live (#869) | **[Hard — gate: colab release cut refuses]** automatic once a first final exists (a human's) — except a `v1.0.0` final, which is a person's go after a clean test period (#869): `colab release cut` tags it on a green trunk head and the release run publishes it; under `version-source: manifest` the version is the manifest's, so a merge that bumps it releases that version and one that does not is a no-op; the route's checks still apply, nothing deploys (#590) |
 | `deploy-tag` | `deploy: tag` / `deploy: manual` — the tag deploys production | automatic; the agent prepares everything | **a human act (one click)** — automatic only on a `deploy: tag` repo the operator granted it (#441) |
 | `deploy-tag-fast` | `deploy: tag` with the operator's grant and a declared health-gated deploy (#446) | none | automatic on every green trunk head, deployed in the same run, finals at least `final-spacing` apart |
 | `live` | `exposure: live` (Tier C) — the merge is the deploy | unchanged — no automatic tags; the promotion is the deploy and stays human; tagging stays optional | — |
@@ -2039,7 +2064,10 @@ channels, publishing and deploys — is documented with the CLI, in
    An automatic final waits out its candidate's test period — three days unless a route lengthens
    it, clean only if trunk stayed green throughout and no regression against the candidate is open —
    and every condition is checked again at the moment the final is tagged. Only a person who answers
-   for the release may finalize early, and the release records who answered.
+   for the release may finalize early, and the release records who answered. A person's yes names the
+   candidate it was asked about: where the final is a person's act it counts for an older candidate
+   too — also before its test period ends — while trunk stayed green up to the final, and the
+   verdict names newer open candidates and the commits on `main` the final leaves out (#866).
 3. **[Hard C6.contract.03 — refuse: finalizing a candidate a person has held]**
    A person may hold any candidate; only a person releases the hold, and a held candidate is never
    finalized.
@@ -2047,7 +2075,10 @@ channels, publishing and deploys — is documented with the CLI, in
    Where a final tag deploys production, the final is a person's act. The two exceptions —
    [*An operator-granted automatic final*](tools/docs/releases.md#an-operator-granted-automatic-final-441) and [*A final on every green head*](tools/docs/releases.md#a-final-on-every-green-head--deploy-tag-fast-446) —
    each need the operator's grant: a ruling a person recorded, never written by an agent, per repo and
-   revocable at once. A release carrying a database migration still waits for a person's grant — the
+   revocable at once. Otherwise the owner takes the act themselves — by running the hand-off, or by
+   answering the session's decision card for that exact candidate
+   ([`release-rung` §4](skills/release-rung/SKILL.md#4-final)); a card answer counts only in the
+   session that holds it. A release carrying a database migration still waits for a person's grant — the
    same grant that is the person's decision on a destructive schema change (item 1, #709, #733).
 5. Nothing deploys a candidate, and no agent tags a candidate or a final by hand around the release
    tooling.
@@ -2058,12 +2089,14 @@ channels, publishing and deploys — is documented with the CLI, in
    and only by the release step.
 8. Every tag gets a release summary grouped by commit type, owed even when the release automation
    cannot run; and the gap between merged and released is measured, never noticed by eye.
+9. A range from the newest release tag the cut commit contains (a newer candidate if it contains one, else the last final) that holds only documentation cuts nothing — no candidate, no version — on every route; the next change that is not documentation cuts as usual (version, bump signals and notes still from the last final), and a manual cut with an explicit bump and reason still works. How: [`tools/docs/releases.md`](tools/docs/releases.md#documentation-only-ranges-cut-nothing-867) (#867).
 
 **Versioning** — SemVer. Patch for fixes, minor for features, major for breaking changes.
 Pre-1.0 repos use `v0.x.y`, treating minor as "meaningful increment".
 
 **Every version number is computed — majors included. No human picks or approves a
-number.** Since the last final tag:
+number — save the one recorded step a repo owner may make to take `0.x` to `v1.0.0`
+(`release.first-stable`, below).** Since the last final tag:
 
 - **fixes / chores only** → **patch** (`1.2.0` → `1.2.1`);
 - **any feature, or an epic's switch-removal child merged** → **minor** (`1.2.1` → `1.3.0`);
@@ -2074,6 +2107,19 @@ number.** Since the last final tag:
 - **[Hard — gate: colab release cut refuses]** **A major must carry a migration section with the measured cost** — what an adopter or
   consumer has to change, and how much of it was measured — **or it is refused.** A major
   with no migration section is not cut, by the workflow or by hand.
+- **[Hard C6.rel.138 — refuse: the 0.x to v1.0.0 step without a live recorded decision]** **one recorded step is a person's: `0.x` → `v1.0.0`** (#869). The owner of a repo records a
+  decision whose body carries exactly one `First stable version: v1.0.0` line and names it in
+  `release.first-stable: <N>` (valid only where the cut makes a candidate: `public-tool`,
+  `rapid-app`, `deploy-tag`, and `library-fast` with its automatic final). While that decision
+  is live — recorded by a trusted human, labelled `decision-recorded`, not reopened — a `0.x`
+  repo's next cut is `v1.0.0-rc.N` on every route that cuts candidates; on `library-fast` it is
+  a candidate for this one version, with the default 3-day test period. The final `v1.0.0` is
+  never automatic: every route stops at `candidate-ready` and hands over
+  `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by "<name>"`, and the tag
+  message records the decision and its ruling. Without a live decision the step is refused; a
+  reopened, deleted or unread decision leaves existing `v1.0.0-rc.N` candidates unfinalized.
+  Once a final or tag at or above `1.0.0` exists the decision is spent and the computed bump
+  resumes. A breaking change to `v1.0.0` still owes the migration section above.
 
 **Put the reasoning in the release notes**: the
 bump computed, which input decided it, and each breaking change found — or that none was,
@@ -2137,10 +2183,10 @@ trunk moves, updating the CI triggers is part of the move, and the audit checks 
 **The handbook holds a CI contract, not a CI.** What a repo's CI runs, and on which runners, is
 the repo's business; these four invariants hold whatever it runs (#635):
 
-1. **[Hard C7.contract.01 — refuse: a merge onto a red trunk unless the change is that red's fix, or the red is only on declared release-only checks whose paths it does not touch]**
+1. **[Hard C7.contract.01 — refuse: a merge onto a red trunk unless the change is that red's fix, a documentation-only change whose secret check is clean, or the red is only on declared release-only checks whose paths it does not touch]**
    Never merge onto a red trunk; only its fix lands
    ([*Red-trunk exemption*](#red-trunk-exemption--the-one-shot-door-through-trunk-ci-green-105),
-   [*Cure rule*](#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)) — or, where the
+   [*Cure rule*](#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)) — or a documentation-only change under the [documentation-only door](tools/docs/red-trunk.md#documentation-only-door--documentation-lands-over-a-red-trunk-867) (#867, not a cure), or, where the
    red is only on checks the owner declared release-only, a branch that touches none of their paths
    ([*Release-only checks*](#release-only-checks--a-red-only-a-release-reads-736)).
 2. **[Hard C7.contract.02 — refuse: a CI result read from any commit other than the one judged]**
@@ -2148,8 +2194,13 @@ the repo's business; these four invariants hold whatever it runs (#635):
    as "the latest run".
 3. **[Hard C7.contract.03 — refuse: a landing whose branch head has no finished green result]**
    A branch lands only on its own green, at its own head
-   ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314)); a documentation-only
-   change is the one exception ([*Docs-only*](#docs-only--no-ci-wait-606)).
+   ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314)). Two exceptions: a
+   documentation-only change ([*Docs-only*](#docs-only--no-ci-wait-606)), and a repo with **no
+   checks** — no CI defined on trunk or the branch, nothing run or reported at either — on the
+   owner's verified answer for that branch and head, saying they accept that nothing tests it
+   ([mechanics](tools/docs/ci-gate.md#no-checks--the-owners-verified-answer-826), #826). No flag,
+   environment variable or `autonomy:` grant passes it alone, and a red, running, unread or missing
+   run is never passed.
 4. **`project.yml` declares what CI a repo has**:
    [`ship-gate-workflows`](project.schema.md#ship-gate-workflows-ship-ignore-workflows--optional)
    names the workflows whose runs are its CI; absent, the runs that pushes and pull requests
@@ -2522,6 +2573,8 @@ an adoption must leave true, in words that name no tool.
    exists before the first claim is made on it.
 6. **The instruction files keep one shape:** repo prose in `AGENTS.md`; `CLAUDE.md` a thin
    shell that imports it and carries only the blocks tools look up by that name; no block in both.
+   The loaded set stays within its size budget — 8 KB of authored bytes by default, counting every
+   in-repo file the entry `@`-imports (`thresholds.claude-md-kb`, #800); the audit warns past it.
    A fork keeps its upstream's files and appends.
 7. **Going live waits for a deploy target that exists today**, and the path to production is
    committed before anything else changes; the exposure and channel answers are then asked again.

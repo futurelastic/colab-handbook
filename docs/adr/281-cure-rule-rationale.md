@@ -174,12 +174,13 @@ no label, and no tracker comment: nothing here is a human write.
   the red in Lint) still refuses. Reasoning:
   [`docs/adr/377-cure-rule-python-dependency-manifests.md`](../../docs/adr/377-cure-rule-python-dependency-manifests.md),
   [`docs/adr/475-476-cure-rule-narrow-manifest-admissions.md`](../../docs/adr/475-476-cure-rule-narrow-manifest-admissions.md).
-- **#510 adds three, same direction.** (ix) A workflow whose `run-name:` renames
-  its dispatch runs, or whose matrix expands differently under `workflow_dispatch`,
-  cannot be matched job for job. (x) A workflow whose dispatch needs required
-  inputs fails the input-less dispatch; ship prints the command to run by hand.
-  (xi) A dispatch run whose workflow id could not be read refuses rather than fall
-  back to the display name.
+- **#510 adds three, same direction.** (ix) A workflow whose matrix expands
+  differently under `workflow_dispatch` cannot be matched job for job. (x) A
+  workflow whose dispatch needs required inputs fails the input-less dispatch; ship
+  prints the command to run by hand. (xi) A dispatch run whose workflow id could not
+  be read refuses rather than fall back to the display name. (#804 removed the
+  `run-name:` refusal this item used to carry: jobs are matched on the workflow id
+  when the row has one, so a title that names the ref is no longer an identity.)
 
 ## Instrument paths
 

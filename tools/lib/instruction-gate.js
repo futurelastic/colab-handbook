@@ -51,15 +51,42 @@ function listClaude(cwd, side) {
   return found;
 }
 
-/** `readFile(rel) -> string|null` on `side`. */
+/**
+ * Is `rel` an entry in the tree of `ref`? Reads tree objects only, so it works offline in a
+ * `blob:none` partial clone. null when the tree at `ref` itself cannot be listed.
+ */
+function inTree(cwd, ref, rel) {
+  const out = git(cwd, ['ls-tree', '-z', '--full-tree', ref, '--', rel]);
+  if (out === null) return null;
+  return out.split('\0').some((rec) => rec && rec.slice(rec.indexOf('\t') + 1) === rel);
+}
+
+/**
+ * `readFile(rel) -> string|null` on `side`. On a commit side a path that IS in the tree but whose
+ * blob cannot be read throws (#870): `git show` returns nothing for an absent path and for a failed
+ * lazy blob fetch in a partial clone alike, and reading a failed fetch as an absent file would let
+ * the gate call a non-conforming file conforming and pass silently. A path not in the tree stays
+ * null (a CLAUDE.md with no sibling AGENTS.md is ordinary).
+ */
 function reader(cwd, side) {
   if (side === 'worktree') {
     return (rel) => {
       try { return fs.readFileSync(path.join(cwd, rel), 'utf8'); } catch (_) { return null; }
     };
   }
-  const prefix = side === 'index' ? ':' : `${side.ref}:`;
-  return (rel) => git(cwd, ['show', `${prefix}${rel}`]);
+  if (side === 'index') return (rel) => git(cwd, ['show', `:${rel}`]);
+  return (rel) => {
+    const text = git(cwd, ['show', `${side.ref}:${rel}`]);
+    if (text !== null) return text;
+    const present = inTree(cwd, side.ref, rel);
+    if (present === true) {
+      throw new Error(`cannot read ${rel} at ${side.ref} — the blob is in the tree but could not be fetched (a partial clone whose remote is unreachable or lacks credentials?)`);
+    }
+    if (present === null) {
+      throw new Error(`cannot list ${rel} at ${side.ref} — the tree could not be read`);
+    }
+    return null;
+  };
 }
 
 /**
@@ -118,10 +145,18 @@ function exemptVerdict(mode, base, decl) {
  * verdict is `{ ok: true, exempt: 'upstream', fail: false, files: [] }`, whatever its CLAUDE.md says.
  *
  * Returns `{ ok, error?, exempt?, fail, reason, mode, base, files, bad, changed }`. `ok: false` means the
- * gate could not answer (not a repo, base unknown, merge base not reachable in a shallow clone)
- * — callers must refuse rather than read that as a pass.
+ * gate could not answer (not a repo, base unknown, merge base not reachable in a shallow clone, a
+ * tree entry whose blob could not be read) — callers must refuse rather than read that as a pass.
  */
-function gate({ cwd = process.cwd(), staged = false, base = null, head = null } = {}) {
+function gate(opts = {}) {
+  try {
+    return gateInner(opts);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+function gateInner({ cwd = process.cwd(), staged = false, base = null, head = null } = {}) {
   if (git(cwd, ['rev-parse', '--git-dir']) === null) return { ok: false, error: `${cwd} is not a git repo` };
   const hasHead = git(cwd, ['rev-parse', '--verify', '-q', 'HEAD^{commit}']) !== null;
 

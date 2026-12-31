@@ -697,3 +697,52 @@ test('#621: branchCommits marks a follow-up only when every changed line is the 
   commit('fix(area): a new file');
   assert.ok(!branchCommits(dir, 'main', 'refactor/split-4')[0].followUp);
 });
+
+// --- #841: a squash message never carries a skip directive a commit brought in ------------------
+
+const { skipsWorkflows, stripSkipDirectives, SKIP_DIRECTIVES } = require('./verify-runs.js');
+const DIRECTIVES = [...SKIP_DIRECTIVES, ...SKIP_DIRECTIVES.map((d) => d.toUpperCase())];
+
+test('#841: a directive in a carried commit subject is dropped, and the rest of the line stays', () => {
+  for (const d of DIRECTIVES) {
+    const msg = composeSquashMessage([c(`wip(app): not finished (#7) ${d}`), c('feat(app): the finished thing (#7)')], [7]);
+    assert.strictEqual(skipsWorkflows(msg), false, `${d}: ${msg}`);
+    assert.match(msg, /^- wip\(app\): not finished \(#7\)$/m, msg);
+  }
+});
+
+test('#841: a directive in the chosen commit\'s subject or body is dropped', () => {
+  for (const d of DIRECTIVES) {
+    const msg = composeSquashMessage([c(`feat(app): the thing ${d}`, `First line. ${d}\n${d}\n${d} second line\n\nCo-Authored-By: A <a@b.c> ${d}`)], [7]);
+    assert.strictEqual(skipsWorkflows(msg), false, `${d}: ${msg}`);
+    assert.strictEqual(msg, 'feat(app): the thing\n\nCloses #7\n\nFirst line.\nsecond line\n\nCo-Authored-By: A <a@b.c>', d);
+  }
+});
+
+test('#841: a skip-checks trailer in the body is dropped, alone or uncovered by another removal', () => {
+  for (const trailer of ['skip-checks: true', 'Skip-Checks:  TRUE', 'skip-checks: true [skip ci]']) {
+    const msg = composeSquashMessage([c('feat(app): the thing', `Why.\n\n\n${trailer}`)], [7]);
+    assert.strictEqual(skipsWorkflows(msg), false, `${trailer}: ${msg}`);
+    assert.strictEqual(msg, 'feat(app): the thing\n\nCloses #7\n\nWhy.', trailer);
+  }
+  // as a subject it is the whole line: that commit can neither title the squash nor leave an empty bullet
+  const msg = composeSquashMessage([c('skip-checks: true'), c('feat(app): the thing')], [7]);
+  assert.strictEqual(msg, 'feat(app): the thing\n\nCloses #7');
+});
+
+test('#841: a commit whose subject is only a directive never titles the squash or leaves a bullet', () => {
+  const msg = composeSquashMessage([c('[skip ci]'), c('save the work')], [7]);
+  assert.strictEqual(msg, 'save the work\n\nCloses #7');
+  assert.strictEqual(composeSquashMessage([c('[skip ci]')], [7]), '', 'no subject to derive');
+});
+
+test('#841: directives nested inside one another do not survive, and composed trailer lines are filtered too', () => {
+  assert.strictEqual(skipsWorkflows(stripSkipDirectives('a [skip [skip ci]ci] b')), false);
+  const msg = composeSquashMessage([c('feat: x')], [], [], [], ['CI-Grant: #1 [no ci]']);
+  assert.strictEqual(msg, 'feat: x\n\nCI-Grant: #1');
+});
+
+test('#841: a message without a directive is returned as it was', () => {
+  const text = '  indented\n\n\n\nbrackets [skip the line] stay \n';
+  assert.strictEqual(stripSkipDirectives(text), text);
+});

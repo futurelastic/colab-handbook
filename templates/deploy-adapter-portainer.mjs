@@ -34,6 +34,17 @@
 //   - A call can return 200 while the environment refused the container (e.g. a bind mount blocked
 //     for a non-admin user). So success is read from what RUNS — the running containers' image —
 //     never from the HTTP status.
+// MEASURED (Portainer CE 2.45.6, a file stack, a non-admin key):
+//   - A redeploy can answer 200 and then settle at `Status` 4 (the stack is in error) with the OLD
+//     containers still running — e.g. a network the deploy user may not join.
+//   - A SECOND `PUT` ON A STACK IN `Status` 4 IS NOT HARMLESS: Portainer removes a stack in error
+//     before it deploys it again (`stackDeploy()` in stack_update.go, also in 2.45.1). A rollback
+//     sent then removes the healthy containers, and the same rule can refuse the restored version,
+//     leaving nothing running. So a refusal reports whether the containers were touched, and the
+//     driver sends no rollback when they were not. Any redeploy — the next release, a retry, a
+//     button in the panel — still starts with that removal: fix the cause first.
+//   - After such a refusal the stack's STORED IMAGE_TAG (and git ref) name the refused version while
+//     the old containers run. For a stack in error, what runs is read from the containers.
 // NOT MEASURED (assumptions, each a place to check first if your deploy misbehaves): file-stack
 // `PUT /api/stacks/{id}` being asynchronous too (this polls either way); a non-admin, stack-owning
 // key being allowed to list its stack's containers through the Docker proxy; private-repository
@@ -43,7 +54,9 @@ export const name = 'portainer';
 
 export class AdapterError extends Error {
   /** kind: 'hard' (refused synchronously, nothing changed) | 'busy' (a deploy never freed up) |
-   *  'refused' (accepted, but what runs is not what was asked) | 'config'. */
+   *  'refused' (accepted, but what runs is not what was asked) | 'config'.
+   *  A 'refused' error for a stack that settled in error also carries `untouched`: true = the listed
+   *  images' containers are as they were before the call, false = they changed, null = unknown. */
   constructor(kind, message, { changed = false } = {}) {
     super(message);
     this.kind = kind;
@@ -53,6 +66,7 @@ export class AdapterError extends Error {
 
 const STATUS_ACTIVE = 1;
 const STATUS_DEPLOYING = 3;
+const STATUS_ERROR = 4;
 
 /** The adapter's configuration from env; throws naming every missing key. */
 export function configFromEnv(env) {
@@ -100,6 +114,30 @@ async function getStack(cfg, io) {
   return r.json;
 }
 
+/** The stack's containers as `{ image, state }` — `list` is null when they could not be read. */
+async function listContainers(cfg, project, io) {
+  const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.compose.project=${project}`] }));
+  let r;
+  try { r = await call(cfg, io, 'GET', `/api/endpoints/${encodeURIComponent(cfg.endpointId)}/docker/containers/json?all=1&filters=${filters}`); } catch (e) {
+    return { list: null, status: String((e && e.message) || e) };
+  }
+  if (r.status !== 200 || !Array.isArray(r.json)) return { list: null, status: r.status };
+  return { list: r.json.map((c) => ({ image: String(c.Image), state: c.State })), status: r.status };
+}
+
+/**
+ * Are the listed images' containers as they were before? true | false | null (a list was not read).
+ * A listed image with nothing running before is false: there is nothing to protect.
+ */
+export function containersUntouched(before, after, images) {
+  if (!before || !after || !images || !images.length) return null;
+  const of = (list, ref) => list.filter((c) => c.image.startsWith(`${ref}:`)).map((c) => `${c.image} ${c.state}`).sort();
+  return images.every((ref) => {
+    const was = of(before, ref);
+    return was.some((c) => c.endsWith(' running')) && JSON.stringify(was) === JSON.stringify(of(after, ref));
+  });
+}
+
 /** What the stack runs now — the rollback target and the base of every Env sent. */
 export async function snapshot(cfg, io) {
   const s = await getStack(cfg, io);
@@ -112,6 +150,8 @@ export async function snapshot(cfg, io) {
     privateRepo: Boolean(s.GitConfig && s.GitConfig.Authentication),
     env: (s.Env || []).map((e) => ({ name: e.name, value: e.value })),
     fileContent: null,
+    inError: s.Status === STATUS_ERROR, // then `ref` and `env` name what was refused, not what runs
+    containers: (await listContainers(cfg, s.Name, io)).list,
   };
   if (cfg.kind === 'file') {
     const f = await call(cfg, io, 'GET', `/api/stacks/${cfg.stackId}/file`);
@@ -165,26 +205,30 @@ async function waitWhileDeploying(cfg, io, until) {
 
 /**
  * Accepted is not deployed: wait for the stack to leave "deploying", require it active, require the
- * git commit asked for, then require every listed image running at `tag`.
+ * git commit asked for, then require every listed image running at `tag`. `before` (the snapshot)
+ * lets a refusal that left the stack in error say whether the containers were touched.
  */
-async function settle(cfg, { tag, tagSha, images }, io) {
+async function settle(cfg, { tag, tagSha, images }, io, before) {
   const until = io.now() + io.timing.deployTimeoutS * 1000;
   const s = await waitWhileDeploying(cfg, io, until);
   if (s.Status === STATUS_DEPLOYING) throw new AdapterError('refused', `the stack was still deploying after ${io.timing.deployTimeoutS}s`, { changed: true });
-  if (s.Status !== STATUS_ACTIVE) throw new AdapterError('refused', `the stack settled with Status ${s.Status}, not active (1)`, { changed: true });
+  if (s.Status !== STATUS_ACTIVE) {
+    const refused = new AdapterError('refused', `the stack settled with Status ${s.Status}, not active (1)`, { changed: true });
+    if (s.Status === STATUS_ERROR && before) refused.untouched = containersUntouched(before.containers, (await listContainers(cfg, s.Name, io)).list, images);
+    throw refused;
+  }
   if (cfg.kind === 'git' && tagSha) {
     const got = s.GitConfig && s.GitConfig.ConfigHash;
     if (got !== tagSha) throw new AdapterError('refused', `the stack runs commit ${got || '(none)'}, not ${tag}'s ${tagSha}`, { changed: true });
   }
   if (!images || !images.length) return;
-  const filters = encodeURIComponent(JSON.stringify({ label: [`com.docker.compose.project=${s.Name}`] }));
-  const r = await call(cfg, io, 'GET', `/api/endpoints/${encodeURIComponent(cfg.endpointId)}/docker/containers/json?all=1&filters=${filters}`);
-  if (r.status !== 200 || !Array.isArray(r.json)) {
-    throw new AdapterError('refused', `could not list the stack's containers (${r.status}) — success is read from what runs, so this fails`, { changed: true });
+  const { list, status } = await listContainers(cfg, s.Name, io);
+  if (!list) {
+    throw new AdapterError('refused', `could not list the stack's containers (${status}) — success is read from what runs, so this fails`, { changed: true });
   }
-  const notRunning = images.filter((ref) => !r.json.some((c) => c.Image === `${ref}:${tag}` && c.State === 'running'));
+  const notRunning = images.filter((ref) => !list.some((c) => c.image === `${ref}:${tag}` && c.state === 'running'));
   if (notRunning.length) {
-    const seen = r.json.map((c) => `${c.Image} (${c.State})`).join(', ') || 'no containers';
+    const seen = list.map((c) => `${c.image} (${c.state})`).join(', ') || 'no containers';
     throw new AdapterError('refused', `accepted, but not running ${notRunning.map((i) => `${i}:${tag}`).join(', ')} — found ${seen}`, { changed: true });
   }
 }
@@ -195,7 +239,7 @@ export async function deploy(cfg, target, io, snap) {
   const env = mergeEnv(base.env, { IMAGE_TAG: target.tag, ...(target.env || {}) });
   const req = requestFor(cfg, base, { ref: `refs/tags/${target.tag}`, env, fileContent: target.fileContent });
   await send(cfg, base, req, io);
-  await settle(cfg, target, io);
+  await settle(cfg, target, io, base);
 }
 
 /** Put back exactly what `snap` recorded — its ref, its whole Env, its file content. */

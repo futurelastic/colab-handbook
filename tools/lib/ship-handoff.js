@@ -323,32 +323,67 @@ function syncMergeChain(run, head, baseRef, maxDepth = 50) {
   return chain;
 }
 
+/** #864 — where a member entry starts naming referenced issues (`#refs=`, and its near misses). */
+const REFS_MARK_RE = /#refs?(?=[=:]|$)/i;
+
+/** #864 — `12+13` / `#12+#13` → [12, 13] (deduped, sorted), or null when it is not that shape. */
+function parseRefsSpec(spec) {
+  const m = /^#refs=(#?[1-9]\d*(?:\+#?[1-9]\d*)*)$/.exec(spec);
+  if (!m) return null;
+  return [...new Set(m[1].split('+').map((x) => Number(x.replace('#', ''))))].sort((a, b) => a - b);
+}
+
 /**
- * #591 — `--batch b1,b2@<handoff-url>`: split the batch list into member branch names and, for the
- * members built on another machine, the hand-off each one names. One list, one source: the `@` rides
- * the member it belongs to, so the hand-off cannot drift from the member list the way a second
- * `--handoffs` map could. Each entry splits on its FIRST `@` — a §4 branch name never holds one, and
- * a hand-off URL never holds a `,`. The URL itself is judged later by handoffVerdict, exactly as a
+ * #591/#864 — `--batch <entry>,<entry>`, each `<branch>[#refs=12+13][@<hand-off-ref>]`: split the
+ * batch list into member branch names and, per member, the hand-off it names (built on another
+ * machine) and the issues it only references (`Refs #N`, the single door's --refs). One list, one
+ * source: both ride the member they belong to, so neither can drift from the member list the way a
+ * second map would. Each entry splits on its FIRST `@` — a §4 branch name never holds one, and a
+ * hand-off URL never holds a `,`. The URL itself is judged later by handoffVerdict, exactly as a
  * single `--handoff` is, so a malformed one is refused with today's message, not a new one.
- * Returns { members: [branch…] (deduped, in order), handoffs: { [branch]: url }, errors: [msg…] }.
+ * A mistyped refs part is an ERROR, never ignored: an issue dropped from it would be closed.
+ * Returns { members: [branch…] (deduped, in order), handoffs: { [branch]: url },
+ *           refs: { [branch]: [N…] }, errors: [msg…] }.
  */
 function parseBatchEntries(list) {
   const members = [];
   const handoffs = {};
+  const refs = {};
   const errors = [];
+  let afterRefs = false;
   for (const raw of String(list || '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    // `--batch a#refs=12,13`: the comma ends the member, so 13 would silently be closed.
+    if (afterRefs && /^#?\d+$/.test(raw)) { errors.push(`"${raw}" reads as a branch — several referenced issues are joined with + (<branch>#refs=12+13)`); continue; }
     const at = raw.indexOf('@');
-    const branch = (at < 0 ? raw : raw.slice(0, at)).trim();
+    let branch = (at < 0 ? raw : raw.slice(0, at)).trim();
     const url = at < 0 ? '' : raw.slice(at + 1).trim();
-    if (!branch) { errors.push(`"${raw}" names a hand-off but no branch — write <branch>@<hand-off-url>`); continue; }
+    const mark = REFS_MARK_RE.exec(branch);
+    afterRefs = !!mark;
+    let nums = null;
+    if (mark) {
+      nums = parseRefsSpec(branch.slice(mark.index));
+      branch = branch.slice(0, mark.index).trim();
+      if (!nums) { errors.push(`"${raw}": write <branch>#refs=12+13 (issue numbers joined with +)`); continue; }
+    }
+    if (!branch) { errors.push(`"${raw}" names a hand-off or refs but no branch — write <branch>#refs=12@<hand-off-url>`); continue; }
     if (at >= 0 && !url) { errors.push(`"${raw}" has an @ but no hand-off URL after it`); continue; }
+    if (REFS_MARK_RE.test(url)) { errors.push(`"${raw}": write the refs before the hand-off — <branch>#refs=12@<hand-off-ref>`); continue; }
     if (url) {
       if (handoffs[branch] && handoffs[branch] !== url) { errors.push(`${branch} is named with two different hand-offs (${handoffs[branch]}, ${url})`); continue; }
       handoffs[branch] = url;
     }
+    if (nums) {
+      if (refs[branch] && refs[branch].join('+') !== nums.join('+')) { errors.push(`${branch} is named with two different #refs (${refs[branch].join('+')}, ${nums.join('+')})`); continue; }
+      refs[branch] = nums;
+    }
     if (!members.includes(branch)) members.push(branch);
   }
-  return { members, handoffs, errors };
+  return { members, handoffs, refs, errors };
+}
+
+/** #864 — parseBatchEntries' inverse for one member, for the commands the tool prints. */
+function formatBatchEntry(branch, refs, handoff) {
+  return `${branch}${refs && refs.length ? `#refs=${refs.join('+')}` : ''}${handoff ? `@${handoff}` : ''}`;
 }
 
 /**
@@ -362,4 +397,4 @@ function parseHandoffTrailer(body) {
   return m ? { url: m[1], handedOff: m[2] } : null;
 }
 
-module.exports = { parseHandoffUrl, parseHandoffRef, formatHandoffRef, parseHandoffMarker, formatHandoffMarker, handoffGate, gateReasonToken, describeHandoffGate, sameFactory, namesBranch, namedShas, handoffVerdict, closedBefore, handoffTrailer, syncMergeChain, parseBatchEntries, parseHandoffTrailer };
+module.exports = { parseHandoffUrl, parseHandoffRef, formatHandoffRef, parseHandoffMarker, formatHandoffMarker, handoffGate, gateReasonToken, describeHandoffGate, sameFactory, namesBranch, namedShas, handoffVerdict, closedBefore, handoffTrailer, syncMergeChain, parseBatchEntries, formatBatchEntry, parseHandoffTrailer };

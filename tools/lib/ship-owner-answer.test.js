@@ -272,3 +272,56 @@ test('#790: COLAB_HUMAN=1 + --answered-by still works with an owner service conf
   assert.strictEqual(r.code, 0, r.out + r.err);
   assert.match(r.out, /COLAB_HUMAN=1, answered by Ada/);
 });
+
+// ---- #826: head binding and the no-checks acceptance ----------------------------------------------
+
+const HEAD = 'a'.repeat(40);
+const bound = { ...good, head: HEAD, branch: 'feat/x-790', accepts: ['no-checks'] };
+const at = { target: T, now: NOW, head: HEAD, branch: 'feat/x-790' };
+
+test('#826: an answer naming this head and branch passes; another, or none to compare, is refused', () => {
+  assert.strictEqual(oa.judgeAnswer(bound, at).ok, true);
+  assert.strictEqual(oa.judgeAnswer({ ...bound, head: HEAD.toUpperCase() }, at).ok, true);
+  assert.match(oa.judgeAnswer({ ...bound, head: 'b'.repeat(40) }, at).reason, /is for head bbbb/);
+  assert.match(oa.judgeAnswer({ ...bound, head: HEAD.slice(0, 7) }, at).reason, /is for head aaaaaaa,/);
+  assert.match(oa.judgeAnswer({ ...bound, branch: 'feat/y-1' }, at).reason, /is for branch feat\/y-1/);
+  assert.match(oa.judgeAnswer(bound, { target: T, now: NOW }).reason, /no branch head to compare/, '--direct');
+  assert.strictEqual(oa.judgeAnswer(good, at).ok, true, 'a service that binds nothing still opens #790');
+});
+
+test('#826: the no-checks door needs head, branch, "no-checks" and a committable id and name', () => {
+  const judge = (patch) => oa.judgeNoChecksAnswer(oa.judgeAnswer({ ...bound, ...patch }, at), { head: HEAD, branch: 'feat/x-790' });
+  assert.strictEqual(judge({}).ok, true);
+  for (const [patch, re] of [
+    [{ head: undefined }, /names no head/], [{ branch: undefined }, /names no branch/],
+    [{ accepts: undefined }, /accepted "no-checks"/], [{ accepts: 'no-checks' }, /accepted "no-checks"/], [{ accepts: ['ship'] }, /accepted "no-checks"/],
+    [{ id: 'a b' }, /plain token/], [{ id: 'a\nCloses #1' }, /plain token/],
+    [{ answeredBy: 'Ada\nCloses #1' }, /cannot go into a commit message/], [{ answeredBy: 'a'.repeat(81) }, /cannot go into/],
+    [{ verified: false }, /not verified/],
+  ]) {
+    const j = judge(patch);
+    assert.strictEqual(j.ok, false, JSON.stringify(patch));
+    assert.match(j.reason, re);
+  }
+});
+
+test('#826: verify names the head, and retries bare only when the service rejects the call', () => {
+  const calls = [];
+  const ok = { status: 0, stdout: JSON.stringify(bound) };
+  const v = oa.verifyOwnerAnswer({ cmd: ['svc'], target: T, now: NOW, head: HEAD, branch: 'feat/x-790', needs: 'no-checks', run: (a) => { calls.push(a.join(' ')); return ok; } });
+  assert.deepStrictEqual([v.ok, v.head, calls.length], [true, HEAD, 1]);
+  assert.strictEqual(calls[0], `svc --action ship --target ${T} --head ${HEAD} --branch feat/x-790 --needs no-checks --json`);
+  calls.length = 0;
+  const old = oa.verifyOwnerAnswer({ cmd: ['svc'], target: T, now: NOW, head: HEAD, branch: 'feat/x-790',
+    run: (a) => { calls.push(a.join(' ')); return a.includes('--head') ? { status: 2, stdout: '' } : { status: 0, stdout: JSON.stringify(good) }; } });
+  assert.deepStrictEqual([old.ok, old.head, calls.length], [true, undefined, 2]);
+});
+
+test('#826: consume repeats head and branch only for a record that carried them', () => {
+  let argv;
+  const run = (a) => { argv = a; return { status: 0, stdout: JSON.stringify({ id: 'ans_1', consumed: true }) }; };
+  oa.consumeOwnerAnswer({ cmd: ['s'], target: T, id: 'ans_1', run });
+  assert.ok(!argv.includes('--head'), argv.join(' '));
+  oa.consumeOwnerAnswer({ cmd: ['s'], target: T, id: 'ans_1', run, head: HEAD, branch: 'feat/x-790' });
+  assert.deepStrictEqual(argv.slice(5, 9), ['--head', HEAD, '--branch', 'feat/x-790']);
+});

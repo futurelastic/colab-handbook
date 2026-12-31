@@ -140,6 +140,14 @@
       ]
     },
     {
+      "id": "release-missing-issue",
+      "description": "Releasing an issue the tracker does not have is NOT a failure (#824): the claim is gone with the issue, so issueRelease reports a completed release with `missing: true` and nothing else to remove. This is the case where a caller clears a stale local claim record instead of retrying forever; a resolve failure naming a different number, a missing repository, and a generic 404 are not it and stay ok:false.",
+      "given": { "login": "alice" },
+      "steps": [
+        { "call": "issueRelease", "args": [99], "expect": { "ok": true, "missing": true, "caller": "alice", "others": [], "note": "" } }
+      ]
+    },
+    {
       "id": "labels-and-issue-list",
       "description": "labelList returns the repo's label names; issueListAll returns every issue, open and closed, newest first, with the requested fields.",
       "given": {

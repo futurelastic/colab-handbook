@@ -301,29 +301,31 @@ test('#549 decide, human row with test-period 0d: no period — the bar finalize
   assert.strictEqual(rf.decide(facts({ policy: ZERO, period, human: { bar: true, answeredBy: 'Ops' }, tracking: { number: 12, createdAt: T0, held: true } })).state, 'held', 'no period never lifts a hold');
 });
 
-test('#548 decide, human row, older --tag: its own clean period -> candidate-ready / finalized; still testing, a regression or red in its window -> no final', () => {
-  const selection = rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1');
+test('#548 decide, human row, older --tag: its own clean clock without the bar; a regression or red in its window -> no final', () => {
+  const selection = { ...rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1'), leftOut: 4 };
   const bar = { bar: true, answeredBy: 'Ops' };
   const elapsed = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(4) });
   const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) });
   const older = (over) => rf.decide(facts({ policy: HUMAN, selection, period: elapsed, ...over }));
 
-  // older eligible
+  // older eligible without the bar
   const ready = older();
   assert.strictEqual(ready.state, 'candidate-ready');
   assert.match(ready.handoff, /--tag v1\.2\.1-rc\.1 /, 'the handoff names the older candidate, not the newest');
   const tp = ready.checks.find((c) => c.condition === 'test-period');
-  assert.strictEqual(tp.required, true, 'an older pin is held to its own period, on a human row too');
+  assert.strictEqual(tp.required, true, 'without the bar an older pin is held to its own period, on a human row too');
   assert.match(tp.detail, /#548/);
   assert.strictEqual(ready.checks.find((c) => c.condition === 'trunk-green').required, true);
+  const cand = ready.checks.find((c) => c.condition === 'candidate');
+  assert.match(cand.detail, /newer, still open: v1\.2\.1-rc\.2/);
+  assert.match(cand.detail, /leaves out 4 commits on main since it was cut/);
+  // without the bar an unfinished period is not handed over
+  assert.strictEqual(older({ period: young }).state, 'testing');
   const done = older({ human: bar });
   assert.strictEqual(done.state, 'finalized');
   assert.strictEqual(done.finalTag, 'v1.2.1');
 
-  // older still testing — the human bar does not shorten its period
-  assert.strictEqual(older({ period: young, human: bar }).state, 'testing');
-  assert.strictEqual(older({ human: bar, trunk: { ok: false, permanent: false, pending: true, detail: 'in flight' } }).state, 'testing');
-  // older with a regression
+  // older with a regression or a hold
   assert.strictEqual(older({ human: bar, regressions: { ok: false, permanent: false, detail: 'open #7' } }).state, 'refused');
   assert.strictEqual(older({ human: bar, regressions: { ok: false, permanent: true, detail: 'fixed after start' } }).state, 'needs-new-candidate');
   // red inside its own window
@@ -336,10 +338,46 @@ test('#548 decide, human row, older --tag: its own clean period -> candidate-rea
   assert.strictEqual(rf.decide(facts({ policy: HUMAN, selection: newest, period: young, human: bar })).state, 'finalized');
 });
 
+test('#866 decide, human row, older --tag before its period ends: the human bar finalizes it; period reported, trunk-green required', () => {
+  const selection = { ...rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2')], 'v1.2.1-rc.1'), leftOut: 3 };
+  const bar = { bar: true, answeredBy: 'Ops' };
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1.25) });
+  const f = (over) => rf.decide(facts({ policy: HUMAN, selection, period: young, human: bar, ...over }));
+
+  const done = f();
+  assert.strictEqual(done.state, 'finalized');
+  assert.strictEqual(done.finalTag, 'v1.2.1');
+  const tp = done.checks.find((c) => c.condition === 'test-period');
+  assert.deepStrictEqual([tp.ok, tp.required], [false, false]);
+  assert.match(tp.detail, /reported, not required:.*#866/);
+  const tg = done.checks.find((c) => c.condition === 'trunk-green');
+  assert.deepStrictEqual([tg.ok, tg.required], [true, true]);
+  const cand = done.checks.find((c) => c.condition === 'candidate');
+  assert.match(cand.detail, /newer, still open: v1\.2\.1-rc\.2/);
+  assert.match(cand.detail, /leaves out 3 commits on main since it was cut/);
+
+  // everything else stays required
+  assert.strictEqual(f({ regressions: { ok: false, permanent: false, detail: 'open #7' } }).state, 'refused');
+  assert.strictEqual(f({ regressions: { ok: false, permanent: true, detail: 'fixed after start' } }).state, 'needs-new-candidate');
+  assert.strictEqual(f({ supersededHeld: [9] }).state, 'held');
+  assert.strictEqual(f({ schema: { ok: false, detail: 'drop column' } }).state, 'refused');
+  assert.strictEqual(f({ ci: { ok: false, detail: 'red' } }).state, 'refused');
+  assert.strictEqual(f({ heavy: { ok: false, pending: true, detail: 'in flight' } }).state, 'testing');
+
+  // trunk-green stays required over the elapsed part of its window, up to this final
+  assert.strictEqual(f({ trunk: { ok: false, permanent: false, pending: true, detail: 'in flight' } }).state, 'testing');
+  assert.strictEqual(f({ trunk: { ok: false, permanent: true, pending: false, detail: 'red' } }).state, 'needs-new-candidate');
+  assert.strictEqual(f({ trunk: { ok: false, permanent: false, pending: false, detail: 'unread' } }).state, 'refused');
+  // without the bar it is not finalized
+  assert.strictEqual(rf.decide(facts({ policy: HUMAN, selection, period: young })).state, 'testing');
+});
+
 test('#548 decide, auto row, older --tag: same rule as the newest — its own clean period finalizes', () => {
   const selection = rf.selectCandidate([rcTag('v1.2.1-rc.1'), rcTag('v1.2.1-rc.2', { date: at(3.5) })], 'v1.2.1-rc.1');
   assert.strictEqual(rf.decide(facts({ selection })).state, 'finalized');
-  assert.strictEqual(rf.decide(facts({ selection, period: rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) }) })).state, 'testing');
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(2) });
+  assert.strictEqual(rf.decide(facts({ selection, period: young })).state, 'testing');
+  assert.strictEqual(rf.decide(facts({ selection, period: young, human: { bar: true, answeredBy: 'Ops' } })).state, 'testing', 'the human bar does not shorten the period on an automatic-final row');
 });
 
 test('decide: rows with nothing to finalize refuse; no candidate and already-final are their own states', () => {
@@ -805,6 +843,85 @@ test('#566 decide: a candidate whose cutting run was cancelled is refused on the
   assert.strictEqual(rf.decide(facts({ cutRun: undefined })).state, 'refused', 'an unmeasured cut-run never passes');
 });
 
+// ---- #819: an ignored workflow's run at the cut that cut nothing ---------------------------------
+
+const IGNORE_POLICY = { gate: null, ignore: ['Smoke (lane)'] };
+
+test('#819 cutRunVerdict: the recorded cutter vouches; an ignored run at the cut is set aside, named once', () => {
+  const rows = [
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }), // the cutter, recorded by the tag
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }), // the ignored sibling, cut nothing
+  ];
+  const v = rf.cutRunVerdict(rows, { tag: 'v1.2.1-rc.5', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(v.ok, true);
+  assert.deepStrictEqual(v.runs, [902]);
+  assert.strictEqual(v.detail.match(/Smoke \(lane\) run 905 set aside \(ship-ignore-workflows\): not the run that cut v1\.2\.1-rc\.5/g).length, 1);
+});
+
+test('#819 cutRunVerdict: no record, or a record naming the row, never sets an ignored run aside', () => {
+  const cancelled = [cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(20), conclusion: 'cancelled', workflowName: 'Release (auto)', headBranch: 'main' })];
+  const policy = { gate: null, ignore: ['Release (auto)'] };
+  // The release workflow is itself in the ignore list, but the tag records ITS run as the cutter — #566 stays.
+  const named = rf.cutRunVerdict(cancelled, { tag: 't', cutAt: CUT, policy, cutRunId: '902' });
+  assert.strictEqual(named.ok, false);
+  assert.match(named.detail, /Release \(auto\) run 902 concluded cancelled/);
+  // No record: refuse when unsure, and say the tag records no cutting run.
+  const unknown = rf.cutRunVerdict(cancelled, { tag: 't', cutAt: CUT, policy, cutRunId: null });
+  assert.strictEqual(unknown.ok, false);
+  assert.match(unknown.detail, /records no cutting run/);
+  // A hand cut records `none` and settles an ignored bystander against the green cutter.
+  const hand = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: 'none' });
+  assert.strictEqual(hand.ok, true);
+  assert.deepStrictEqual(hand.runs, [902]);
+});
+
+test('#819 cutRunVerdict: a run on the candidate\'s own tag is never set aside; a workflow not ignored is never set aside', () => {
+  // Fired by the candidate's own tag push — publishing THIS candidate, so no config sets it aside.
+  const onTag = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'v1.2.1-rc.5' }),
+  ], { tag: 'v1.2.1-rc.5', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(onTag.ok, false);
+  assert.match(onTag.detail, /Smoke \(lane\) run 905 concluded failure/);
+  // A failed run of a workflow NOT in the ignore list is a cutter even when another run is recorded.
+  const notIgnored = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+    cutRow({ databaseId: 903, createdAt: off(1), updatedAt: off(3), conclusion: 'failure', workflowName: 'CI', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(notIgnored.ok, false);
+});
+
+test('#819 cutRunVerdict: the recorded run is counted even outside the cut window; a missing one is named', () => {
+  const far = rf.cutRunVerdict([
+    cutRow({ databaseId: 902, createdAt: off(-500), updatedAt: off(-500), conclusion: 'failure', headBranch: 'main' }), // the recorded cutter, long before the window
+    cutRow({ databaseId: 903, createdAt: off(-3), updatedAt: off(30), headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, cutRunId: '902' });
+  assert.strictEqual(far.ok, false);
+  assert.deepStrictEqual(far.runs, [902, 903], 'the recorded cutter is counted despite the clock, beside the in-window run');
+  // A recorded run absent from the rows is said so, rather than inventing or ignoring a cutter.
+  const missing = rf.cutRunVerdict([
+    cutRow({ databaseId: 905, createdAt: off(1), updatedAt: off(2), conclusion: 'failure', workflowName: 'Smoke (lane)', headBranch: 'main' }),
+  ], { tag: 't', cutAt: CUT, policy: IGNORE_POLICY, cutRunId: '902' });
+  assert.strictEqual(missing.ok, true);
+  assert.match(missing.detail, /run 902, which the tag records as the cutter, was not found/);
+});
+
+test('#819 parseCutRun reads the header paragraph only: a digit, `none`, absent, and a later paragraph', () => {
+  const header = (line) => `v1.2.1-rc.5 — release candidate (colab release cut)\n\nCommit: ${'a'.repeat(40)}\nSince: v1.2.0\n${line ? `${line}\n` : ''}Bump: patch\n`;
+  assert.strictEqual(rf.parseCutRun(header('Cut-Run: 902')), '902');
+  assert.strictEqual(rf.parseCutRun(header('Cut-Run: none')), 'none');
+  assert.strictEqual(rf.parseCutRun(header('')), null);
+  // A `Cut-Run:` line in a LATER paragraph (a migration section, a `--reason`) is never read.
+  assert.strictEqual(rf.parseCutRun('v — release candidate (colab release cut)\n\nCommit: s\nSince: v1.0.0\nBump: patch\n\nMigration:\n\nCut-Run: 777\n'), null);
+  // The `Bump:` line ends the header: a multi-line `--reason` after it cannot open a paragraph with a line.
+  assert.strictEqual(rf.parseCutRun('v — release candidate (colab release cut)\n\nCommit: s\nSince: v1.0.0\nBump: patch (overridden — reason: pok\nCut-Run: 777)\n'), null);
+  assert.strictEqual(rf.parseCutRun(''), null);
+  assert.strictEqual(rf.parseCutRun(null), null);
+});
+
 // ---- #565: a failed staging deploy is a report on a human final, a gate on an automatic one ------
 
 const releaseCut = require('./release-cut.js');
@@ -1035,4 +1152,171 @@ test('#676: an unlistable tree with a declaration is unread (layout null), and t
   const v = rf.migrationGrantVerdict({ paths: [], grant: null, since: 'v1.2.0', layout: null, missing: [] });
   assert.strictEqual(v.ok, false);
   assert.strictEqual(v.unread, true);
+});
+
+// ---- #869: v1.0.0 always waits for a person -----------------------------------------------------
+
+const LIB = releasePolicy.evaluateRelease({ trunk: 'main', exposure: 'released', production: null, deploy: 'none', release: { route: 'library-fast' } });
+const FS_FACT = (state, extra = {}) => ({ version: 'v1.0.0', state, ...extra });
+const fsSelection = () => rf.selectCandidate([rcTag('v1.0.0-rc.1')]);
+const fsFacts = (over = {}) => facts({
+  policy: AUTO, selection: fsSelection(), tags: ['v1.0.0-rc.1'], firstStable: null,
+  versionDecision: { issue: 7, ruledBy: 'Boss' }, ...over,
+});
+
+test('#869 firstStableFactOf: absent/undefined applies to no version; null is live for v1.0.0 only', () => {
+  assert.strictEqual(rf.firstStableFactOf('v1.0.0', undefined), null);
+  assert.strictEqual(rf.firstStableFactOf('v1.2.0', FS_FACT('withdrawn')), null);
+  assert.strictEqual(rf.firstStableFactOf('v1.2.0', null), null);
+  assert.deepStrictEqual(rf.firstStableFactOf('v1.0.0', null), { state: 'live' });
+  assert.deepStrictEqual(rf.firstStableFactOf('v1.0.0', FS_FACT('withdrawn', { reason: 'x' })), { version: 'v1.0.0', state: 'withdrawn', reason: 'x' });
+  const daily = rf.decide(facts());
+  assert.ok(!('versionDecision' in daily), 'a non-v1.0.0 verdict is unchanged');
+  assert.ok(!daily.checks.some((c) => c.condition === 'first-stable'));
+});
+
+test('#869 a live v1.0.0 candidate on an automatic route stops at candidate-ready with the human row, after a clean period', () => {
+  const v = rf.decide(fsFacts());
+  assert.strictEqual(v.state, 'candidate-ready');
+  assert.strictEqual(v.finalTag, null);
+  assert.match(v.handoff, /COLAB_HUMAN=1 colab release finalize --tag v1\.0\.0-rc\.1 --answered-by/);
+  const fs = v.checks.find((c) => c.condition === 'first-stable');
+  assert.strictEqual(fs.ok, true);
+  assert.strictEqual(fs.required, true);
+  assert.match(fs.detail, /live — the owner's recorded decision sets v1\.0\.0 \(release\.first-stable #7, ruled by Boss\)/);
+  const human = v.checks.find((c) => c.condition === 'human');
+  assert.strictEqual(human.ok, false);
+  assert.strictEqual(human.required, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'test-period').required, true, 'the period stays required');
+  assert.strictEqual(v.checks.find((c) => c.condition === 'trunk-green').required, true);
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  assert.match(rf.stateDetail(v), /human: the final tag is a human act/);
+  // before the period ends it is still testing, not handed over
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1) });
+  assert.strictEqual(rf.decide(fsFacts({ period: young })).state, 'testing');
+  // the human bar finalizes it
+  const done = rf.decide(fsFacts({ human: { bar: true, answeredBy: 'Ops' } }));
+  assert.strictEqual(done.state, 'finalized');
+  assert.strictEqual(done.finalTag, 'v1.0.0');
+  assert.deepStrictEqual(done.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  const msg = rf.tagMessage(done, { candidate: { version: 'v1.0.0', tag: 'v1.0.0-rc.1', sha: 'abc' }, period: null, actor: 'Ops' });
+  assert.match(msg, /^Version decided by: release\.first-stable -> decision #7, ruled by Boss$/m);
+});
+
+test('#869 a live final-grant on deploy-tag still stops the v1.0.0 candidate at candidate-ready', () => {
+  const v = rf.decide(fsFacts({ policy: GRANTED, finalGrant: GRANT_OK, migrations: NO_MIGRATION }));
+  assert.strictEqual(v.state, 'candidate-ready');
+  assert.strictEqual(v.finalTag, null);
+  assert.strictEqual(v.grant, null);
+  assert.match(v.handoff, /COLAB_HUMAN=1 colab release finalize --tag v1\.0\.0-rc\.1 --answered-by/);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'final-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'migration-grant').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'human').ok, false);
+  assert.deepStrictEqual(v.versionDecision, { issue: 7, ruledBy: 'Boss' });
+});
+
+test('#869 a withdrawn or unread first-stable decision refuses the v1.0.0 candidate on its own row', () => {
+  for (const [state, reason, re] of [
+    ['withdrawn', 'release.first-stable is not declared', /first-stable decision is not live — release\.first-stable is not declared/],
+    ['unread', 'the issue could not be read', /first-stable decision could not be read — the issue could not be read/],
+  ]) {
+    const v = rf.decide(fsFacts({ firstStable: FS_FACT(state, { reason }) }));
+    assert.strictEqual(v.state, 'refused', state);
+    assert.strictEqual(v.finalTag, null);
+    const row = v.checks.find((c) => c.condition === 'first-stable');
+    assert.strictEqual(row.ok, false, state);
+    assert.strictEqual(row.required, true);
+    assert.match(row.detail, re);
+    assert.ok(!v.handoff, `no hand-off while the decision is ${state}`);
+  }
+});
+
+test('#869 a v2.0.0 candidate on an automatic route still finalizes by itself', () => {
+  const selection = rf.selectCandidate([rcTag('v2.0.0-rc.1')]);
+  const v = rf.decide(facts({
+    selection, tags: ['v1.0.0', 'v2.0.0-rc.1'],
+    firstStable: FS_FACT('withdrawn', { reason: 'key absent' }),
+  }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(v.finalTag, 'v2.0.0');
+  assert.ok(!v.checks.some((c) => c.condition === 'first-stable'));
+  assert.ok(!v.checks.some((c) => c.condition === 'human'));
+  assert.ok(!('versionDecision' in v));
+});
+
+test('#869 testPeriodDaysFor: a v1.0.0 candidate gets TEST_PERIOD_DAYS where the route has none; trackingBody says a human act', () => {
+  assert.strictEqual(rf.TEST_PERIOD_DAYS, 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', null), 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', undefined), 3);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.0.0', 5), 5);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.2.1', null), null);
+  assert.strictEqual(rf.testPeriodDaysFor('v1.2.1', 3), 3);
+  const body = rf.trackingBody({ version: 'v1.0.0', row: 'released-no-production', final: 'auto', testPeriodDays: null });
+  assert.match(body, /a human act after a clean 3-day test period — v1\.0\.0 is never tagged by --auto/);
+  assert.doesNotMatch(body, /automatic after a clean/);
+  const cut = rf.trackingBody({ version: 'v1.0.0', row: 'released-no-production', final: 'auto', testPeriodDays: null, openedBy: 'colab release cut' });
+  assert.match(cut, /a human act after a clean 3-day test period/);
+  const older = rf.trackingBody({ version: 'v1.2.1', row: 'released-no-production', final: 'auto', testPeriodDays: 3 });
+  assert.match(older, /automatic after a clean 3-day test period/);
+  // library-fast's release-policy row states the 3d period for the first-stable candidate, and the verdict does too
+  const v = rf.decide(fsFacts({ policy: LIB, period: rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: rf.testPeriodDaysFor('v1.0.0', LIB.effective.testPeriodDays), now: at(4) }) }));
+  assert.match(v.checks[0].detail, /test period 3d — v1\.0\.0 is a first-stable candidate/);
+  assert.strictEqual(v.state, 'candidate-ready');
+});
+
+test('#869 openCandidates marks withdrawn/unread v1.0.0 candidates refused; selectCandidate leaves withdrawn out, keeps unread selectable', () => {
+  const tags = [rcTag('v1.0.0-rc.1'), rcTag('v0.9.1-rc.1')];
+  const withdrawn = FS_FACT('withdrawn', { reason: 'key absent' });
+  const unread = FS_FACT('unread', { reason: 'gh failed' });
+  const oW = rf.openCandidates(tags, 'origin', withdrawn);
+  assert.match(oW.find((x) => x.tag === 'v1.0.0-rc.1').refused, /v1\.0\.0, whose first-stable decision is not live — key absent/);
+  assert.strictEqual(oW.find((x) => x.tag === 'v0.9.1-rc.1').refused, null);
+  const oU = rf.openCandidates(tags, 'origin', unread);
+  assert.match(oU.find((x) => x.tag === 'v1.0.0-rc.1').refused, /first-stable decision could not be read — gh failed/);
+  const oL = rf.openCandidates(tags, 'origin', null);
+  assert.strictEqual(oL.find((x) => x.tag === 'v1.0.0-rc.1').refused, null);
+  assert.strictEqual(rf.openCandidates(tags, 'origin', undefined).find((x) => x.tag === 'v1.0.0-rc.1').refused, null, 'no fact: unchanged');
+
+  const sW = rf.selectCandidate(tags, null, 'origin', withdrawn);
+  assert.strictEqual(sW.kind, 'candidate');
+  assert.strictEqual(sW.candidate.tag, 'v0.9.1-rc.1');
+  assert.deepStrictEqual(sW.superseded, []);
+  const pinW = rf.selectCandidate(tags, 'v1.0.0-rc.1', 'origin', withdrawn);
+  assert.strictEqual(pinW.kind, 'refused');
+  assert.match(pinW.detail, /first-stable decision is not live/);
+  const only = rf.selectCandidate([rcTag('v1.0.0-rc.1')], null, 'origin', withdrawn);
+  assert.strictEqual(only.kind, 'refused');
+  assert.match(only.detail, /not live/);
+  // unread stays selectable (a hand run reports the failed read on the first-stable row, not as a refusal)
+  assert.strictEqual(rf.selectCandidate([rcTag('v1.0.0-rc.1')], null, 'origin', unread).candidate.tag, 'v1.0.0-rc.1');
+  assert.strictEqual(rf.selectCandidate([rcTag('v1.0.0-rc.1')], 'v1.0.0-rc.1', 'origin', unread).candidate.tag, 'v1.0.0-rc.1');
+});
+
+test('#869 pickNewestClean hands over a candidate-ready v1.0.0 before falling back to a newer testing candidate', () => {
+  const evals = [
+    { candidate: { tag: 'v1.3.0-rc.2' }, verdict: { state: 'testing', checks: [{ condition: 'test-period', ok: false, detail: 'pending' }] }, period: { endsAt: at(5) } },
+    { candidate: { tag: 'v1.0.0-rc.1' }, verdict: { state: 'candidate-ready', checks: [{ condition: 'human', ok: false, detail: 'a human act' }] }, period: { endsAt: at(4) } },
+  ];
+  const pick = rf.pickNewestClean(evals);
+  assert.strictEqual(pick.candidate.tag, 'v1.0.0-rc.1');
+  assert.deepStrictEqual(pick.skipped.map((s) => [s.tag, s.state]), [['v1.3.0-rc.2', 'testing']]);
+  // held still wins over candidate-ready, finalized over candidate-ready
+  assert.strictEqual(rf.pickNewestClean([{ candidate: { tag: 'a' }, verdict: { state: 'held' }, period: null }, ...evals]).candidate.tag, 'a');
+  assert.strictEqual(rf.pickNewestClean([{ candidate: { tag: 'b' }, verdict: { state: 'finalized' }, period: null }, ...evals]).candidate.tag, 'b');
+});
+
+test('#869 --early keeps its meaning for a v1.0.0 candidate under the human bar', () => {
+  const young = rf.periodVerdict({ cutAt: T0, trackingCreatedAt: T0, testPeriodDays: 3, now: at(1) });
+  const v = rf.decide(fsFacts({ period: young, now: at(1), human: { bar: true, answeredBy: 'Boss', early: true } }));
+  assert.strictEqual(v.state, 'finalized');
+  assert.strictEqual(v.finalTag, 'v1.0.0');
+  assert.strictEqual(v.checks.find((c) => c.condition === 'early-final').ok, true);
+  assert.strictEqual(v.checks.find((c) => c.condition === 'test-period').required, false);
+  assert.ok(v.early && v.early.answeredBy === 'Boss');
+  const msg = rf.tagMessage(v, { candidate: { version: 'v1.0.0', tag: 'v1.0.0-rc.1', sha: 'abc' }, period: { ...young, days: 3 }, actor: 'Boss' });
+  assert.match(msg, /^Early final: answered by Boss after 24h of the 72h test period/m);
+  // an agent run alone cannot carry the bar
+  const noBar = rf.decide(fsFacts({ period: young, now: at(1), human: { bar: false, early: true } }));
+  assert.strictEqual(noBar.checks.find((c) => c.condition === 'early-final').ok, false);
+  assert.notStrictEqual(noBar.state, 'finalized');
 });

@@ -115,7 +115,7 @@ test('measured bounds: 2m + factor × p95, rounded up to the minute; the factor 
   assert.strictEqual(cp.thresholds(p, 3).branchWaitSec, Math.ceil((120 + 3 * 118) / 60) * 60);
 });
 
-test('a slow repo: the wedge age is capped at 6h, the grace is free above 2m, backoff only stretches', () => {
+test('a slow repo: the wedge age is capped at 6h, the grace is free above 2m, the poll step never stretches (#831)', () => {
   const d = cp.shaDurations([
     ...series(12, { base: 27 * 60 }),
     ...series(12, { branch: 'main', base: 3 * 3600, lag: 300 }),
@@ -123,9 +123,16 @@ test('a slow repo: the wedge age is capped at 6h, the grace is free above 2m, ba
   const th = cp.thresholds(cp.profile(d), 2);
   assert.strictEqual(th.wedgeAgeSec, 6 * 3600);
   assert.strictEqual(th.emptyReadGraceSec, 600);
-  const k = th.branchWaitSec / 900;
-  assert.deepStrictEqual(th.scheduleSec.branch, [30, 60, 120].map((s) => Math.round(s * k)));
-  assert.ok(th.scheduleSec.branch[0] > 30);
+  assert.ok(th.branchWaitSec > 900, 'the deadline did grow past 15m');
+  // The deadline grows with the repo's CI; the step does not. All three kinds poll at 30/60/120.
+  assert.deepStrictEqual(th.scheduleSec.branch, [30, 60, 120]);
+  assert.deepStrictEqual(th.scheduleSec.trunk, [30, 60, 120]);
+  assert.deepStrictEqual(th.scheduleSec.any, [30, 60, 120]);
+  // #831 done-when: with a 152-minute bound no step between reads is longer than the cap.
+  assert.deepStrictEqual(cp.scheduleFor(152 * 60), [30, 60, 120]);
+  assert.strictEqual(Math.max(...cp.scheduleFor(152 * 60)), cp.MAX_STEP_SEC);
+  assert.strictEqual(cp.MAX_STEP_SEC, 120);
+  assert.ok(cp.scheduleFor(152 * 60).every((s) => s <= cp.MAX_STEP_SEC));
   assert.deepStrictEqual(cp.scheduleFor(60), [30, 60, 120], 'a fast repo never polls faster than 30/60/120');
 });
 
@@ -415,6 +422,7 @@ test('CLI: ci-profile reads trunk jobs, drops the guard skips, names them, and f
   assert.strictEqual(body.thresholds.branchWaitSec, 2520); // 120 + 2×1200
   assert.strictEqual(body.thresholds.trunkWaitSec, 2520, 'floored at the branch wait, past a 20m full-suite trunk run');
   assert.strictEqual(body.thresholds.basis.trunkWait, 'branch');
+  assert.deepStrictEqual(body.thresholds.scheduleSec.branch, [30, 60, 120], 'a 42m wait still polls at the 120s cap (#831)');
   const calls = fs.readFileSync(fx.log, 'utf8');
   assert.strictEqual((calls.match(/graphql/g) || []).length, 1, 'one batched read for 14 trunk shas');
   assert.ok(!/oid:"b\d/.test(calls), 'branch shas are never read');

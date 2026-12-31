@@ -617,3 +617,70 @@ test('#446 a candidate key, a test period or a human final on the fast route fai
     assert.equal(r.effective.final, 'auto', k);
   }
 });
+
+// ---- #869: release.first-stable — the owner's recorded 0.x -> v1.0.0 decision ------------------
+
+test('#869 first-stable parses 123 and "#123", and is a finding on every route that cannot cut the candidate', () => {
+  for (const v of [123, '#123', '123']) {
+    const ok = evaluateRelease({ exposure: 'released', deploy: 'none', production: null, release: { 'first-stable': v } });
+    assert.deepEqual(ok.findings, [], String(v));
+    assert.deepEqual(ok.effective.firstStable, { issue: 123 });
+  }
+  const bad = evaluateRelease({ exposure: 'released', deploy: 'none', production: null, release: { 'first-stable': 'soon' } });
+  assert.match(texts(bad), /release\.first-stable is "soon"/);
+  const refused = [
+    [{ exposure: 'self', deploy: 'none', production: null }, {}],
+    [{ exposure: 'live', deploy: 'push-main', production: 'https://x.example' }, {}],
+    [{ exposure: 'released', deploy: 'push-main', production: 'https://x.example' }, {}],
+    [{ exposure: 'released', deploy: 'none', production: null }, { candidates: 'off' }],
+    [{ exposure: 'released', deploy: 'none', production: null }, { route: 'library-fast', final: 'human' }],
+    [{ exposure: 'released', deploy: 'tag', production: 'https://x.example' }, { route: 'deploy-tag-fast', 'final-grant': 7, 'health-url': 'https://x.example/health', rollback: 'auto' }],
+  ];
+  for (const [base, release] of refused) {
+    const r = evaluateRelease({ ...base, release: { ...release, 'first-stable': 12 } });
+    assert.equal(r.effective.firstStable, null, JSON.stringify([base, release]));
+    assert.ok(r.findings.some((f) => /release\.first-stable/.test(f.text) && f.level === 'fail'), JSON.stringify(r.findings));
+  }
+  // the fast route names the way out
+  const fast = evaluateRelease({ exposure: 'released', deploy: 'tag', production: 'https://x.example', release: { route: 'deploy-tag-fast', 'final-grant': 7, 'health-url': 'https://x.example/health', rollback: 'auto', 'first-stable': 12 } });
+  assert.match(texts(fast), /route deploy-tag-fast.*set route: deploy-tag, remove release\.rollback and release\.final-spacing/s);
+  // valid on public-tool, rapid-app, deploy-tag and library-fast (default final: auto)
+  for (const [base, release] of [
+    [{ exposure: 'released', deploy: 'none', production: null }, {}],
+    [{ exposure: 'released', deploy: 'none', production: null }, { route: 'rapid-app' }],
+    [{ exposure: 'released', deploy: 'tag', production: 'https://x.example' }, {}],
+    [{ exposure: 'released', deploy: 'none', production: null }, { route: 'library-fast' }],
+  ]) {
+    const r = evaluateRelease({ ...base, release: { ...release, 'first-stable': 12 } });
+    assert.deepEqual(r.findings, [], JSON.stringify([base, release]));
+    assert.deepEqual(r.effective.firstStable, { issue: 12 });
+  }
+});
+
+test('#869 firstStableVerdict: the verbatim record passes; every malformed or untrusted record refuses', () => {
+  const { firstStableVerdict, FIRST_STABLE_VERSION } = require('./release-policy.js');
+  const dr = require('./decision-record.js');
+  const at = '2026-10-02T00:00:00Z';
+  const mk = (body, author = { login: 'op', authorAssociation: 'OWNER' }) => ({
+    body: dr.decisionCommentBody('Boss', '-', 'box', at, body), createdAt: at, authorAssociation: author.authorAssociation, author: { login: author.login },
+  });
+  const reopen = { body: dr.reopenCommentBody('Boss', 'box', '2026-10-03T00:00:00Z', 'not yet'), createdAt: '2026-10-03T00:00:00Z', authorAssociation: 'OWNER', author: { login: 'op' } };
+  const labels = [{ name: 'decision-recorded' }];
+  const verdict = (record, extra = {}) => firstStableVerdict(record, { issue: 7, ...extra });
+  const good = { state: 'CLOSED', labels, comments: [mk('First stable version: v1.0.0\nwe are ready')] };
+  const ok = verdict(good);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.version, FIRST_STABLE_VERSION);
+  assert.equal(ok.ruledBy, 'Boss');
+  assert.equal(verdict(null).unread, true);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [] }).detail, /carries no recorded decision/);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v1.0.0', { login: 'op', authorAssociation: 'NONE' })] }).detail, /not recorded by a trusted human/);
+  const trust = { declared: true, valid: true, humans: new Set(['boss']) };
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v1.0.0')] }, { trust }).detail, /not recorded by a trusted human/);
+  assert.equal(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v1.0.0', { login: 'boss', authorAssociation: 'MEMBER' })] }, { trust }).ok, true);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v1.0.0'), reopen] }).detail, /reopened/);
+  assert.match(verdict({ state: 'OPEN', labels: [], comments: [mk('First stable version: v1.0.0')] }).detail, /no `decision-recorded` label/);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('we are ready')] }).detail, /no `First stable version: v1\.0\.0` line/);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v2.0.0')] }).detail, /names v2\.0\.0, not v1\.0\.0/);
+  assert.match(verdict({ state: 'OPEN', labels, comments: [mk('First stable version: v1.0.0\nFirst stable version: v1.0.0')] }).detail, /names 2 first stable version lines/);
+});

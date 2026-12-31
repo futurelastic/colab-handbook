@@ -52,6 +52,7 @@ const NOT_IN_NEXT = {
   worktrees: 'per-session listing',
   ship: 'Phase B, driven by code-ship',
   landed: 'per-branch query used by code-sweep',
+  branches: 'remote-branch cleanup run on purpose, pointed to by code-sweep — a new machine has nothing to prune (#848)',
   holders: 'per-file query used by code-start',
   'batch-stats': 'per-repo tuning report for ship-batch knobs, read when a repo picks its values (#554)',
   'ci-profile': 'per-repo CI-duration report; ci-wait reads the same bounds itself (#559)',
@@ -62,6 +63,7 @@ const NOT_IN_NEXT = {
   'release-notes': 'release-time tool',
   'release-status': 'release-time report across tag-gated repos',
   template: 'optional per-repo copy, pointed to by §9 adoption, not by machine setup',
+  coauthor: 'run by a session before a commit, and only on a desk several people share — needs a desk-specific command, so there is nothing to run at setup (#793)',
   config: 'register writes the one config key a new machine needs',
   factory: 'per-repo read of trunk\'s factories file, used by claims and hand-offs — nothing to set up (#743)',
 };

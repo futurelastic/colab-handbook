@@ -77,9 +77,9 @@ function audit(dir) {
 
 const hasText = (list, rx) => list.some((t) => rx.test(t));
 
-// --- no CLAUDE.md at all: not this check's business -------------------------
+// --- no instruction file at all: not this check's business -----------------
 
-test('a repo with no CLAUDE.md gets no size finding', () => {
+test('a repo with neither CLAUDE.md nor AGENTS.md gets no size finding', () => {
   const r = audit(fixture(null));
   assert.ok(!hasText(r.fails.concat(r.warns), /CLAUDE\.md/), r.fails.concat(r.warns).join(' | '));
 });
@@ -94,7 +94,7 @@ test('a small, ordinary CLAUDE.md is clean', () => {
 });
 
 test('a CLAUDE.md over the byte ceiling warns, even with modest line lengths', () => {
-  // Many short-ish lines, none individually huge, but the FILE clears 40 KB.
+  // Many short-ish lines, none individually huge, but the FILE clears the ceiling.
   const line = '- `docs/topic.md` — a router line describing where the depth actually lives.\n';
   const body = '# CLAUDE.md\n\n' + line.repeat(700); // ~700 * 79 bytes ≈ 55 KB
   const r = audit(fixture(body));
@@ -109,8 +109,29 @@ test('the byte-ceiling finding names #64 and code-wrap A2', () => {
 });
 
 function CLAUDE_MD_TOO_BIG_BYTES() {
-  return 41 * 1024; // just over the 40 KB advisory ceiling
+  return 41 * 1024; // well over the 8 KB advisory ceiling
 }
+
+// --- #800: a repo whose only instruction file is AGENTS.md is measured too ---
+
+const AGENTS_LINE = '- `docs/topic.md` — a router line describing where the depth actually lives.\n';
+
+test('#800: a 9 KB AGENTS.md-only repo warns, naming AGENTS.md', () => {
+  const agents = '# AGENTS.md\n\n' + AGENTS_LINE.repeat(120); // ~9 KB, no single outlier line
+  assert.ok(Buffer.byteLength(agents, 'utf8') > 8 * 1024, 'fixture must clear 8 KB');
+  const r = audit(fixture(null, { 'AGENTS.md': agents }));
+  assert.ok(hasText(r.warns, /AGENTS\.md is \d+ bytes.*advisory ceiling \(#64\)/), r.warns.join(' | '));
+  assert.ok(!hasText(r.warns, /CLAUDE\.md is \d+ bytes/), r.warns.join(' | '));
+  assert.deepStrictEqual(r.fails, []);
+});
+
+test('#800: a 7 KB AGENTS.md-only repo is clean', () => {
+  const agents = '# AGENTS.md\n\n' + AGENTS_LINE.repeat(90); // ~7 KB, under the 8 KB ceiling
+  assert.ok(Buffer.byteLength(agents, 'utf8') < 8 * 1024, 'fixture must stay under 8 KB');
+  const r = audit(fixture(null, { 'AGENTS.md': agents }));
+  assert.ok(!hasText(r.warns, /advisory ceiling/), r.warns.join(' | '));
+  assert.deepStrictEqual(r.fails, []);
+});
 
 // --- the per-line ceiling: the actual "pointer became a copy" signature -----
 
@@ -163,9 +184,9 @@ function derivedSpan(id, innerLine, count) {
 
 test('authored content alone under the ceiling does not warn, even with a huge derived span pushing total bytes over it', () => {
   const authored = '# CLAUDE.md\n\nSome router text.\n\n| doc | what |\n|---|---|\n| docs/a.md | thing a |\n';
-  // The derived span alone clears 40 KB; authored content is tiny.
+  // The derived span alone clears the ceiling; authored content is tiny.
   const derived = derivedSpan('toc', '| docs/x.md | a generated index row |', 700); // ~40 * 700 ≈ 28 KB, push a bit more
-  const bigDerived = derivedSpan('toc', '| docs/x.md | a generated index row pushing past forty kilobytes total |', 700);
+  const bigDerived = derivedSpan('toc', '| docs/x.md | a generated index row pushing past eight kilobytes total |', 700);
   const body = authored + bigDerived;
   const r = audit(fixture(body));
   assert.ok(!hasText(r.warns, /CLAUDE\.md is \d+ bytes/), r.warns.join(' | '));

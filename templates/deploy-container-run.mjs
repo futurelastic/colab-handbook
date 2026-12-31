@@ -11,8 +11,10 @@
 //   4. green only when what RUNS is vX.Y.Z: the adapter checks the stack and its containers, then
 //      release.health-url must report X.Y.Z;
 //   5. any failure after the platform accepted the call rolls back to what ran before (the
-//      previous final), verifies that, and still fails the run. A manual rollback is a re-run
-//      with the previous tag.
+//      previous final), verifies that, and still fails the run. One exception: a refusal that left
+//      the stack in error with its containers untouched sends NO rollback (on such a stack the
+//      rollback itself would remove them) — the previous version is still running, the run records
+//      that and fails. A manual rollback is a re-run with the previous tag.
 // The outcome — "running vX.Y.Z at <time>" or the failure — goes to the run summary and, when one
 // exists, to the release issue (the issue whose body STARTS with `<!-- colab:release version=vX.Y.Z -->`;
 // one that only mentions it is not the record — #576).
@@ -147,6 +149,19 @@ export function previousFinalTag(tags, current) {
   const older = (tags || []).map((t) => [t, key(t)]).filter(([, k]) => k && (!cur || cmp(k, cur) < 0));
   older.sort((a, b) => cmp(b[1], a[1]));
   return older.length ? older[0][0] : null;
+}
+
+/** The one final tag every listed image is running at, read from the containers — else null. */
+export function runningFinalTag(containers, refs) {
+  if (!containers) return null;
+  const tags = new Set();
+  for (const ref of refs) {
+    const running = containers.filter((c) => c.state === 'running' && c.image.startsWith(`${ref}:`));
+    if (!running.length) return null;
+    for (const c of running) tags.add(c.image.slice(ref.length + 1));
+  }
+  const [tag] = tags;
+  return tags.size === 1 && FINAL_TAG.test(tag) ? tag : null;
 }
 
 export async function loadAdapter(name) {
@@ -324,19 +339,37 @@ export async function run(opts, io) {
     return fail(reason.message);
   }
 
-  // 4. Roll back: what ran before, when it was a final; else the previous final tag.
+  // 4. Roll back: what ran before, when it was a final; else the previous final tag. A stack that
+  // was already in error stores the tag that was refused, so only its containers say what ran.
+  const ran = runningFinalTag(snap.containers, refs);
   const snapTag = snap.ref && /^refs\/tags\//.test(snap.ref) ? snap.ref.slice('refs/tags/'.length) : null;
   const envTag = ((snap.env || []).find((e) => e.name === 'IMAGE_TAG') || {}).value || null;
-  const backTag = [snapTag, envTag].find((t) => t && FINAL_TAG.test(t)) || null;
+  const backTag = snap.inError ? ran : [snapTag, envTag].find((t) => t && FINAL_TAG.test(t)) || null;
+
+  // 4a. Refused with the stack in error: the rollback PUT would first remove the containers, so it is
+  // sent only when the refused deploy changed them. Unreadable containers → the version URL answers.
+  if (reason.untouched === true || reason.untouched === null) {
+    const was = ran || backTag;
+    const still = was ? await waitForVersion(healthUrl, was.slice(1), io, io.timing.verifyTimeoutS, auth) : false;
+    if (reason.untouched || still) {
+      const which = was ? ` (${was}, ${still ? 'verified' : `NOT verified: ${healthUrl} does not report it`})` : '';
+      const line = `deploy of ${tag} failed at ${at()}: ${reason.message}; refused, the previous version is still running${which}; no rollback sent`
+        + `${reason.untouched ? '' : ' (the containers could not be read; the version URL answers for them)'}. `
+        + 'The stack is left in error: the next redeploy removes the running containers before it deploys, so fix the cause first';
+      record(io, tag, line);
+      return fail(line);
+    }
+  }
+
   let back = null; let verified = false;
   try {
-    if (backTag) {
+    if (backTag && !snap.inError) {
       back = backTag;
       await adapter.restore(cfg, snap, io, { tag: backTag, images: refs });
-    } else if (previous) {
-      back = previous;
-      const prevSha = io.sh('git', ['rev-parse', `${previous}^{commit}`]).stdout.trim();
-      await adapter.deploy(cfg, { tag: previous, tagSha: prevSha, images: refs, fileContent: snap.fileContent }, io, snap);
+    } else if (backTag || previous) {
+      back = backTag || previous; // never `restore` a stack in error: it would put the refused tag back
+      const prevSha = io.sh('git', ['rev-parse', `${back}^{commit}`]).stdout.trim();
+      await adapter.deploy(cfg, { tag: back, tagSha: prevSha, images: refs, fileContent: snap.fileContent }, io, snap);
     }
     if (back) verified = await waitForVersion(healthUrl, back.slice(1), io, io.timing.verifyTimeoutS, auth);
   } catch (e) {

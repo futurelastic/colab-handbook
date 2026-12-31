@@ -178,3 +178,15 @@ test('#723 githubBranchHeadRedVerdict: green from the runs that exist, an expect
   const d = githubBranchHeadRedVerdict({ ...ghHead, run: { status: 'completed', conclusion: 'success', missing: [{ ...missing[0], dispatch: true }] } });
   assert.match(d.detail, /`gh workflow run ci\.yml --ref /);
 });
+
+test('#826: on a forge, a head with no status passes only where neither tree defines CI', () => {
+  const none = { ...base, run: { status: 'none' }, contains: true };
+  assert.strictEqual(staleBaseVerdict(none).ok, true, 'GitHub passes no forgeCiDefined — unchanged');
+  assert.strictEqual(staleBaseVerdict({ ...none, forgeCiDefined: false }).ok, true);
+  for (const forgeCiDefined of [true, null]) {
+    const r = staleBaseVerdict({ ...none, forgeCiDefined });
+    assert.deepStrictEqual([r.ok, r.verdict, r.selfClearing], [false, 'no-run', true], String(forgeCiDefined));
+    assert.match(r.detail, /an unreported check never passes/);
+  }
+  assert.strictEqual(staleBaseVerdict({ ...none, forgeCiDefined: true, contains: 'no-change' }).ok, true, 'evidence-close lands nothing');
+});

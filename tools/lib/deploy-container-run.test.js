@@ -51,8 +51,12 @@ function fakePortainer(opts = {}) {
     healthBody: opts.healthBody || ((v) => JSON.stringify({ version: v })),
     healthNever: opts.healthNever || null, // a tag whose version the endpoint never reports
     healthAuth: opts.healthAuth || null, // [header-name, expected value]: /version is 401 without it
+    error4: opts.error4 || null, // (tag => bool): accepted, then settles with Status 4, containers left as they are
+    settlesAs: 1,
+    listing: opts.listing || null, // (nth list call => http status) — a container list that cannot be read
+    lists: 0,
   };
-  st.containers = () => st.images.map((ref) => ({ Image: `${ref}:${st.running}`, State: 'running' }));
+  st.containers = () => (st.running ? st.images.map((ref) => ({ Image: `${ref}:${st.running}`, State: 'running' })) : []);
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -65,14 +69,17 @@ function fakePortainer(opts = {}) {
         if (st.healthAuth && req.headers[st.healthAuth[0]] !== st.healthAuth[1]) return send(401, { message: 'unauthorized' });
         if (st.healthLag > 0) { st.healthLag--; return send(200, st.healthBody('1.2.2')); }
         if (st.healthNever && st.running === st.healthNever) return send(200, st.healthBody('0.0.0'));
+        if (!st.running) return send(503, { message: 'nothing is running' });
         return send(200, st.healthBody(st.running.slice(1)));
       }
       if (req.method === 'GET' && u.pathname === '/api/stacks/5') {
-        if (st.stack.Status === 3 && st.pending-- <= 0) st.stack.Status = 1;
+        if (st.stack.Status === 3 && st.pending-- <= 0) st.stack.Status = st.settlesAs;
         return send(200, st.stack);
       }
       if (req.method === 'GET' && u.pathname === '/api/stacks/5/file') return send(200, { StackFileContent: st.file });
       if (req.method === 'GET' && u.pathname === '/api/endpoints/2/docker/containers/json') {
+        const forced = st.listing && st.listing(++st.lists);
+        if (forced) return send(forced, { message: 'forced' });
         return send(200, st.stack.Status === 3 ? [] : st.containers());
       }
       if (req.method === 'PUT' && (u.pathname === '/api/stacks/5/git/redeploy' || u.pathname === '/api/stacks/5')) {
@@ -84,6 +91,10 @@ function fakePortainer(opts = {}) {
         const ref = json.RepositoryReferenceName;
         const tag = ref ? ref.replace('refs/tags/', '') : envTag;
         if (ref && !SHA[tag]) return send(500, { message: "Unable to clone git repository: couldn't find remote ref" });
+        // Portainer removes a stack that is in error before it deploys it again (#857)
+        if (st.stack.Status === 4) st.running = null;
+        const errs = Boolean(st.error4 && st.error4(tag));
+        st.settlesAs = errs ? 4 : 1;
         st.stack.Status = 3;
         st.pending = st.deployingPolls;
         st.stack.Env = json.Env;
@@ -92,7 +103,7 @@ function fakePortainer(opts = {}) {
           st.stack.GitConfig.ConfigHash = st.refuse === 'hash' ? SHA['v1.2.1'] : SHA[tag];
         }
         if (json.StackFileContent !== undefined) st.file = json.StackFileContent;
-        const refused = typeof st.refuse === 'function' ? st.refuse(tag) : st.refuse === 'containers';
+        const refused = errs || (typeof st.refuse === 'function' ? st.refuse(tag) : st.refuse === 'containers');
         if (!refused) st.running = envTag;
         return send(200, st.stack);
       }
@@ -393,6 +404,99 @@ test('rollback falls back to the previous final tag when the stack ran a branch'
     assert.equal(await d.run({ tag: 'v1.2.3' }, io), 1);
     assert.equal(st.puts[1].body.RepositoryReferenceName, 'refs/tags/v1.2.2');
     assert.deepEqual(st.puts[1].body.Env, [{ name: 'MODE', value: 'prod' }, { name: 'IMAGE_TAG', value: 'v1.2.2' }]);
+  } finally { await st.close(); }
+});
+
+// ---- a refusal that left the containers alone is not rolled back (#857) ------------------------------
+
+/** Run a deploy of v1.2.3 that the platform settles with Status 4, and hand the platform and io to `check`. */
+async function refusedDeploy(opts, check, env = {}) {
+  const d = await load(RUN);
+  const st = await fakePortainer({ error4: () => true, ...opts });
+  try {
+    const io = ioFor(envFor(st, { ...(st.kind === 'file' ? { PORTAINER_COMPOSE_FILE: 'c.yml' } : {}), ...env }), { files: { 'c.yml': 'services:\n  web: {}\n' } });
+    assert.equal(await d.run({ tag: 'v1.2.3' }, io), 1, io.out.join('\n'));
+    check(st, io, io.out.join('\n'));
+  } finally { await st.close(); }
+}
+
+for (const kind of ['file', 'git']) {
+  test(`#857 ${kind} stack: Status 4 with the old containers still running sends exactly one PUT and says the previous version runs`, async () => {
+    await refusedDeploy({ kind }, (st, io, out) => {
+      assert.equal(st.puts.length, 1, out);
+      assert.equal(st.running, 'v1.2.2', 'the healthy containers were not removed');
+      const [c] = ghComments(io);
+      assert.match(c, /^deploy of v1\.2\.3 failed at .*Status 4.*refused, the previous version is still running \(v1\.2\.2, verified\); no rollback sent/);
+      assert.match(c, /the next redeploy removes the running containers/);
+      assert.ok(st.requests.some((r) => r.path === '/version'), 'the version URL was read');
+    });
+  });
+}
+
+test('#857 Status 4 with the old containers gone still sends the rollback', async () => {
+  const d = await load(RUN);
+  const st = await fakePortainer({ kind: 'file', error4: (tag) => tag === 'v1.2.3' });
+  try {
+    // the refused deploy took the containers down before the platform settled on Status 4
+    st.containers = () => (st.puts.length === 1 ? [] : [{ Image: `${IMG}:v1.2.2`, State: 'running' }]);
+    const io = ioFor(envFor(st, { PORTAINER_COMPOSE_FILE: 'c.yml' }), { files: { 'c.yml': 'services: {}\n' } });
+    assert.equal(await d.run({ tag: 'v1.2.3' }, io), 1);
+    assert.equal(st.puts.length, 2, io.out.join('\n'));
+    assert.match(ghComments(io)[0], /rolled back to v1\.2\.2/);
+    assert.doesNotMatch(ghComments(io)[0], /still running/);
+  } finally { await st.close(); }
+});
+
+test('#857 Status 4 with a container changed still sends the rollback', async () => {
+  const d = await load(RUN);
+  const st = await fakePortainer({ kind: 'file', images: [IMG, IMG2], error4: (tag) => tag === 'v1.2.3' });
+  try {
+    // one of the two images was recreated on the new tag, the other left
+    st.containers = () => [{ Image: `${IMG}:${st.puts.length === 1 ? 'v1.2.3' : 'v1.2.2'}`, State: 'running' }, { Image: `${IMG2}:v1.2.2`, State: 'running' }];
+    const io = ioFor(envFor(st, { PORTAINER_COMPOSE_FILE: 'c.yml', DEPLOY_IMAGES: `${IMG} web\n${IMG2} form\n` }), { files: { 'c.yml': 'services: {}\n' } });
+    assert.equal(await d.run({ tag: 'v1.2.3' }, io), 1);
+    assert.equal(st.puts.length, 2, io.out.join('\n'));
+  } finally { await st.close(); }
+});
+
+test('#857 a stack that ran a branch is left alone too — what ran is read from the containers, not from a tag', async () => {
+  await refusedDeploy({ ref: 'refs/heads/main', env: [{ name: 'MODE', value: 'prod' }] }, (st, io, out) => {
+    assert.equal(st.puts.length, 1, out);
+    assert.match(ghComments(io)[0], /previous version is still running \(v1\.2\.2, verified\)/);
+  });
+});
+
+test('#857 containers that cannot be read: the version URL answers for them', async () => {
+  await refusedDeploy({ kind: 'file', listing: (n) => (n > 1 ? 500 : 0) }, (st, io, out) => {
+    assert.equal(st.puts.length, 1, out);
+    assert.match(ghComments(io)[0], /still running \(v1\.2\.2, verified\); no rollback sent \(the containers could not be read/);
+  });
+  // … and one that does not report the previous version leaves the rollback as it was
+  await refusedDeploy({ kind: 'file', listing: (n) => (n > 1 ? 500 : 0), healthNever: 'v1.2.2' }, (st, io, out) => {
+    assert.equal(st.puts.length, 2, out);
+    assert.match(ghComments(io)[0], /rolled back to v1\.2\.2/);
+  });
+});
+
+test('#857 containers unchanged but the version URL does not report them: still no rollback, and it says NOT verified', async () => {
+  await refusedDeploy({ healthNever: 'v1.2.2' }, (st, io, out) => {
+    assert.equal(st.puts.length, 1, out);
+    assert.match(ghComments(io)[0], /previous version is still running \(v1\.2\.2, NOT verified: .*\/version does not report it\)/);
+  });
+});
+
+test('#857 the next run on a stack left in error rolls back to what RAN, never to the refused tag it stores', async () => {
+  const d = await load(RUN);
+  // left by a refused run: stored tag v1.2.3, containers still v1.2.2
+  const st = await fakePortainer({ kind: 'file', env: [{ name: 'IMAGE_TAG', value: 'v1.2.3' }], error4: (tag) => tag === 'v1.2.3' });
+  st.stack.Status = 4;
+  try {
+    const io = ioFor(envFor(st, { PORTAINER_COMPOSE_FILE: 'c.yml' }), { files: { 'c.yml': 'services: {}\n' } });
+    assert.equal(await d.run({ tag: 'v1.2.3' }, io), 1);
+    assert.equal(st.puts.length, 2, io.out.join('\n'));
+    assert.equal(st.puts[1].body.Env.find((e) => e.name === 'IMAGE_TAG').value, 'v1.2.2');
+    assert.equal(st.running, 'v1.2.2');
+    assert.match(ghComments(io)[0], /rolled back to v1\.2\.2 \(verified\)/);
   } finally { await st.close(); }
 });
 

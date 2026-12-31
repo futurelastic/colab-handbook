@@ -25,6 +25,18 @@ const STACKS = ['node', 'python', 'laravel'];
 const read = (name) => fs.readFileSync(path.join(REPO_ROOT, 'templates', name), 'utf8');
 const LIGHT = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci-light.yml'), 'utf8');
 const HAS_JQ = spawnSync('jq', ['--version']).status === 0;
+// The workflow-level `env:` the scripts read (BRAKE_AFTER, RED_STREAK, TRUNK_LANES …) — a step sees it as env.
+/** A workflow-level `env:` block scalar `name: |` of `text`, dedented (the mini parser keeps only its `|`). */
+function envBlockOf(text, name) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l === `  ${name}: |`);
+  assert.ok(at >= 0, `env ${name} not found`);
+  const body = [];
+  for (let i = at + 1; i < lines.length && (lines[i] === '' || lines[i].startsWith('    ')); i++) body.push(lines[i].slice(4));
+  return body.join('\n').trimEnd() + '\n';
+}
+const NODE_HEAVY = fs.readFileSync(path.join(REPO_ROOT, 'templates', 'ci-node-heavy.yml'), 'utf8');
+const WF_ENV = { ...Object.fromEntries(Object.entries(yaml.parse(NODE_HEAVY).env).map(([k, v]) => [k, String(v)])), RED_STREAK: envBlockOf(NODE_HEAVY, 'RED_STREAK') };
 
 const TMP = [];
 process.on('exit', () => { for (const d of TMP) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {} } });
@@ -95,7 +107,7 @@ process.exit(1);
   const r = spawnSync('bash', ['-c', script], {
     cwd: cwd || dir,
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary, RUNNER_TEMP: dir, GITHUB_SERVER_URL: 'https://github.com', ...env },
+    env: { ...process.env, ...WF_ENV, PATH: `${bin}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary, RUNNER_TEMP: dir, GITHUB_SERVER_URL: 'https://github.com', ...env },
   });
   const outputs = Object.fromEntries(fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2)));
   const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : [];
@@ -184,6 +196,8 @@ test('the plan and report jobs are identical in all three heavy templates', () =
   for (const t of rest) {
     assert.strictEqual(jobText(t, 'plan'), jobText(a, 'plan'));
     assert.strictEqual(jobText(t, 'report'), jobText(a, 'report'));
+    assert.strictEqual(jobText(t, 'lanes'), jobText(a, 'lanes'));
+    assert.strictEqual(envBlockOf(t, 'RED_STREAK'), envBlockOf(a, 'RED_STREAK'));
   }
 });
 
@@ -192,7 +206,7 @@ test('the plan and report jobs are identical in all three heavy templates', () =
 const PLAN = stepScript(read('ci-node-heavy.yml'), 'Resolve the commit; skip a nightly on an unmoved trunk');
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
-const planEnv = (event, ref = '') => ({ EVENT: event, REF: ref, REPO: 'o/r', TRUNK: 'main', WORKFLOW_REF: 'o/r/.github/workflows/ci-heavy.yml@refs/heads/main' });
+const planEnv = (event, ref = '') => ({ EVENT: event, REF: ref, REPO: 'o/r', TRUNK: 'main', WORKFLOW: 'CI (heavy)', WORKFLOW_REF: 'o/r/.github/workflows/ci-heavy.yml@refs/heads/main' });
 
 test('plan: a nightly on an unmoved trunk skips, and still concludes success', () => {
   const r = runWithGh(PLAN, {
@@ -204,7 +218,7 @@ test('plan: a nightly on an unmoved trunk skips, and still concludes success', (
     ],
   });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: SHA });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: SHA, brake: '' });
   assert.match(r.stdout, /heavy-skipped/);
 });
 
@@ -213,13 +227,14 @@ test('plan: a nightly on a moved trunk runs, and names the last green nightly as
     env: planEnv('schedule'),
     rules: [
       [/^api repos\/o\/r\/commits\/main /, `${SHA}\n`],
+      [/^issue list /, ''],
       [/runs\?event=schedule/, '901\n900\n'],
       [/runs\/901\/jobs/, ''], // a skipped nightly carries no green suite job — look further back
       [/runs\/900\/jobs/, `${OLD}\n`],
     ],
   });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: OLD });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: OLD, brake: '' });
 });
 
 test('plan: a nightly skips a sha a green dispatched run already tested, and keeps the nightly range start (#719)', () => {
@@ -235,7 +250,7 @@ test('plan: a nightly skips a sha a green dispatched run already tested, and kee
     ],
   });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: OLD });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: OLD, brake: '' });
   assert.match(r.stdout, /heavy-skipped::a+ already passed this workflow in dispatched run 950/);
 });
 
@@ -244,26 +259,27 @@ test('plan: a nightly runs when no green dispatched run tested this sha, or the 
     const rules = [
       [/^api repos\/o\/r\/commits\/main /, `${SHA}\n`],
       [/runs\?event=schedule/, '901\n'],
+      [/^issue list /, ''],
       [/runs\/901\/jobs/, `${OLD}\n`],
       [/runs\/951\/jobs/, `${OLD}\n`],
     ];
     if (dispatch) rules.push(dispatch);
     const r = runWithGh(PLAN, { env: planEnv('schedule'), rules });
     assert.strictEqual(r.status, 0, r.stderr);
-    assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: OLD });
+    assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: OLD, brake: '' });
   }
 });
 
 test('plan: an unreadable history runs the suite (never skips on doubt)', () => {
   const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: [[/^api repos\/o\/r\/commits\/main /, `${SHA}\n`]] });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '' });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '', brake: 'unreadable' }); // the brake could not read the issues either
 });
 
 test('plan: a dispatch or call tests its ref and never asks about nightlies', () => {
   const r = runWithGh(PLAN, { env: planEnv('workflow_dispatch', 'v1.2.0-rc.1'), rules: [[/^api repos\/o\/r\/commits\/v1\.2\.0-rc\.1 /, `${SHA}\n`]] });
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '' });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '', brake: '' });
   assert.strictEqual(r.calls.length, 1);
 });
 
@@ -276,7 +292,7 @@ test('plan: a ref that does not resolve fails the run', () => {
 // ---- the report step: one trunk-red issue per lane -------------------------------------------
 
 const REPORT = stepScript(read('ci-node-heavy.yml'), 'File one trunk-red issue');
-const reportEnv = { REPO: 'o/r', SHA, SINCE: OLD, WORKFLOW: 'CI (heavy)', RUN_URL: 'https://github.com/o/r/actions/runs/7' };
+const reportEnv = { REPO: 'o/r', WORKFLOW_REF: 'o/r/.github/workflows/ci-heavy.yml@refs/heads/main', SHA, SINCE: OLD, WORKFLOW: 'CI (heavy)', RUN_URL: 'https://github.com/o/r/actions/runs/7' };
 const created = (calls) => calls.filter((c) => /^issue create /.test(c));
 
 test('report: no open issue → files one, naming the range since the last green nightly', () => {
@@ -289,11 +305,25 @@ test('report: no open issue → files one, naming the range since the last green
   assert.match(c[0], new RegExp(`compare/${OLD}\\.\\.\\.${SHA}`));
 });
 
-test('report: an open issue for the lane suppresses a new one', () => {
-  const r = runWithGh(REPORT, { env: reportEnv, rules: [[/^issue list /, '12\n']] });
+test('report: an open issue for the lane suppresses a new one, and gets a comment with the newest red run and the count (#809)', () => {
+  const r = runWithGh(REPORT, { env: reportEnv, rules: [
+    [/^issue list /, '12\n'],
+    [/workflows\/ci-heavy\.yml\/runs\?event=schedule/, `905\tfailure\t1700000000\thttps://x/905\n904\tfailure\t1699900000\thttps://x/904\n903\tsuccess\t1699800000\thttps://x/903\n`],
+    [/runs\/903\/jobs/, 'success'],
+    [/^issue comment /, ''],
+  ] });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(created(r.calls).length, 0);
-  assert.match(r.stdout, /#12 already reports this lane red/);
+  assert.match(r.stdout, /#12 already reports this lane red — commented \(3 red in a row\)/);
+  const c = r.calls.filter((x) => /^issue comment 12 /.test(x));
+  assert.strictEqual(c.length, 1);
+  assert.match(c[0], new RegExp(`Still red: ${reportEnv.RUN_URL.replace(/[.\/]/g, '\\$&')} at .${SHA}. — 3 red scheduled runs in a row`));
+});
+
+test('report: an open issue and a run list that cannot be read fails the job, and comments nothing (#809)', () => {
+  const r = runWithGh(REPORT, { env: reportEnv, rules: [[/^issue list /, '12\n']] });
+  assert.notStrictEqual(r.status, 0);
+  assert.ok(!r.calls.some((x) => /^issue comment /.test(x)));
 });
 
 test('report: an unreadable issue list files nothing and fails the job', () => {
@@ -305,7 +335,7 @@ test('report: an unreadable issue list files nothing and fails the job', () => {
 test('report: only on a scheduled run whose suite failed', () => {
   const job = yaml.parse(read('ci-node-heavy.yml')).jobs.report;
   assert.strictEqual(job.if, "${{ always() && github.event_name == 'schedule' && (needs.heavy.result == 'failure' || needs.secrets.result == 'failure') }}");
-  assert.deepStrictEqual(job.permissions, { issues: 'write' });
+  assert.deepStrictEqual(job.permissions, { actions: 'read', issues: 'write' });
 });
 
 // ---- release-tag: the record is published only on a green heavy lane --------------------------
@@ -509,4 +539,151 @@ test('audit: unstamped light and heavy CI copies are suggestions — no fail, no
   assert.ok(!texts.some((t) => /ci(-heavy)?\.yml/.test(t)), `a CI copy's difference is never a finding: ${texts.join(' | ')}`);
   assert.ok(r.suggestions.some((s) => /^ci\.yml unstamped/.test(s)), r.suggestions.join(' | '));
   assert.ok(r.suggestions.some((s) => /^ci-heavy\.yml unstamped/.test(s)), r.suggestions.join(' | '));
+});
+
+// ---- the brake: a red lane's schedule stops, never its dispatches (#809) ----------------------
+
+const NOW = Math.floor(Date.now() / 1000);
+const HOUR = 3600;
+/** TSV rows `id, conclusion, created epoch, url` — what red_streak's `--jq` prints, newest first. */
+const runsTsv = (rows) => rows.map(([id, c, ageHours]) => `${id}\t${c}\t${NOW - Math.round(ageHours * HOUR)}\thttps://x/${id}\n`).join('');
+const brakeRules = ({ issue = '12\n', runs, jobs = {}, issueFails = false, runsFail = false }) => [
+  [/^api repos\/o\/r\/commits\/main /, `${SHA}\n`],
+  [/workflows\/ci-heavy\.yml\/runs\?event=schedule&status=success/, ''], // no green nightly on record
+  [/^issue list /, issueFails ? '' : issue, issueFails ? 1 : 0],
+  [/workflows\/ci-heavy\.yml\/runs\?event=schedule&status=completed/, runs || '', runsFail ? 1 : 0],
+  ...Object.entries(jobs).map(([id, c]) => [new RegExp(`runs/${id}/jobs`), `${c}\n`]),
+];
+const R = (c, id, age) => [id, c, age];
+
+test('brake: the issue open and the last 3 scheduled runs red → the nightly does not run, and says so (#809)', () => {
+  const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({ runs: runsTsv([R('failure', 905, 24), R('failure', 904, 48), R('failure', 903, 72), R('success', 902, 96)]), jobs: { 902: 'success' } }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: '', brake: 'on' });
+  assert.match(r.stdout, /heavy-braked::#12 is open and the last 3 scheduled runs were all red/);
+});
+
+test('brake: fewer than 3 reds, or a green run in between, keeps the nightly running', () => {
+  for (const rows of [
+    [R('failure', 905, 24), R('failure', 904, 48), R('success', 903, 72), R('failure', 902, 96)],
+    [R('failure', 905, 24), R('failure', 904, 48)],
+    [R('success', 905, 24), R('failure', 904, 48), R('failure', 903, 72), R('failure', 902, 96)],
+  ]) {
+    const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({ runs: runsTsv(rows), jobs: { 905: 'success', 903: 'success' } }) });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '', brake: '' }, JSON.stringify(rows));
+  }
+});
+
+test('brake: a run the brake itself skipped is passed over, so the count survives the skipped nights', () => {
+  const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({
+    runs: runsTsv([R('success', 906, 12), R('failure', 905, 24), R('success', 904, 36), R('failure', 903, 48), R('failure', 902, 72)]),
+    jobs: { 906: 'skipped', 904: 'skipped' },
+  }) });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'false', since: '', brake: 'on' });
+  // …and a cancelled run is no evidence either way.
+  const c = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({ runs: runsTsv([R('cancelled', 906, 12), R('failure', 905, 24), R('failure', 904, 36), R('failure', 903, 48)]) }) });
+  assert.strictEqual(c.outputs.brake, 'on');
+});
+
+test('brake: no open issue (or one that was closed) → three reds still run: closing the issue lifts the brake', () => {
+  const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({ issue: '', runs: runsTsv([R('failure', 905, 24), R('failure', 904, 48), R('failure', 903, 72)]) }) });
+  assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '', brake: '' });
+  assert.ok(!r.calls.some((c) => /status=completed/.test(c)), 'no issue, no need to read the runs');
+});
+
+test('brake: an issue list or run list that cannot be read RUNS the suite and is flagged, never skipped (#809)', () => {
+  for (const o of [{ issueFails: true }, { runsFail: true }]) {
+    const r = runWithGh(PLAN, { env: planEnv('schedule'), rules: brakeRules({ ...o, runs: runsTsv([R('failure', 905, 24), R('failure', 904, 48), R('failure', 903, 72)]) }) });
+    assert.strictEqual(r.status, 0, r.stderr);
+    assert.deepStrictEqual(r.outputs, { sha: SHA, run: 'true', since: '', brake: 'unreadable' });
+    assert.match(r.stdout, /brake-unreadable/);
+  }
+});
+
+test('brake: only the schedule is braked — a dispatch, an official build and a gated landing run and never read the issues', () => {
+  for (const ref of ['', 'v1.2.0-rc.1']) {
+    const rules = [[/^api repos\/o\/r\/commits\/v1\.2\.0-rc\.1 /, `${SHA}\n`], ...brakeRules({ runs: runsTsv([R('failure', 905, 24), R('failure', 904, 48), R('failure', 903, 72)]) })];
+    const r = runWithGh(PLAN, { env: planEnv('workflow_dispatch', ref), rules });
+    assert.strictEqual(r.outputs.run, 'true');
+    assert.ok(!r.calls.some((c) => /^issue list|status=completed/.test(c)), r.calls.join(' | '));
+  }
+});
+
+test('brake: the plan job may read issues, exposes the brake, and the three templates carry the same defaults', () => {
+  for (const s of STACKS) {
+    const text = read(`ci-${s}-heavy.yml`);
+    const doc = yaml.parse(text);
+    assert.strictEqual(doc.jobs.plan.permissions.issues, 'read');
+    assert.strictEqual(doc.jobs.plan.outputs.brake, '${{ steps.plan.outputs.brake }}');
+    assert.strictEqual(String(doc.env.BRAKE_AFTER), '3');
+    assert.strictEqual(String(doc.env.RED_AFTER_HOURS), '24');
+    assert.strictEqual(doc.env.TRUNK_LANES, 'ci.yml');
+    assert.match(stepScript(text, 'File one trunk-red issue'), /Closing this issue marks the lane fixed: it also lifts the brake/);
+  }
+});
+
+// ---- the one-day report: one trunk-red issue per lane red over a day (#809) -------------------
+
+const LANES = stepScript(read('ci-node-heavy.yml'), 'File one trunk-red issue per lane red over a day');
+const lanesEnv = { REPO: 'o/r', TRUNK: 'main' };
+const lanesRules = ({ runs, issue = '', runsFail = false, issueFails = false }) => [
+  [/workflows\/ci\.yml\/runs\?branch=main&event=push&status=completed/, runs, runsFail ? 1 : 0],
+  [/workflows\/ci\.yml --jq/, 'CI\n'],
+  [/^issue list /, issueFails ? '' : issue, issueFails ? 1 : 0],
+  [/^label create /, ''],
+  [/^issue create /, 'https://github.com/o/r/issues/30\n'],
+  [/^issue comment /, ''],
+];
+
+test('lanes: red for under a day files nothing', () => {
+  const r = runWithGh(LANES, { env: lanesEnv, rules: lanesRules({ runs: runsTsv([R('failure', 501, 3), R('success', 500, 5)]), issue: '' }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(created(r.calls).length, 0);
+  assert.match(r.stdout, /red for 3 h, under 24/);
+});
+
+test('lanes: red for more than a day files one issue for the lane, naming the newest run and the count', () => {
+  const r = runWithGh(LANES, { env: lanesEnv, rules: lanesRules({ runs: runsTsv([R('failure', 503, 2), R('cancelled', 502, 10), R('failure', 501, 30), R('success', 500, 60)]) }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const c = created(r.calls);
+  assert.strictEqual(c.length, 1);
+  assert.match(c[0], /--title Trunk lane red: CI --label trunk-red/);
+  assert.match(c[0], /--body /);
+  const body = runWithGh(LANES, { env: lanesEnv, rules: lanesRules({ runs: runsTsv([R('failure', 503, 2), R('failure', 501, 30)]) }) }).calls.find((x) => /^issue create /.test(x));
+  assert.ok(body.includes('https://x/503'), 'the newest red run is named');
+});
+
+test('lanes: a lane that is green files nothing, however old its last red', () => {
+  const r = runWithGh(LANES, { env: lanesEnv, rules: lanesRules({ runs: runsTsv([R('success', 502, 1), R('failure', 501, 90)]) }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(created(r.calls).length, 0);
+  assert.match(r.stdout, /trunk is not red/);
+});
+
+test('lanes: a second red updates the open issue — one issue per lane, never a second', () => {
+  const r = runWithGh(LANES, { env: lanesEnv, rules: lanesRules({ runs: runsTsv([R('failure', 503, 1), R('failure', 502, 12), R('failure', 501, 30)]), issue: '30\n' }) });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(created(r.calls).length, 0);
+  const c = r.calls.filter((x) => /^issue comment 30 /.test(x));
+  assert.strictEqual(c.length, 1);
+  assert.match(c[0], /Still red: https:\/\/x\/503 — 3 red trunk runs in a row/);
+});
+
+test('lanes: a run list or issue list that cannot be read fails the job and files nothing', () => {
+  for (const o of [{ runsFail: true, runs: '' }, { issueFails: true, runs: runsTsv([R('failure', 501, 30)]) }]) {
+    const r = runWithGh(LANES, { env: lanesEnv, rules: lanesRules(o) });
+    assert.notStrictEqual(r.status, 0);
+    assert.strictEqual(created(r.calls).length, 0);
+  }
+});
+
+test('lanes: runs on the schedule even when the suite was skipped, and fails when the brake could not read (#809)', () => {
+  for (const s of STACKS) {
+    const doc = yaml.parse(read(`ci-${s}-heavy.yml`));
+    assert.strictEqual(doc.jobs.lanes.if, "${{ always() && github.event_name == 'schedule' }}");
+    assert.strictEqual(doc.jobs.lanes.needs, 'plan');
+    assert.deepStrictEqual(doc.jobs.lanes.permissions, { actions: 'read', issues: 'write' });
+    assert.match(jobText(read(`ci-${s}-heavy.yml`), 'lanes'), /- name: The brake could not read its inputs\n {8}if: \$\{\{ needs\.plan\.outputs\.brake == 'unreadable' \}\}/);
+  }
 });

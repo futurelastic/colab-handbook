@@ -91,6 +91,10 @@
 #               hold and the branch-CI run at the pushed head is the verdict. code-wrap A3 runs
 #               scripts/smoke.sh once (syntax, control bytes, self-audit, the tests for the
 #               tools/lib modules the branch changed) and no hermetic pass.
+#   branches    OPTIONAL. A one-level block: prune-after <N>d — how long a finished branch stays
+#               before `colab branches prune` deletes it (CONVENTIONS §4 Finished branches). Absent
+#               means 14 days. 3d here is the owner's ruling (#855): this repo ships fast enough that
+#               14 days keeps a long pile of branches nobody will use again.
 #   release     OPTIONAL. A one-level block: candidates auto|off · test-period <N>d ·
 #               final auto|human. Absent means the default DERIVED from exposure +
 #               deploy by CONVENTIONS §6's release rung (project.schema.md "release —
@@ -118,6 +122,8 @@ channels: [artifact]
 gate:
   smoke: sh scripts/smoke.sh
   authoritative: ci
+branches:
+  prune-after: 3d
 release:
   candidates: auto
   test-period: 0d   # was 3d (#613) — 0d is valid only with final: human (project.schema.md, #549)

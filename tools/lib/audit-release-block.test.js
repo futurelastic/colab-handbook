@@ -22,6 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const decisionRecord = require('./decision-record');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const AUDIT = path.join(REPO_ROOT, 'audit', 'audit.mjs');
@@ -143,14 +144,14 @@ function fakeGhIssue(num, record) {
   return dir;
 }
 
-function auditWithGh(dir, ghDir) {
+function auditWithGh(dir, ghDir, extraArgs = []) {
   execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/an-owner/a-repo.git'], { cwd: dir });
   let stdout;
   try {
-    stdout = execFileSync('node', [AUDIT, '--json', '--local', dir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PATH: `${ghDir}:${process.env.PATH}` } });
+    stdout = execFileSync('node', [AUDIT, '--json', '--local', dir, ...extraArgs], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PATH: `${ghDir ? `${ghDir}:` : ''}${process.env.PATH}` } });
   } catch (err) { stdout = err.stdout || ''; }
   const r = JSON.parse(stdout).results[0];
-  return { fails: r.findings.filter((f) => f.level === 'fail').map((f) => f.text), warns: r.findings.filter((f) => f.level === 'warn').map((f) => f.text) };
+  return { fails: r.findings.filter((f) => f.level === 'fail').map((f) => f.text), warns: r.findings.filter((f) => f.level === 'warn').map((f) => f.text), raw: r };
 }
 
 const DECISION = { body: '⚖ Decision recorded — ruled-by `Operator` · answers `-` · host `box` · 2026-10-02T00:00:00Z', createdAt: '2026-10-02T00:00:00Z', authorAssociation: 'OWNER', author: { login: 'op' } };
@@ -289,4 +290,48 @@ test('#452: a deploy-container copy with no release.health-url is an advisory', 
   assert.ok(hasText(r.warns, /deploy-container\.yml deploys through deploy-container-run, but release\.health-url is not declared/), r.warns.join(' | '));
   const declared = audit(fixture(`${RELEASED_TAG}release:\n  health-url: https://app.example.com/version\n`, { '.github/workflows/deploy-container.yml': CONTAINER }));
   assert.ok(!hasText(all(declared), /deploy-container-run, but release\.health-url/), all(declared).join(' | '));
+});
+
+
+// ---- #869: release.first-stable points at a recorded decision naming v1.0.0 -----------------------
+
+const FS_DECL = `${RELEASED_NO_PROD}release:\n  first-stable: 7\n`;
+const fsDecision = (body = 'First stable version: v1.0.0\n\nthe API is stable') => ({
+  body: decisionRecord.decisionCommentBody('Boss', '-', 'box', '2026-10-02T00:00:00Z', body),
+  createdAt: '2026-10-02T00:00:00Z', authorAssociation: 'OWNER', author: { login: 'boss' },
+});
+const fsIssue = (comments, state = 'CLOSED') => ({ state, labels: [{ name: 'decision-recorded' }], comments });
+
+test('#869 oracle 28: a live recorded first-stable decision passes the audit', () => {
+  const r = auditWithGh(fixture(FS_DECL), fakeGhIssue(7, fsIssue([fsDecision()])));
+  assert.ok(!hasText(r.fails, /release\.first-stable|release\./), r.fails.join(' | '));
+  assert.deepStrictEqual(r.raw.releaseFirstStable, { issue: 7, ok: true, ruledBy: 'Boss' });
+});
+
+test('#869 oracle 28: a reopened first-stable decision fails the audit and names why', () => {
+  const r = auditWithGh(fixture(FS_DECL), fakeGhIssue(7, fsIssue([fsDecision(), REOPEN], 'OPEN')));
+  assert.ok(hasText(r.fails, /release\.first-stable #7 has no resolvable first stable version — .*reopened/), r.fails.join(' | '));
+  assert.strictEqual(r.raw.releaseFirstStable.ok, false);
+});
+
+test('#869 oracle 28: an unreadable first-stable decision fails closed', () => {
+  const r = auditWithGh(fixture(FS_DECL), fakeGhIssue(7, null));
+  assert.ok(hasText(r.fails, /release\.first-stable #7 has no resolvable first stable version — .*could not be read/), r.fails.join(' | '));
+  assert.strictEqual(r.raw.releaseFirstStable.ok, false);
+});
+
+test('#869 oracle 28: a decision naming another version fails the audit', () => {
+  const r = auditWithGh(fixture(FS_DECL), fakeGhIssue(7, fsIssue([fsDecision('First stable version: v2.0.0\n\nnot 1.0')])));
+  assert.ok(hasText(r.fails, /release\.first-stable #7 has no resolvable first stable version — .*decision body names v2\.0\.0, not v1\.0\.0/), r.fails.join(' | '));
+});
+
+test('#869 oracle 28: a decision body with no version line fails the audit', () => {
+  const r = auditWithGh(fixture(FS_DECL), fakeGhIssue(7, fsIssue([fsDecision('the API looks stable')])));
+  assert.ok(hasText(r.fails, /release\.first-stable #7 has no resolvable first stable version/), r.fails.join(' | '));
+});
+
+test('#869 oracle 29: --offline records release.first-stable as not checked and does not fail', () => {
+  const r = auditWithGh(fixture(FS_DECL), null, ['--offline']);
+  assert.ok(!hasText(r.fails, /release\.first-stable/), r.fails.join(' | '));
+  assert.deepStrictEqual(r.raw.releaseFirstStable, { issue: 7, ok: null, checked: false, reason: '--offline' });
 });

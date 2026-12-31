@@ -69,7 +69,9 @@ A candidate a human has put `release-hold` on is held for the workflow exactly a
 a person.
 The handbook ships one to copy, [`templates/release-auto.yml`](../../templates/release-auto.yml)
 (#425): cut on a green CI run on `main`, finalize daily, and **publish in the same run**; an hourly
-run re-tries only a refused cut, once the fetched colab CLI has moved (#547). It reads and creates
+run re-tries only a refused cut, once the fetched colab CLI has moved (#547). On route
+`deploy-tag-fast` a head held by the final spacing is waited for by a run the workflow starts
+itself, never by a schedule ([releases](releases.md), #849). It reads and creates
 tags and writes no commit. The same file fits `trunk: main` and `trunk: dev` + `deploy: tag` (#429):
 on the latter `main` moves only when trunk is promoted, so the promotion's green CI run is the
 trigger, and the CLI cuts only when `main`'s head is a promotion of trunk.

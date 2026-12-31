@@ -31,6 +31,46 @@ line costs one traceability record and a published hostname cannot be taken back
 therefore covers private repositories only. A `branchPrefix: machine` branch name still carries
 the label too, and that stays a deliberate choice for the repo that declares it. Why: [ADR 539](../../docs/adr/539-branches-and-commits-rationale.md).
 
+## Co-author credit on a shared desk (#793)
+
+The rule: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-branches-and-commits), item 9.
+
+When several people use one desk, the desk's identity authors and pushes every commit, and the
+person who asked for the work is named beside it:
+`Co-authored-by: <name> <forge noreply address>`, next to `Machine:` on the squash.
+
+**The branch commit is the record.** Who typed a turn can be read only by the working session, while
+the turn runs; `colab ship` runs later, usually elsewhere. So the session runs `colab coauthor` in
+each turn that asks for work and puts the printed line on its next commit
+(`git commit --trailer "<line>"`). The composed squash carries every such line, once per address;
+`--message` gets the forge noreply ones added back. Nothing mechanical forces the call: a turn whose
+session never ran it is not credited, and ship cannot tell that apart from nobody.
+
+**The command colab runs.** `colab` reads no session and no contact book itself. The machine names a
+command that does — `colab config set coauthor '["/path/to/command", "arg"]'`, `""` to unset. It runs
+without a shell, in the session's directory and environment, for at most 10 s, and prints one JSON
+object:
+
+| Output | Means |
+|---|---|
+| `{"person": null}` | nobody to credit: one person uses this desk, or the input proves no person |
+| `{"person": "<id>", "name": "<name>", "address": "<forge noreply>"}` | credit this person |
+| the same without `address` | the person's contact record holds no forge address |
+| non-zero exit | could not find out — never read as nobody |
+
+Answer `null` on a one-person desk: that keeps its squash trailers exactly as they were.
+
+- **Only a forge noreply address is written** — `…@users.noreply.<host>` on GitHub,
+  `…@noreply.<host>` on another forge, for the repo's own host. Any other address counts as no forge
+  address, so a private mail address never reaches a commit.
+- **No forge address** → the branch commit carries `Co-author-omitted: <name> - …`. Ship strips that
+  line from the squash and prints `Co-author left out: …` (`--dry --json`: `coauthorsOmitted`).
+- **Public repository** (the `Machine:` rule above, fail-closed row included) → no line at all, and
+  the command is not run: branch commits are pushed too. A public repo never credits a co-author this
+  way.
+- **The commit's own author** is never its co-author.
+- **Not configured** → nothing changes anywhere.
+
 ## The squash-subject picker (#261)
 
 The rule: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-branches-and-commits), item 8.
@@ -104,10 +144,14 @@ The rules: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-bra
   `ok: true` advisory row. The tool never applies the hold itself. Which kind, whose wake
   and which date are the shipper's call, never the tool's — the gate does not file the
   remainder issue either. Why: [ADR 539](../../docs/adr/539-branches-and-commits-rationale.md).
+- **A declared hold on a closing issue refuses the ship (#847).** The gate, the paths it runs on and
+  the two warnings: [`readiness.md`, *Holds*](readiness.md#holds--every-label-that-stops-a-start-names-its-owner-and-its-wake-360).
 - **[Hard — gate: colab ship refuses uncorroborated issue]** **Every closed issue must be corroborated by git, not the claim registry alone (#87).**
   Corroboration reads two git-side sources: the branch name's
   **trailing** number group, and `#N` or `(issue N)` (#611) references in **commit bodies** (never a
   bare number). An issue named by neither is a finding — `colab ship` refuses; a hand merge must perform the same check.
+  In a prepared revert `<type>/revert-<sha>-<N…>` the leading value is read as the commit's hex prefix
+  (whether or not it is all digits), so `fix/revert-1234567-99` corroborates `99`, never `1234567` (#824).
   Do not resolve it by quietly writing `Refs #N` — that hides the collision; `--refs`
   exists for when an operator actually means it. Why: [ADR 539](../../docs/adr/539-branches-and-commits-rationale.md).
 - **[Hard — gate: evidence-close needs an evidence comment]** **A deliverable with no diff still has to close (#90).** A decision recorded, an

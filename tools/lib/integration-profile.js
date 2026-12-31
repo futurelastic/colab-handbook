@@ -90,9 +90,12 @@ function heavyVerdict(rows) {
  * trunk has not moved since the cut; it exercises every surface while a candidate's own dispatch owes
  * only its legs, so a nightly red must not outrank the candidate's green dispatch (and a later nightly
  * must not undo a manual re-dispatch). Same rule `colab ship` applies to a merge verdict (verify-runs.js:
- * `schedule` is not a verifying event). A row without an `event` stays (a forge's rows carry none), and
- * null passes through as `unread`. A candidate whose only heavy run is a nightly then reads `none`:
- * the start-command hint, never a borrowed verdict.
+ * `schedule` is not a verifying event). A row without an `event` is kept (absence of the field never
+ * excludes), and null passes through as `unread`. #818: a forge's heavy rows DO carry the trigger —
+ * `heavyRowsFromRuns` reports the run's real one (`trigger_event` when the forge gives one, else
+ * `event`), so a Forgejo nightly (`event: "push"`, `trigger_event: "schedule"`) reads `schedule`
+ * here and is dropped like any other. A candidate whose only heavy run is a nightly then reads
+ * `none`: the start-command hint, never a borrowed verdict.
  */
 function withoutScheduledRows(rows) {
   if (!Array.isArray(rows)) return rows;

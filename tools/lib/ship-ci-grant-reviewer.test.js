@@ -283,3 +283,67 @@ test('#730: a cancelled run on its FIRST attempt stays out of the red set — th
   assert.match(r.err, /could not be measured|not red on trunk/);
   assert.doesNotMatch(log(), /^issue (comment|edit)/m);
 });
+
+// ---- #689: a trunk red that is only a wholly skipped workflow — no failed job anywhere ----
+
+const SKIPPED_W = 'deploy-gate';
+/**
+ * Trunk's runs at the red sha: SKIPPED_W concluded `skipped`, plus `trunkCi` rows (none by default, so
+ * nothing at the sha can verify the code and #688 leaves the skip standing; a function of the red sha). The branch's own runs:
+ * SKIPPED_W as `branchW`, beside a green CI run.
+ */
+function skippedTrunk(fx, { trunkCi = () => [], branchW = {} } = {}) {
+  const head = branch(fx, 'fix/trunk-red-7');
+  const red = fx.g(fx.work, 'rev-parse', 'main').trim();
+  const bW = { conclusion: 'success', job: 'success', ...branchW };
+  const log = scriptGh(fx, {
+    issue: { state: 'OPEN', title: 'TRUNK RED: deploy-gate skipped on main', labels: [] },
+    labels: ['ci-granted', 'in-progress'],
+    runs: {
+      main: [ghRun(red, 'main', { databaseId: 101, workflowName: SKIPPED_W, workflowDatabaseId: 12, conclusion: 'skipped' }), ...trunkCi(red)],
+      'fix/trunk-red-7': [
+        ghRun(head, 'fix/trunk-red-7', { databaseId: 201, workflowName: SKIPPED_W, workflowDatabaseId: 12, conclusion: bW.conclusion }),
+        ghRun(head, 'fix/trunk-red-7', { databaseId: 202 }),
+      ],
+    },
+    jobs: {
+      101: [ghJob({ name: 'deploy', conclusion: 'skipped', steps: [] })],
+      102: [ghJob({ name: 'test' })],
+      201: [ghJob({ name: 'deploy', conclusion: bW.job })],
+      202: [ghJob({ name: 'test' })],
+    },
+  });
+  return { head, red, log };
+}
+const SKIPPED_REVIEW = ['--role', 'ci-reviewer', '--reviewer', 'lucy', '--verdict', 'pass', '--cures', SKIPPED_W];
+
+test('#689: a trunk red that is only a wholly skipped workflow is reviewer-grantable when the branch\'s own run of it succeeded', () => {
+  const fx = fixture(OPT_IN_YML);
+  const { log } = skippedTrunk(fx);
+  const r = colab(fx, ['ci-grant', '7', '--branch', 'fix/trunk-red-7', ...SKIPPED_REVIEW, '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(r.out, /Recorded a ci-reviewer CI grant on #7/);
+  assert.match(r.out, new RegExp(`Cures: ${SKIPPED_W}`));
+  const calls = log();
+  assert.match(calls, /^issue comment 7 /m, 'the grant was posted');
+  assert.match(calls, /^run view 201 --json jobs$/m, 'the branch\'s own run of the workflow was read');
+});
+
+test('#689: refused — nothing posted — when the branch\'s own run of that workflow is itself skipped', () => {
+  const fx = fixture(OPT_IN_YML);
+  const { log } = skippedTrunk(fx, { branchW: { conclusion: 'skipped', job: 'skipped' } });
+  const r = colab(fx, ['ci-grant', '7', '--branch', 'fix/trunk-red-7', ...SKIPPED_REVIEW, '--repo', fx.work]);
+  assert.notStrictEqual(r.code, 0, r.out);
+  assert.match(r.err, /deploy-gate` \(run skipped \/ job skipped\)/);
+  assert.match(r.err, /nothing was posted/);
+  assert.doesNotMatch(log(), /^issue (comment|edit)/m);
+});
+
+test('#689: a skipped workflow beside a run that verified the code is set aside (#688) — not red, so not a cure target', () => {
+  const fx = fixture(OPT_IN_YML);
+  const { log } = skippedTrunk(fx, { trunkCi: (red) => [ghRun(red, 'main', { databaseId: 102 })] });
+  const r = colab(fx, ['ci-grant', '7', '--branch', 'fix/trunk-red-7', ...SKIPPED_REVIEW, '--repo', fx.work]);
+  assert.notStrictEqual(r.code, 0, r.out);
+  assert.match(r.err, /is not red in the sense `ship` checks/, r.err);
+  assert.doesNotMatch(log(), /^issue (comment|edit)/m);
+});

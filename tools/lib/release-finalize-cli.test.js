@@ -20,6 +20,7 @@ const { execFileSync, spawnSync } = require('child_process');
 const releaseFinalize = require('./release-finalize');
 const migrationGrant = require('./migration-grant');
 const labels = require('./labels');
+const decisionRecord = require('./decision-record');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const COLAB = path.join(REPO_ROOT, 'tools', 'colab');
@@ -57,11 +58,24 @@ if (a[0] === 'issue' && a[1] === 'comment') { issue().comments.push({ body: flag
 if (a[0] === 'issue' && a[1] === 'close') { issue().state = 'CLOSED'; save(); out(''); }
 const m = a[0] === 'api' ? /issues\\/([0-9]+)\\/dependencies\\/blocked_by$/.exec(a[1] || '') : null;
 if (m) out(st.edges[m[1]] || []);
+// #803: the Release page finalize publishes itself. view answers from the release log; create
+// records the tag (and whether it was marked latest), and can be told to fail or to race.
+if (a[0] === 'release' && a[1] === 'view') {
+  if ((st.releases || {})[a[2]]) out({ tagName: a[2] });
+  process.stderr.write('release not found\\n'); process.exit(1);
+}
+if (a[0] === 'release' && a[1] === 'create') {
+  if (st.releaseCreateFails) { process.stderr.write(st.releaseCreateFails + '\\n'); process.exit(1); }
+  if (st.releaseCreateRaced) { process.stderr.write('HTTP 422: Validation Failed (Release.tag_name already exists)\\n'); process.exit(1); }
+  st.releases = st.releases || {};
+  st.releases[a[2]] = { latest: a.includes('--latest'), prerelease: a.includes('--prerelease') };
+  save(); out('');
+}
 process.stderr.write('fixture gh: refusing ' + a.join(' ') + '\\n');
 process.exit(1);
 `;
 
-function fixture(projectYml = AUTO_YML) {
+function fixture(projectYml = AUTO_YML, lastFinal = 'v1.2.0') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-release-finalize-'));
   TMP.push(root);
   const origin = path.join(root, 'origin.git');
@@ -82,11 +96,11 @@ function fixture(projectYml = AUTO_YML) {
   fs.writeFileSync(path.join(work, 'f.txt'), 'base\n');
   g('add', '-A');
   g('commit', '-q', '-m', 'chore: fixture');
-  g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  g('tag', '-a', lastFinal, '-m', lastFinal);
   g('push', '-q', 'origin', 'main', '--tags');
 
   const stateFile = path.join(root, 'gh-state.json');
-  fs.writeFileSync(stateFile, JSON.stringify({ next: 100, issues: [], edges: {}, runsAtCommit: [], runsSince: [], calls: [] }));
+  fs.writeFileSync(stateFile, JSON.stringify({ next: 100, issues: [], edges: {}, runsAtCommit: [], runsSince: [], calls: [], releases: {} }));
   fs.writeFileSync(path.join(bin, 'gh'), GH_STUB, { mode: 0o755 });
   const fx = { root, origin, work, home, bin, g, stateFile };
   commit(fx, 'fix.txt', 'fix: a bug');
@@ -104,13 +118,13 @@ function commit(fx, file, subject) {
   fx.g('push', '-q', 'origin', 'main');
   const sha = fx.g('rev-parse', 'HEAD');
   writeState(fx, (s) => {
-    s.runsAtCommit = [{ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', createdAt: new Date().toISOString(), databaseId: 1 }];
+    s.runsAtCommit.push({ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', createdAt: new Date().toISOString(), databaseId: 1 });
   });
   return sha;
 }
 
-function colab(fx, args, { env = {} } = {}) {
-  const r = spawnSync('node', [COLAB, 'release', ...args, '--repo', fx.work, '--json'], {
+function colab(fx, args, { env = {}, json = true } = {}) {
+  const r = spawnSync('node', [COLAB, 'release', ...args, '--repo', fx.work, ...(json ? ['--json'] : [])], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${fx.bin}:${process.env.PATH}`, COLAB_HOME: fx.home, COLAB_SESSION: 'sess-release-finalize-test', GH_STUB_STATE: fx.stateFile, COLAB_HUMAN: '', ...env },
   });
@@ -422,6 +436,40 @@ test('#566 human row: the run that cut the candidate was cancelled — an older 
   assert.ok(ready.body.checks.find((x) => x.condition === 'cut-run').ok);
 });
 
+test('#819 human row: the tag records the cutting run, so an ignored workflow\'s failed run at the cut does not refuse it', () => {
+  const fx = fixture(HUMAN_YML + 'ship-ignore-workflows:\n  - Smoke (lane)\n');
+  const cut = colab(fx, ['cut'], { env: { GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '902', GITHUB_WORKFLOW: 'Release (auto)' } });
+  assert.strictEqual(cut.code, 0, cut.out + cut.err);
+  const rc = cut.body.tag;
+  assert.match(fx.g('tag', '-l', '--format=%(contents)', rc), /^Cut-Run: 902$/m, 'the cut records the run that pushed the tag');
+  const sha = fx.g('rev-parse', `${rc}^{commit}`);
+  const cutMs = Date.parse(fx.g('tag', '-l', '--format=%(taggerdate:iso-strict)', rc));
+  const at = (min) => new Date(cutMs + min * 60000).toISOString();
+  const row = (over) => ({ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'Release (auto)', event: 'workflow_run', headBranch: 'main', ...over });
+  writeState(fx, (s) => {
+    s.runsAtCommit = [
+      row({ databaseId: 902, createdAt: at(-3), updatedAt: at(25) }), // cut the candidate, green — the run the tag records
+      row({ databaseId: 905, createdAt: at(1), updatedAt: at(2), conclusion: 'failure', workflowName: 'Smoke (lane)' }), // ship-ignore-workflows, cut nothing
+      row({ databaseId: 1, createdAt: at(-90), updatedAt: at(-70), workflowName: 'ci', event: 'push' }),
+    ];
+  });
+  // A run id is passed, and the calling workflow named, so CI's own env can never decide this test.
+  const env = { GITHUB_ACTIONS: '', GITHUB_RUN_ID: '', GITHUB_WORKFLOW: '' };
+  const clean = finalize(fx, ['--dry'], { env });
+  assert.strictEqual(clean.body.state, 'candidate-ready', clean.out + clean.err);
+  const c = clean.body.checks.find((x) => x.condition === 'cut-run');
+  assert.strictEqual(c.ok, true, c.detail);
+  assert.match(c.detail, /Smoke \(lane\) run 905 set aside \(ship-ignore-workflows\): not the run that cut/);
+
+  // The tag's run cancelled: #566 stays — its publish may not exist, whatever the ignore list says.
+  writeState(fx, (s) => { s.runsAtCommit[0].conclusion = 'cancelled'; });
+  const refused = finalize(fx, ['--dry'], { env });
+  assert.strictEqual(refused.body.state, 'refused');
+  const c2 = refused.body.checks.find((x) => x.condition === 'cut-run');
+  assert.strictEqual(c2.ok, false);
+  assert.match(c2.detail, /Release \(auto\) run 902 concluded cancelled/);
+});
+
 test('#772 a scheduled nightly at the candidate sha does not outrank the candidate\'s own green heavy dispatch (heavy-lane, ci-green, full-suite)', () => {
   const fx = fixture(HUMAN_YML);
   fs.mkdirSync(path.join(fx.work, '.github', 'workflows'), { recursive: true });
@@ -551,22 +599,64 @@ test('#548 human row: --tag on an OLDER candidate whose own period elapsed clean
   assert.ok(!byVersion['v1.3.0'].comments.some((c) => /Superseded/.test(c.body)));
 });
 
-test('#548 human row: --tag on an older candidate still testing, or red inside its own window, is not finalized', () => {
+test('#866 human row: --tag on an older candidate before its period ends finalizes under the human bar; without the bar it is not finalized', () => {
+  const fx = fixture(HUMAN_YML);
+  const oldSha = fx.g('rev-parse', 'HEAD');
+  const old = cutCandidate(fx, 1); // v1.2.1-rc.1, one day into its 3d period
+  finalize(fx); // opens release: v1.2.1
+  greenAt(fx, [oldSha, commit(fx, 'feat.txt', 'feat: a newer feature')]);
+  const newer = cutCandidate(fx); // v1.3.0-rc.1, minutes old
+  assert.deepStrictEqual([old, newer], ['v1.2.1-rc.1', 'v1.3.0-rc.1']);
+  finalize(fx); // opens release: v1.3.0
+
+  const noBar = finalize(fx, ['--tag', old]);
+  assert.strictEqual(noBar.code, 1);
+  assert.strictEqual(noBar.body.state, 'testing');
+  assert.ok(!originTags(fx).includes('v1.2.1'), 'without the bar an older candidate is not finalized');
+  const noBarTp = noBar.body.checks.find((c) => c.condition === 'test-period');
+  assert.strictEqual(noBarTp.required, true);
+  const noBarCand = noBar.body.checks.find((c) => c.condition === 'candidate');
+  assert.match(noBarCand.detail, /newer, still open: v1\.3\.0-rc\.1/);
+  assert.match(noBarCand.detail, /leaves out 1 commit on main since it was cut/);
+
+  const dry = finalize(fx, ['--tag', old, '--answered-by', 'Ops', '--dry'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(dry.code, 0, dry.out + dry.err);
+  assert.strictEqual(dry.body.state, 'finalized', JSON.stringify(dry.body.checks, null, 2));
+  assert.strictEqual(dry.body.tagged, false);
+  assert.strictEqual(dry.body.candidate.tag, old);
+  const tp = dry.body.checks.find((c) => c.condition === 'test-period');
+  assert.deepStrictEqual([tp.ok, tp.required], [false, false]);
+  assert.match(tp.detail, /reported, not required:.*#866/);
+  assert.strictEqual(dry.body.checks.find((c) => c.condition === 'trunk-green').required, true);
+  assert.match(dry.body.checks.find((c) => c.condition === 'candidate').detail, /leaves out 1 commit on main since it was cut/);
+
+  const done = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(originTags(fx).includes('v1.2.1'));
+  assert.strictEqual(fx.g('rev-parse', 'v1.2.1^{commit}'), fx.g('rev-parse', `${old}^{commit}`));
+  fx.g('fetch', '-q', '--tags', 'origin');
+  const msg = fx.g('tag', '-l', '--format=%(contents)', 'v1.2.1');
+  assert.match(msg, /older candidate, judged on its own clock \(newer, still open: v1\.3\.0-rc\.1\) — leaves out 1 commit on main since it was cut/);
+  assert.match(msg, /- test-period: informational/);
+  const byVersion = Object.fromEntries(tracking(fx).map((i) => [/version=(\S+)/.exec(i.body)[1], i]));
+  assert.strictEqual(byVersion['v1.2.1'].state, 'CLOSED');
+  assert.strictEqual(byVersion['v1.3.0'].state, 'OPEN', 'the newer version is not superseded by an older final');
+});
+
+test('#866 human row: an older candidate before its period ends still stops on a red trunk inside its window', () => {
   const fx = fixture(HUMAN_YML);
   const oldSha = fx.g('rev-parse', 'HEAD');
   const old = cutCandidate(fx, 2);
   greenAt(fx, [oldSha, commit(fx, 'more.txt', 'fix: another')]);
   cutCandidate(fx);
   finalize(fx);
-  ageTracking(fx, 7);
-  const testing = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
-  assert.strictEqual(testing.code, 1);
-  assert.strictEqual(testing.body.state, 'testing', 'the human bar never shortens an older candidate\'s own period');
-  assert.strictEqual(testing.body.periodEndsAt > new Date().toISOString(), true);
-
+  ageTracking(fx, 7); // the older candidate's own period runs 2d ago -> tomorrow (unfinished)
   writeState(fx, (s) => { s.runsSince = [{ headSha: 'd'.repeat(40), status: 'completed', conclusion: 'failure', workflowName: 'ci', event: 'push', createdAt: ago(1), databaseId: 71 }]; });
   const red = finalize(fx, ['--tag', old, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(red.code, 1);
   assert.strictEqual(red.body.state, 'needs-new-candidate', JSON.stringify(red.body.checks, null, 2));
+  assert.strictEqual(red.body.checks.find((c) => c.condition === 'trunk-green').required, true);
   assert.ok(!originTags(fx).includes('v1.2.1'));
 });
 
@@ -803,4 +893,389 @@ test('#627 human row: --early is refused — the final is already a human act th
   assert.strictEqual(r.body.state, 'refused', r.out + r.err);
   assert.match(r.body.checks.find((c) => c.condition === 'early-final').detail, /already a human act/);
   assert.ok(!originTags(fx).includes('v1.2.1'));
+});
+
+// ---- #803: the final's GitHub Release page, published by the run that tags it ------------------
+//
+// A person's final (early, or a human-final row) has no run to publish its Release, and
+// release-auto.yml's sweep exits at "No downloads: block" before it looks for one — so the CLI
+// publishes it itself, on GitHub too, marked latest.
+
+test('#803 auto row: a person\'s early final publishes its GitHub Release itself, marked latest', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /published the GitHub release v1\.2\.1/);
+  const created = readState(fx).calls.filter((c) => /^release create v1\.2\.1 /.test(c));
+  assert.strictEqual(created.length, 1, 'the final tag gets its own Release, never the candidate\'s');
+  assert.match(created[0], / --latest( |$)/, 'marked latest');
+  assert.match(created[0], / --generate-notes( |$)/, 'notes generated like an automatic final (#813)');
+  assert.ok(!/--prerelease/.test(created[0]), 'a final is not a pre-release');
+  assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
+});
+
+test('#803 human-final row: the human bar\'s final publishes its Release too', () => {
+  const fx = fixture(HUMAN_YML);
+  const rc = cutCandidate(fx, 1);
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.deepStrictEqual(readState(fx).releases['v1.2.1'], { latest: true, prerelease: false });
+  // #813: the human-final page is generated like an automatic final's — grouped summary from the
+  // notes file plus GitHub's own generated notes, never a bare page.
+  const created = readState(fx).calls.filter((c) => /^release create v1\.2\.1 /.test(c));
+  assert.strictEqual(created.length, 1);
+  assert.match(created[0], / --generate-notes( |$)/, 'the human-final page carries generated notes');
+});
+
+test('#803: an existing Release is left as it is — no second create, no overwrite', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  // A tag-push workflow (release-tag.yml) got there first.
+  writeState(fx, (s) => { s.releases['v1.2.1'] = { latest: true, prerelease: false, by: 'release-tag.yml' }; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /already has a GitHub Release — left as it is/);
+  assert.ok(!readState(fx).calls.some((c) => /^release create v1\.2\.1 /.test(c)), 'the existing page is never re-created');
+});
+
+test('#803: a create that races a second publisher ("already exists") is the skip case, not a failure', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  // The view above said "not found"; release-tag.yml created the page before our create landed.
+  writeState(fx, (s) => { s.releaseCreateRaced = true; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized');
+  assert.ok(done.body.published && done.body.published.ok, JSON.stringify(done.body.published));
+  assert.match(done.body.published.detail, /already has a GitHub Release — left as it is/);
+});
+
+test('#803: a failed publish never undoes the final — it exits finalized with the by-hand warning', () => {
+  const fx = fixture();
+  const rc = cutCandidate(fx, 1);
+  assert.strictEqual(finalize(fx).body.state, 'testing');
+  ageTracking(fx, 1);
+  writeState(fx, (s) => { s.releaseCreateFails = 'HTTP 403'; });
+
+  const done = finalize(fx, ['--tag', rc, '--answered-by', 'Ops', '--early'], { env: { COLAB_HUMAN: '1' }, json: false });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.ok(originTags(fx).includes('v1.2.1'), 'the final tag stands');
+  assert.match(done.out, /state: finalized/);
+  assert.match(done.err, /! release NOT published: gh release create v1\.2\.1 failed \(HTTP 403\)/);
+  assert.match(done.err, /publish it by hand: gh release create v1\.2\.1 --verify-tag --latest --generate-notes/);
+});
+
+// ---- #827: a private repository refuses the dry-run fetch; a dry finalize still reads the checkout --
+
+/**
+ * #827: break `origin` the way a private repo's credential-less dry-run checkout is broken, AFTER the
+ * candidate is cut, so the clone holds `refs/remotes/origin/main` and origin's tags (as a full checkout
+ * does) but the CLI's own `git fetch` is now refused. See release-cut-cli.test.js for the same model.
+ */
+function unreachableOrigin(fx) {
+  fx.g('fetch', '-q', '--tags', 'origin');
+  fx.g('remote', 'set-url', 'origin', path.join(fx.root, 'no-such-origin.git'));
+  assert.notStrictEqual(spawnSync('git', ['fetch', '--tags', 'origin', 'main'], { cwd: fx.work, encoding: 'utf8' }).status, 0, 'fixture: origin should now be unreachable');
+}
+
+test('#827: finalize --dry on a private repo (fetch refused) still judges the candidate, and writes nothing', () => {
+  const fx = fixture();
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.2.1-rc.1');
+  unreachableOrigin(fx);
+
+  const dry = finalize(fx, ['--dry']);
+  assert.strictEqual(dry.code, 1, dry.out + dry.err);
+  assert.ok(dry.body, `no verdict: ${dry.out}${dry.err}`);
+  assert.strictEqual(dry.body.state, 'testing', dry.out + dry.err);
+  assert.deepStrictEqual(tracking(fx), [], '--dry opens nothing');
+});
+
+test('#827: a real finalize (no --dry) on a private repo still refuses — only a dry run reads the local refs', () => {
+  const fx = fixture();
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.2.1-rc.1');
+  unreachableOrigin(fx);
+
+  const r = finalize(fx);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(r.body, null, `a UserError prints no JSON: ${r.out}`);
+  assert.match(r.err, /git fetch --tags origin main failed/);
+  assert.deepStrictEqual(tracking(fx), [], 'a refused finalize writes nothing');
+});
+
+// ---- #868: the --tag help describes both older-candidate cases (#548/#866) -----------------------
+
+test('#868: release finalize --help describes both older --tag cases, names #866, and drops "on every row"', () => {
+  const r = spawnSync(process.execPath, [COLAB, 'release', 'finalize', '--help'], { encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const m = /^  --tag <rc>[\s\S]*?(?=^  --answered-by)/m.exec(r.stdout);
+  assert.ok(m, 'the --tag entry is in the help text');
+  const tag = m[0];
+  assert.doesNotMatch(tag, /on every row/);
+  assert.match(tag, /#866/);
+  assert.match(tag, /automatic-final row/);
+  assert.match(tag, /without\s+the human bar/);
+  assert.match(tag, /reported, not\s+required/);
+  assert.match(tag, /trunk-green stays\s+required up to the final/);
+  assert.match(tag, /verdict names the newer open candidates/);
+  assert.match(tag, /commits on main the final leaves out/);
+});
+
+// ---- #869: the first stable version is decided by a recorded human decision ---------------------
+
+const FS_AUTO_YML = AUTO_YML + 'release:\n  first-stable: 7\n';
+const DECISION_MARK = 'First stable version: v1.0.0';
+const DEC_AT = '2026-10-02T00:00:00Z';
+
+function decisionAuthor(login = 'boss', association = 'OWNER') {
+  return { login, authorAssociation: association, author: { login } };
+}
+
+function decisionIssue(comments, state = 'CLOSED', number = 7) {
+  return {
+    number, title: 'Decide v1.0.0', body: '', state, stateReason: state === 'CLOSED' ? 'COMPLETED' : null,
+    labels: [{ name: 'decision-recorded' }], createdAt: ago(10), updatedAt: ago(10),
+    url: `https://github.com/o/r/issues/${number}`, comments,
+  };
+}
+
+function seedDecision(fx, { reopened = false, body = DECISION_MARK, why = 'the API is stable' } = {}) {
+  const comments = [{
+    body: decisionRecord.decisionCommentBody('Boss', '-', 'box', DEC_AT, `${body}\n\n${why}`),
+    createdAt: DEC_AT, ...decisionAuthor(),
+  }];
+  if (reopened) {
+    const reopenAt = '2026-10-03T00:00:00Z';
+    comments.push({
+      body: decisionRecord.reopenCommentBody('Boss', 'box', reopenAt, 'not yet'),
+      createdAt: reopenAt, ...decisionAuthor(),
+    });
+  }
+  writeState(fx, (s) => {
+    s.issues = s.issues.filter((i) => i.number !== 7);
+    s.issues.push(decisionIssue(comments, reopened ? 'OPEN' : 'CLOSED'));
+  });
+}
+
+function addFirstStableKey(fx) {
+  fs.writeFileSync(path.join(fx.work, '.github', 'project.yml'), FS_AUTO_YML);
+  fx.g('add', '-A');
+  fx.g('commit', '-q', '-m', 'chore: declare release.first-stable');
+  fx.g('push', '-q', 'origin', 'main');
+  const sha = fx.g('rev-parse', 'HEAD');
+  writeState(fx, (s) => {
+    s.runsAtCommit.push({ headSha: sha, status: 'completed', conclusion: 'success', workflowName: 'ci', event: 'push', createdAt: new Date().toISOString(), databaseId: 1 });
+  });
+  return sha;
+}
+
+function addWithdrawnStableCandidates(fx, count = 10) {
+  for (let n = 1; n <= count; n += 1) {
+    fx.g('tag', '-a', `v1.0.0-rc.${n}`, 'HEAD', '-m', `v1.0.0-rc.${n} at ${fx.g('rev-parse', '--short', 'HEAD')} (colab release cut)`);
+  }
+  fx.g('push', '-q', 'origin', '--tags');
+}
+
+function tagMessageAt(fx, tag) {
+  fx.g('fetch', '-q', '--tags', 'origin');
+  return fx.g('tag', '-l', '--format=%(contents)', tag);
+}
+
+test('#869 oracle 22: --auto cuts rc.1 then rc.2 by hand, hands each over once, and the printed command tags v1.0.0 naming the decision and who answered', () => {
+  const fx = fixture(FS_AUTO_YML, 'v0.4.2');
+  seedDecision(fx);
+
+  const rc1 = cutCandidate(fx, 5);
+  assert.strictEqual(rc1, 'v1.0.0-rc.1');
+  const opened = finalize(fx);
+  assert.strictEqual(opened.code, 1, opened.out + opened.err);
+  assert.strictEqual(opened.body.state, 'testing', opened.out + opened.err);
+  ageTracking(fx, 4);
+
+  const ready1 = finalize(fx, ['--auto']);
+  assert.strictEqual(ready1.code, 0, ready1.out + ready1.err);
+  assert.strictEqual(ready1.body.state, 'candidate-ready', ready1.out + ready1.err);
+  assert.strictEqual(ready1.body.candidate.tag, 'v1.0.0-rc.1');
+  assert.deepStrictEqual(ready1.body.versionDecision, { issue: 7, ruledBy: 'Boss' });
+  assert.match(ready1.body.handoff, /COLAB_HUMAN=1/);
+  assert.match(ready1.body.handoff, /--tag v1\.0\.0-rc\.1 --answered-by/);
+
+  const again1 = finalize(fx, ['--auto']);
+  assert.strictEqual(again1.body.state, 'candidate-ready', again1.out + again1.err);
+  assert.ok(!originTags(fx).includes('v1.0.0'), '--auto never tags the final');
+  const oneComment = (tag) => tracking(fx)[0].comments.filter((c) => c.body.includes(tag) && c.body.includes('is ready')).length;
+  assert.strictEqual(oneComment('v1.0.0-rc.1'), 1, 'one hand-off comment for rc.1 across two runs');
+
+  commit(fx, 'fix2.txt', 'fix: second');
+  const rc2 = cutCandidate(fx, 5);
+  assert.strictEqual(rc2, 'v1.0.0-rc.2');
+
+  const ready2 = finalize(fx, ['--auto']);
+  assert.strictEqual(ready2.code, 0, ready2.out + ready2.err);
+  assert.strictEqual(ready2.body.state, 'candidate-ready', ready2.out + ready2.err);
+  assert.strictEqual(ready2.body.candidate.tag, 'v1.0.0-rc.2');
+  assert.match(ready2.body.handoff, /--tag v1\.0\.0-rc\.2 --answered-by/);
+  assert.ok(!originTags(fx).includes('v1.0.0'), 'still no final tag');
+  assert.strictEqual(oneComment('v1.0.0-rc.1'), 1, 'rc.1 keeps its one hand-off comment');
+  assert.strictEqual(oneComment('v1.0.0-rc.2'), 1, 'one hand-off comment for rc.2');
+
+  const done = finalize(fx, ['--tag', 'v1.0.0-rc.2', '--answered-by', 'Boss'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized', done.out + done.err);
+  assert.strictEqual(done.body.tagged, true);
+  assert.ok(originTags(fx).includes('v1.0.0'));
+  const msg = tagMessageAt(fx, 'v1.0.0');
+  assert.match(msg, /Version decided by: release\.first-stable -> decision #7, ruled by Boss/);
+  assert.match(msg, /answered by Boss/);
+});
+
+test('#869 oracle 23: a v1.0.0 candidate gets a 3-day test period on library-fast, never auto-final', () => {
+  const LIB_FS_YML = 'trunk: main\nexposure: released\nproduction: null\ndeploy: none\nstack: node\nrelease:\n  route: library-fast\n  first-stable: 7\n';
+  const fx = fixture(LIB_FS_YML, 'v0.4.2');
+  seedDecision(fx);
+  const rc = cutCandidate(fx, 5);
+  assert.strictEqual(rc, 'v1.0.0-rc.1');
+  const opened = finalize(fx);
+  assert.strictEqual(opened.code, 1, opened.out + opened.err);
+  const periodCheck = opened.body.checks.find((c) => c.condition === 'test-period');
+  assert.match(periodCheck.detail, /3d test period/, opened.out + opened.err);
+  const issue = tracking(fx)[0];
+  assert.match(issue.body, /clean 3-day test period/);
+  assert.match(issue.body, /human act/);
+  ageTracking(fx, 4);
+  const ready = finalize(fx, ['--auto']);
+  assert.strictEqual(ready.code, 0, ready.out + ready.err);
+  assert.strictEqual(ready.body.state, 'candidate-ready', ready.out + ready.err);
+  assert.ok(!originTags(fx).includes('v1.0.0'), 'library-fast --auto never tags v1.0.0');
+});
+
+test('#869 oracle 24: an open 0.x candidate still finalizes after the decision lands', () => {
+  const fx = fixture(AUTO_YML, 'v0.4.2');
+  const rc = cutCandidate(fx, 5);
+  assert.strictEqual(rc, 'v0.4.3-rc.1');
+  const opened = finalize(fx);
+  assert.strictEqual(opened.code, 1, opened.out + opened.err);
+  assert.strictEqual(opened.body.state, 'testing', opened.out + opened.err);
+  ageTracking(fx, 4);
+
+  addFirstStableKey(fx);
+  seedDecision(fx);
+
+  const done = finalize(fx, ['--auto']);
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized', done.out + done.err);
+  assert.strictEqual(done.body.tagged, true);
+  assert.strictEqual(done.body.candidate.tag, 'v0.4.3-rc.1');
+  assert.ok(originTags(fx).includes('v0.4.3'));
+  assert.doesNotMatch(tagMessageAt(fx, 'v0.4.3'), /Version decided by:/, 'the decision is about v1.0.0 only');
+});
+
+test('#869 oracle 25: a reopened decision with only v1.0.0 candidates open is refused, opening no tracker and posting no comment', () => {
+  const fx = fixture(FS_AUTO_YML, 'v0.4.2');
+  seedDecision(fx);
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.0.0-rc.1');
+  seedDecision(fx, { reopened: true });
+
+  const r = finalize(fx, ['--auto']);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(r.body.state, 'refused', r.out + r.err);
+  assert.match(r.body.detail || r.out, /reopen/i);
+  assert.deepStrictEqual(tracking(fx), [], 'no tracking issue is opened');
+  const issue = readState(fx).issues.find((i) => i.number === 7);
+  assert.strictEqual(issue.comments.length, 2, 'only the decision and reopen comments exist — no comment was posted');
+  assert.ok(!originTags(fx).includes('v1.0.0'));
+});
+
+for (const mode of ['deleted', 'reopened']) {
+  test(`#869 oracle 26 (${mode}): ten withdrawn v1.0.0 candidates do not stop --auto finalizing a clean 0.x candidate`, () => {
+    const fx = fixture(AUTO_YML, 'v0.4.2');
+    if (mode === 'reopened') seedDecision(fx, { reopened: true });
+    const rc = cutCandidate(fx, 5);
+    assert.strictEqual(rc, 'v0.4.3-rc.1');
+    const opened = finalize(fx);
+    assert.strictEqual(opened.code, 1, opened.out + opened.err);
+    assert.strictEqual(opened.body.state, 'testing', opened.out + opened.err);
+    ageTracking(fx, 4);
+    if (mode === 'reopened') addFirstStableKey(fx);
+    addWithdrawnStableCandidates(fx, 10);
+
+    const done = finalize(fx, ['--auto']);
+    assert.strictEqual(done.code, 0, done.out + done.err);
+    assert.strictEqual(done.body.state, 'finalized', done.out + done.err);
+    assert.strictEqual(done.body.candidate.tag, 'v0.4.3-rc.1');
+    assert.ok(originTags(fx).includes('v0.4.3'));
+    const skipped = done.body.skipped || [];
+    assert.strictEqual(skipped.length, 10, JSON.stringify(skipped));
+    for (const s of skipped) {
+      assert.match(s.tag, /^v1\.0\.0-rc\.\d+$/);
+      assert.strictEqual(s.state, 'refused');
+      assert.match(s.detail || '', /withdrawn|reopen|not live/i);
+    }
+  });
+}
+
+test('#869 oracle 27: a red trunk after v1.0.0-rc.1\'s period still hands over (candidate-ready), and the human command still tags v1.0.0', () => {
+  const fx = fixture(FS_AUTO_YML, 'v0.4.2');
+  seedDecision(fx);
+  const rc = cutCandidate(fx, 5);
+  assert.strictEqual(rc, 'v1.0.0-rc.1');
+  const opened = finalize(fx);
+  assert.strictEqual(opened.code, 1, opened.out + opened.err);
+  ageTracking(fx, 4);
+  const head = fx.g('rev-parse', 'origin/main');
+  writeState(fx, (s) => {
+    s.runsSince = [{
+      headSha: head, status: 'completed', conclusion: 'failure', workflowName: 'ci', event: 'push',
+      createdAt: new Date().toISOString(), databaseId: 2, branch: 'main',
+    }];
+  });
+
+  const ready = finalize(fx, ['--auto']);
+  assert.strictEqual(ready.code, 0, ready.out + ready.err);
+  assert.strictEqual(ready.body.state, 'candidate-ready', ready.out + ready.err);
+  assert.strictEqual(ready.body.candidate.tag, 'v1.0.0-rc.1');
+  assert.match(ready.body.handoff, /--tag v1\.0\.0-rc\.1 --answered-by/);
+  assert.ok(!originTags(fx).includes('v1.0.0'));
+
+  const done = finalize(fx, ['--tag', 'v1.0.0-rc.1', '--answered-by', 'Boss'], { env: { COLAB_HUMAN: '1' } });
+  assert.strictEqual(done.code, 0, done.out + done.err);
+  assert.strictEqual(done.body.state, 'finalized', done.out + done.err);
+  assert.strictEqual(done.body.tagged, true);
+  assert.ok(originTags(fx).includes('v1.0.0'));
+});
+
+test('#869 oracle 27b: a red trunk run INSIDE v1.0.0-rc.1\'s period still reads needs-new-candidate', () => {
+  const fx = fixture(FS_AUTO_YML, 'v0.4.2');
+  seedDecision(fx);
+  assert.strictEqual(cutCandidate(fx, 5), 'v1.0.0-rc.1');
+  const opened = finalize(fx);
+  assert.strictEqual(opened.code, 1, opened.out + opened.err);
+  ageTracking(fx, 4);
+  const head = fx.g('rev-parse', 'origin/main');
+  writeState(fx, (s) => {
+    s.runsSince = [{
+      headSha: head, status: 'completed', conclusion: 'failure', workflowName: 'ci', event: 'push',
+      createdAt: ago(2), databaseId: 3, branch: 'main',
+    }];
+  });
+
+  const r = finalize(fx, ['--auto']);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.strictEqual(r.body.state, 'needs-new-candidate', r.out + r.err);
+  assert.ok(!originTags(fx).includes('v1.0.0'));
 });

@@ -59,10 +59,14 @@ picks one shape. Every profile keeps the light lane on session branches; ship, r
 - **Absent ⇒ `release-heavy`**, #607's shape: a repo that never declares changes nothing.
 - **A final release needs the heavy lane green at its exact sha under every profile**, wherever the
   repo has one; still running (or not yet run) keeps the candidate testing. Only runs that vouch for
-  the candidate count (#772): a scheduled nightly at the same sha — it runs when trunk has not moved
-  since the cut, and it tests more than a candidate owes — is set aside, as `colab ship` sets it aside
-  for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. A candidate whose only
-  heavy run is a nightly reads "no heavy run yet" and prints the start command.
+  the release count (#772): a scheduled nightly at the same sha — it runs when trunk has not moved
+  since the cut, and it tests more than a release owes — is set aside, as `colab ship` sets it aside
+  for a merge verdict, in the heavy-lane row and in ci-green / full-suite alike. This reads the same
+  rows on a candidate route (`release finalize`, #772) and on a route that tags a final with no
+  candidate (`deploy-tag-fast`, `library-fast`, #845): there the cut itself reads the heavy lane, and
+  a nightly that started after a green run was dispatched for the release must not outrank it — and a
+  nightly that ends red must not hold it. A release whose only heavy run is a nightly reads "no heavy
+  run yet" and prints the start command.
 - **On a Forgejo remote the heavy lane is read through the forge (#783).** The workflow file is looked
   for in `.forgejo/workflows/` first, then `.github/workflows/`; its runs are matched by that file and
   read from the forge's runs list, because a `workflow_dispatch` run posts no commit status. `colab`
@@ -131,6 +135,37 @@ Where each of the five rules is kept today (rule 5 has two halves):
   anyway. A suite job, or any job behind the gate, must never be listed: trunk would then skip it a second
   time — exactly what #511 refuses. Empty (as copied) keeps #511 unchanged. A workflow of its own is
   simpler and needs no list.
+
+## A red lane stops costing — one issue after a day, a brake after three reds (#809)
+
+A trunk lane that stays red keeps running at full price on every push and every night until someone
+owns the fix, and the light lane files nothing when trunk goes red. The heavy templates carry two
+rules, both read from GitHub, neither a daemon:
+
+1. **Red for more than a day ⇒ one issue.** The nightly's `lanes` job reads the latest trunk-push
+   runs of each lane in `TRUNK_LANES` (default `ci.yml`). A lane red for more than `RED_AFTER_HOURS`
+   (24) files one `trunk-red` issue titled `Trunk lane red: <workflow name>`, or comments on the open one
+   with the newest red run and the count in a row. The heavy lane itself files at its first red nightly
+   (`report`) and comments on the open issue the same way.
+2. **Brake after `BRAKE_AFTER` (3) reds.** The scheduled trigger skips the suite (`heavy-braked` notice)
+   when the lane's `trunk-red` issue is open and its last 3 scheduled runs were red. A scheduled run the
+   brake or an unmoved trunk skipped is passed over, so the count survives the skipped nights; a run that
+   ran and passed ends it. **Closing the issue lifts the brake** — the issue body says so — and the next
+   scheduled run runs; if it is red again a new issue opens and the brake returns after that one more run.
+   Only the clock stops: a dispatch, an official build (`release-tag`, `release-auto`) and a `gated`
+   landing run as before.
+
+Both fail closed on reading: an issue list or run list that cannot be read runs the suite (never skips on
+doubt) and fails the `lanes` job, so a silent miss is never taken for "nothing red".
+
+## Path filters — browser and e2e jobs follow what the push touches (#808)
+
+The light caller templates carry a `changes` job beside the call. On a branch push it lists the files
+changed since the merge base with trunk and sets `browser` and `e2e` from per-class globs (`EDIT:`). On a
+trunk ref both are `true`; so they are when the diff cannot be read or comes back with 300 paths or more — the compare API returns at most 300 files and cuts a longer diff silently (fail open). A
+job gated on a flag is *skipped*, not failed: `changes` never skips, so a run is never wholly skipped
+(which ship reads as not-green), and the skipped job is named in `trunk-only-jobs` so the dedupe gate
+reuses the branch's verdict (#511) while the job itself runs on the trunk push.
 
 ## CI artifacts — your own store, not the allowance (#601)
 

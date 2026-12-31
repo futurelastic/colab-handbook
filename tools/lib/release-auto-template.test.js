@@ -17,6 +17,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const stamp = require('./stamp.js');
+const { pushTrigger, branchFilterMatches } = require('./verify-runs.js');
 const { withoutOwnWorkflow } = require('./release-cut.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -56,6 +57,22 @@ function stepScript(name, text = TEXT) {
 }
 
 const HAS_JQ = spawnSync('jq', ['--version']).status === 0;
+// #827: the absolute path to a real jq, so a jq-1.6 lookalike on PATH can defer to it for a document
+// that is not empty. Resolved where the test file loads; empty when jq is not installed.
+const REAL_JQ = HAS_JQ ? String(spawnSync('sh', ['-c', 'command -v jq'], { encoding: 'utf8' }).stdout || '').trim() : '';
+
+/**
+ * #827: a jq 1.6 lookalike. jq 1.6 exits 0 on an EMPTY file where a later jq exits 4, which is how a
+ * crashed CLI's empty stdout passed a `! jq -e 'has(...)'` guard. Used to prove the guards now read an
+ * empty file as "no verdict" whatever jq the runner ships (the local jq here is 1.8, which would hide it).
+ */
+function jq16StubBody() {
+  return [
+    'last="${!#}"',
+    'if [ -f "$last" ] && [ ! -s "$last" ]; then exit 0; fi',
+    `exec ${JSON.stringify(REAL_JQ)} "$@"`,
+  ].join('\n');
+}
 
 /** The dedented value of the workflow-level `env:` block scalar `name: |` (#464's retry helper). */
 function envBlock(name, text = TEXT) {
@@ -1232,7 +1249,7 @@ test('#474 dry run: the dispatch input, the forced-dry rule and a concurrency gr
   for (const [label, text] of [['template', TEXT], ['own copy', OWN]]) {
     assert.match(text, /workflow_dispatch:\n[\s\S]*?inputs:\n\s+dry_run:\n[\s\S]*?type: boolean\n\s+default: false/, label);
     assert.match(text, /DRY_RUN: \$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) \}\}/, label);
-    assert.match(text, /group: release-auto\$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) && format\('-dry-\{0\}', github\.ref_name\) \|\| '' \}\}/, label);
+    assert.match(text, /group: release-auto\$\{\{ github\.event_name == 'workflow_dispatch' && \(inputs\.dry_run \|\| github\.ref_name != 'main'\) && format\('-dry-\{0\}', github\.ref_name\) \|\| /, label);
     assert.match(text, /persist-credentials: \$\{\{ env\.DRY_RUN != 'true' \}\}/, label);
     assert.ok(text.includes(`- name: ${DRY_RUN_STEP}\n        if: env.DRY_RUN == 'true'\n`), `${label}: the sentinel step, byte-identical to ci-cure's DRY_RUN_STEP`);
   }
@@ -1660,7 +1677,7 @@ test('#785 trigger: workflow_run lists the heavy workflow beside CI, and HEAVY_W
   const m = /workflow_run:\s*\n(?:\s*#.*\n)*\s*workflows:\s*\[([^\]]*)\]/.exec(TEXT);
   assert.ok(m, 'no workflow_run.workflows list');
   const names = m[1].split(',').map((x) => x.trim().replace(/^["']|["']$/g, ''));
-  assert.deepStrictEqual(names, ['CI', 'CI (heavy)']);
+  assert.deepStrictEqual(names.slice(0, 2), ['CI', 'CI (heavy)']); // the rest is the #835 completeness test's
   const heavyName = /^name: (.+)$/m.exec(fs.readFileSync(path.join(__dirname, '..', '..', 'templates', 'ci-node-heavy.yml'), 'utf8'))[1].trim();
   assert.strictEqual(heavyName, 'CI (heavy)', 'the name the trigger waits on is the heavy template\'s own');
   assert.match(TEXT, /^ {2}HEAVY_WORKFLOW: "CI \(heavy\)"$/m);
@@ -1714,4 +1731,367 @@ test('#785 cut: output that holds no verdict anywhere still fails the step', { s
   const r = runStep(CUT, { cwd: fx.repo, env: { COLAB: fx.stub, EVENT: 'workflow_dispatch', RUN_SHA: '' } });
   assert.strictEqual(r.status, 1);
   assert.match(r.stdout, /::error::colab release cut produced no verdict/);
+});
+
+// ---- #827: an empty output is no verdict, even under jq 1.6 ----------------------------------------
+
+/** A `colab` that crashed: nothing on stdout, exit 1 (what a refused `git fetch` left in the log, #827). */
+function emptyColab(dir) {
+  const p = path.join(dir, 'colab-empty.js');
+  fs.writeFileSync(p, 'process.stdout.write(""); process.exitCode = 1;\n');
+  return p;
+}
+
+test('#827 the jq 1.6 stub is faithful: it exits 0 on an empty file and defers to real jq otherwise', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  assert.ok(REAL_JQ, 'jq must be installed for this test');
+  const dir = tmpdir('release-auto-jq16-');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'jq'), `#!/bin/bash\n${jq16StubBody()}\n`, { mode: 0o755 });
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}` };
+  const run = (file) => spawnSync('bash', ['-c', `jq -e 'has("ok")' "$1" > /dev/null 2>&1; echo $?`, '_', file], { env, encoding: 'utf8' }).stdout.trim();
+  const empty = path.join(dir, 'empty.json');
+  fs.writeFileSync(empty, '');
+  assert.strictEqual(run(empty), '0', 'the OLD guard (`! jq -e ...` on empty) would have seen a verdict — this is the bug');
+  const full = path.join(dir, 'full.json');
+  fs.writeFileSync(full, '{}\n');
+  assert.strictEqual(run(full), '1', 'a real document still defers to jq ({} has no "ok")');
+});
+
+test('#827 cut: an empty output fails the step under a jq 1.6 (it exits 0 on empty) — no verdict', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(CUT, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir), EVENT: 'workflow_dispatch', RUN_SHA: '' } });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::colab release cut produced no verdict/);
+});
+
+test('#827 finalize: an empty output fails the step under a jq 1.6 — no verdict', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(FIN, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir) } });
+  assert.strictEqual(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /::error::colab release finalize produced no verdict/);
+});
+
+test('#827 npm target: an empty output is a warning (publish=false), never a red run, under a jq 1.6', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const dir = tmpdir('release-auto-jq16-');
+  const r = runStep(NPM_TARGET, { stubs: { jq: jq16StubBody() }, env: { COLAB: emptyColab(dir) } });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /::warning::colab release npm gave no verdict/);
+  assert.strictEqual(r.output.publish, 'false');
+});
+
+// ---- #835: the last push workflow to finish is the run that cuts -----------------------------------
+
+const triggerList = (text) => /workflow_run:\s*\n(?:\s*#.*\n)*\s*workflows:\s*\[([^\]]*)\]/.exec(text)[1]
+  .split(',').map((x) => x.trim().replace(/^["']|["']$/g, ''));
+
+/** The `name:`s of the workflows in `dir` that a push to main runs — each one counts for the cut. */
+function pushWorkflowNames(dir) {
+  const names = new Set();
+  for (const f of fs.readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+    const trigger = pushTrigger(fs.readFileSync(path.join(dir, f), 'utf8'));
+    if (!trigger || !trigger.push || trigger.tagsOnly) continue;
+    assert.ok(trigger.readable, `${f}: its push filters cannot be read, so it cannot be ruled in or out`);
+    if (branchFilterMatches('main', trigger) !== true) continue;
+    assert.ok(trigger.name, `${f}: a push workflow needs a name: for the release to wait on`);
+    names.add(trigger.name);
+  }
+  return [...names].sort();
+}
+
+for (const [label, dir, text] of [
+  ['template', path.join(REPO_ROOT, 'templates'), TEXT],
+  ['own copy', path.join(REPO_ROOT, '.github', 'workflows'), OWN],
+]) {
+  test(`#835 ${label}: every workflow a push to main runs is in the trigger list`, () => {
+    const names = pushWorkflowNames(dir);
+    assert.ok(names.includes('CI'), `the reader found no CI among ${JSON.stringify(names)}`);
+    const listed = triggerList(text);
+    assert.deepStrictEqual(names.filter((n) => !listed.includes(n)), [], `missing from ${JSON.stringify(listed)}`);
+  });
+}
+
+test('#835 CI completes first, instruction-files second: the first run is refused, the second cuts, a third is no work', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const listed = triggerList(TEXT);
+  assert.ok(listed.includes('CI') && listed.includes('instruction-files'), 'both completions start a release run');
+
+  const root = tmpdir('release-auto-835-');
+  const work = path.join(root, 'work');
+  const origin = path.join(root, 'origin.git');
+  const bin = path.join(root, 'bin');
+  for (const d of [work, bin, path.join(root, 'home')]) fs.mkdirSync(d);
+  const g = (...a) => execFileSync('git', a, { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  g('init', '-q', '-b', 'main', '.');
+  g('config', 'user.email', 'test@example.invalid');
+  g('config', 'user.name', 'release auto 835');
+  g('config', 'core.hooksPath', path.join(root, '.nohooks'));
+  g('remote', 'add', 'origin', origin);
+  fs.mkdirSync(path.join(work, '.github'));
+  fs.writeFileSync(path.join(work, '.github', 'project.yml'), 'trunk: main\nexposure: released\nproduction: null\ndeploy: none\nstack: node\n');
+  g('add', '-A');
+  g('commit', '-q', '-m', 'chore: fixture');
+  g('tag', '-a', 'v1.2.0', '-m', 'v1.2.0');
+  g('commit', '-q', '--allow-empty', '-m', 'fix: a bug');
+  g('push', '-q', 'origin', 'main', '--tags');
+  const sha = g('rev-parse', 'HEAD');
+
+  // `gh` answers the CLI's run and issue lists, and accepts the pre-release it publishes.
+  const runsFile = path.join(root, 'runs.json');
+  fs.writeFileSync(path.join(bin, 'gh'), [
+    '#!/bin/sh',
+    'case "$1 $2" in',
+    `  "run list") cat "${runsFile}" ;;`,
+    '  "issue list") echo "[]" ;;',
+    '  "release view") exit 1 ;;',
+    '  "release create"|"auth status"|"--version ") ;;',
+    '  *) echo "stub gh: refusing $*" >&2; exit 1 ;;',
+    'esac',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const runs = (instructionFiles) => fs.writeFileSync(runsFile, JSON.stringify([
+    { workflowName: 'CI', status: 'completed', conclusion: 'success', databaseId: 1 },
+    { workflowName: 'instruction-files', ...instructionFiles, databaseId: 2 },
+  ].map((r) => ({ headSha: sha, event: 'push', createdAt: new Date().toISOString(), ...r }))));
+
+  // One release run for one upstream completion: the decide step, then the release job's gate and cut.
+  const releaseRun = (upstream) => {
+    const env = { EVENT: 'workflow_run', CONCLUSION: 'success', RUN_SHA: sha, HEAD_SHA: sha, UPSTREAM: upstream, UPSTREAM_EVENT: 'push' };
+    const decide = runStep(WORK_STEP, { cwd: work, env });
+    assert.strictEqual(decide.status, 0, decide.stderr);
+    if (decide.output.work !== 'true') return { work: false };
+    assert.strictEqual(runStep(GATE, { cwd: work, env }).output.cut, 'true');
+    const cut = runStep(CUT, {
+      cwd: work,
+      env: { ...env, COLAB: path.join(REPO_ROOT, 'tools', 'colab'), COLAB_HOME: path.join(root, 'home'), COLAB_SESSION: 'sess-835',
+        GITHUB_ACTIONS: 'true', GITHUB_WORKFLOW: 'Release (auto)' },
+      stubs: { gh: `exec ${JSON.stringify(path.join(bin, 'gh'))} "$@"` },
+    });
+    assert.strictEqual(cut.status, 0, cut.stdout + cut.stderr);
+    return { work: true, ...cut };
+  };
+
+  runs({ status: 'in_progress', conclusion: null });
+  const first = releaseRun('CI');
+  assert.strictEqual(first.output.tag, undefined, first.stdout);
+  assert.match(first.stdout, /::warning::colab release cut refused: ci-green — .*full-suite — .*instruction-files \(in_progress\)/);
+
+  runs({ status: 'completed', conclusion: 'success' });
+  const second = releaseRun('instruction-files');
+  assert.strictEqual(second.output.tag, 'v1.2.1-rc.1', second.stdout + second.stderr);
+
+  assert.deepStrictEqual(releaseRun('docs-lint'), { work: false }, 'the sha carries its candidate now');
+});
+
+test('#835 a pull request run is no work and switches the cut off — a fork\'s pull request from its own main reaches here', () => {
+  for (const upstreamEvent of ['pull_request', 'pull_request_target']) {
+    const work = runWork({ event: 'workflow_run', conclusion: 'success', upstream: 'docs-lint', upstreamEvent });
+    assert.strictEqual(work.work, 'false', upstreamEvent);
+    assert.match(work.summary, /a pull request run is not a landing/);
+    for (const text of [TEXT, OWN]) {
+      assert.deepStrictEqual(runGate({ EVENT: 'workflow_run', CONCLUSION: 'success', UPSTREAM_EVENT: upstreamEvent }, text), { status: 0, out: 'cut=false\n' });
+    }
+  }
+  for (const upstreamEvent of ['push', 'workflow_dispatch']) {
+    assert.deepStrictEqual(runGate({ EVENT: 'workflow_run', CONCLUSION: 'success', UPSTREAM_EVENT: upstreamEvent }), { status: 0, out: 'cut=true\n' });
+  }
+});
+
+test('#835 concurrency: a run that can never cut does not take the pending place of one that can', () => {
+  for (const [label, text] of [['template', TEXT], ['own copy', OWN]]) {
+    // The expression is JavaScript too once `format` and `startsWith` exist: GitHub's && / || return operands.
+    const expr = /^ {2}group: release-auto\$\{\{ (.+) \}\}$/m.exec(text)[1];
+    const evaluate = new Function('github', 'inputs', 'format', 'startsWith', `return ${expr};`);
+    const group = (eventName, run = {}, { ref = 'main', dry = false } = {}) => evaluate(
+      { event_name: eventName, ref_name: ref, run_id: 7, event: { workflow_run: run } }, { dry_run: dry },
+      (s, v) => s.replace('{0}', v), (s, prefix) => String(s).startsWith(prefix));
+    // Every run that may cut shares one group, so two never race for a candidate number.
+    for (const event of ['push', 'workflow_dispatch']) assert.strictEqual(group('workflow_run', { conclusion: 'success', event }), '', `${label} ${event}`);
+    assert.strictEqual(group('schedule'), '', label);
+    assert.strictEqual(group('workflow_dispatch'), '', label);
+    for (const conclusion of ['failure', 'cancelled', 'skipped']) assert.strictEqual(group('workflow_run', { conclusion, event: 'push' }), '-idle-7', `${label} ${conclusion}`);
+    assert.strictEqual(group('workflow_run', { conclusion: 'success', event: 'pull_request' }), '-idle-7', label);
+    assert.strictEqual(group('workflow_dispatch', {}, { dry: true }), '-dry-main', label);
+    assert.strictEqual(group('workflow_dispatch', {}, { ref: 'fix/x' }), '-dry-fix/x', label);
+  }
+});
+
+// ---- #849: a head release.final-spacing holds back is waited for ------------------------------------
+
+const SEND = 'Start the wait for the final spacing (#849)';
+const SLEEP = 'Sleep until the spacing ends, then cut again';
+const DECIDE_WORK = 'Decide whether this run has work';
+
+/**
+ * A workflow expression, evaluated. The operators these use (`&&`, `||`, `==`, `!=`) mean the same in
+ * JavaScript on the values they see here; `format` and `startsWith` are handed in.
+ */
+function evalExpr(expr, ctx) {
+  const scope = {
+    github: {}, inputs: {}, env: {}, steps: {}, needs: {}, ...ctx,
+    format: (s, a) => s.replace('{0}', a),
+    startsWith: (a, b) => String(a === undefined ? '' : a).startsWith(b),
+  };
+  return new Function(...Object.keys(scope), `return (${expr});`)(...Object.values(scope));
+}
+/** The `if:` of the step (or job line) that follows `anchor`. */
+function ifAfter(anchor, text = TEXT) {
+  const at = text.indexOf(anchor);
+  assert.ok(at >= 0, `${anchor} not found`);
+  return /^\s+if: (.+)$/m.exec(text.slice(at))[1];
+}
+
+/** Lifted steps sharing one runner temp dir, one clock (`date`, `sleep`) and one call log. */
+function spacingRunner({ now = 1800000000, colab = '', gh = 'exit 0' } = {}) {
+  const dir = tmpdir('release-auto-wait-');
+  const bin = path.join(dir, 'bin');
+  fs.mkdirSync(bin);
+  const clock = path.join(dir, 'clock');
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(clock, `${now}\n`);
+  fs.writeFileSync(log, '');
+  const stubs = {
+    gh: `echo "gh $*" >> "$LOG"; ${gh}`,
+    date: '/bin/cat "$CLOCK"',
+    sleep: 'echo "sleep $1" >> "$LOG"; echo $(( $(/bin/cat "$CLOCK") + $1 )) > "$CLOCK"',
+  };
+  for (const [name, body] of Object.entries(stubs)) fs.writeFileSync(path.join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  const stub = path.join(dir, 'colab.js');
+  fs.writeFileSync(stub, colab);
+  return {
+    dir,
+    log: () => fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    verdict: (body) => fs.writeFileSync(path.join(dir, 'cut.json'), JSON.stringify(body)),
+    run(step, env = {}) {
+      const out = path.join(dir, 'output');
+      fs.writeFileSync(out, '');
+      const r = spawnSync('bash', ['-c', stepScript(step)], {
+        cwd: dir, encoding: 'utf8',
+        env: { ...process.env, ...RETRY_ENV, PATH: `${bin}:${process.env.PATH}`, CLOCK: clock, LOG: log, COLAB: stub, RUNNER_TEMP: dir,
+          GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: path.join(dir, 'summary'), GITHUB_REPOSITORY: 'o/r', DRY_RUN: 'false', SPACING_WAIT_MAX_MINUTES: '330', ...env },
+      });
+      const o = {};
+      for (const line of fs.readFileSync(out, 'utf8').split('\n')) {
+        const eq = line.indexOf('=');
+        if (eq > 0) o[line.slice(0, eq)] = line.slice(eq + 1);
+      }
+      return { status: r.status, output: o, stdout: r.stdout, stderr: r.stderr };
+    },
+  };
+}
+const WAIT_CALL = (until) => `gh api --silent -X POST repos/o/r/dispatches -f event_type=release-wait -F client_payload[until]=${until}`;
+const RECUT_CALL = 'gh api --silent -X POST repos/o/r/dispatches -f event_type=release-recut';
+
+test('#849 a green head inside the spacing is cut once the spacing ends — no schedule, no new merge', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const now = 1800000000;
+  const end = now + 420;
+  const colab = `const fs = require('fs'); const a = process.argv.slice(2);
+fs.appendFileSync(process.env.LOG, 'colab ' + a.join(' ') + '\\n');
+const held = Number(fs.readFileSync(process.env.CLOCK, 'utf8')) < ${end};
+process.stdout.write(JSON.stringify(held
+  ? { ok: false, noop: true, created: false, tag: null, heldUntil: new Date(${end} * 1000).toISOString(), checks: [] }
+  : { ok: true, noop: false, created: true, tag: 'v1.2.1', final: true, heldUntil: null, deploy: { healthUrl: 'https://app.example/health', rollback: 'auto' }, checks: [] }));`;
+  const r = spacingRunner({ now, colab });
+
+  // The merge's own CI run: held, so it starts the wait.
+  assert.strictEqual(r.run(CUT, { EVENT: 'workflow_run', RUN_SHA: '' }).output.tag, undefined);
+  assert.strictEqual(r.run(SEND).status, 0);
+  assert.ok(r.log().includes(WAIT_CALL(end)), r.log().join('\n'));
+
+  // The `release-wait` run: no release job, the wait job sleeps past the end and asks for the cut.
+  assert.strictEqual(r.run(DECIDE_WORK, { EVENT: 'repository_dispatch', ACTION: 'release-wait' }).output.work, 'false');
+  const slept = r.run(SLEEP, { UNTIL: String(end) });
+  assert.strictEqual(slept.status, 0, slept.stderr);
+  assert.deepStrictEqual(r.log().slice(-2), ['sleep 450', RECUT_CALL]);
+
+  // The `release-recut` run: an ordinary cut of main's head.
+  assert.strictEqual(r.run(DECIDE_WORK, { EVENT: 'repository_dispatch', ACTION: 'release-recut' }).output.work, 'true');
+  const cutRun = r.run(CUT, { EVENT: 'repository_dispatch', RUN_SHA: '' });
+  assert.deepStrictEqual([cutRun.output.tag, cutRun.output.final], ['v1.2.1', 'v1.2.1']);
+  assert.strictEqual(r.log().filter((l) => l.startsWith('colab ')).pop(), 'colab release cut --auto --json', 'no --sha: main\'s head as it is now');
+  const calls = r.log().length;
+  r.run(SEND);
+  assert.strictEqual(r.log().length, calls, 'nothing held, nothing sent');
+});
+
+test('#849 the wait is started only for a heldUntil: older CLI, no verdict, dry run and "0" send nothing', { skip: !HAS_JQ && 'jq not installed' }, () => {
+  const until = '2027-01-15T08:00:00.000Z';
+  for (const [label, verdict, env] of [
+    ['no cut.json (the cut step did not run)', null, {}],
+    ['an older CLI names no field', { ok: false, noop: true }, {}],
+    ['not held', { heldUntil: null }, {}],
+    ['dry run', { heldUntil: until }, { DRY_RUN: 'true' }],
+    ['waiting off', { heldUntil: until }, { SPACING_WAIT_MAX_MINUTES: '0' }],
+    ['unreadable time', { heldUntil: 'soon' }, {}],
+  ]) {
+    const r = spacingRunner();
+    if (verdict) r.verdict(verdict);
+    const out = r.run(SEND, env);
+    assert.strictEqual(out.status, 0, `${label}: ${out.stderr}`);
+    assert.deepStrictEqual(r.log(), [], label);
+  }
+  const refused = spacingRunner({ gh: 'echo "HTTP 403: Resource not accessible by integration" >&2; exit 1' });
+  refused.verdict({ heldUntil: until });
+  const out = refused.run(SEND);
+  assert.strictEqual(out.status, 0, 'a refused dispatch never fails the release run');
+  assert.match(out.stdout, /::warning::could not start the wait/);
+});
+
+test('#849 the wait sleeps to the end, never under a minute, never past its cap', () => {
+  const now = 1800000000;
+  for (const [label, until, env, seconds] of [
+    ['an ordinary wait, 30 s past the end', now + 420, {}, 450],
+    ['the end already passed (clock skew)', now - 500, {}, 60],
+    ['a day-long spacing: one hop of the cap', now + 86400, {}, 330 * 60],
+    ['a cap edited above the job timeout', now + 86400, { SPACING_WAIT_MAX_MINUTES: '600' }, 340 * 60],
+  ]) {
+    const r = spacingRunner({ now });
+    const out = r.run(SLEEP, { UNTIL: String(until), ...env });
+    assert.strictEqual(out.status, 0, `${label}: ${out.stderr}`);
+    assert.deepStrictEqual(r.log(), [`sleep ${seconds}`, RECUT_CALL], label);
+  }
+  const bad = spacingRunner();
+  const out = bad.run(SLEEP, { UNTIL: 'a[$(id)]' });
+  assert.deepStrictEqual([out.status, bad.log()], [0, []], 'a payload that is not a number is never evaluated');
+});
+
+test('#849 concurrency: the newer wait replaces the older; a run that cuts shares the old group and is never cancelled', () => {
+  const group = /^ {2}group: release-auto\$\{\{ (.+) \}\}$/m.exec(TEXT)[1];
+  const cancel = /^ {2}cancel-in-progress: \$\{\{ (.+) \}\}$/m.exec(TEXT)[1];
+  const read = (github, inputs = {}) => [evalExpr(group, { github, inputs }), evalExpr(cancel, { github, inputs })];
+  const dispatch = (action) => ({ event_name: 'repository_dispatch', ref_name: 'main', event: { action } });
+  assert.deepStrictEqual(read(dispatch('release-wait')), ['-wait', true]);
+  assert.deepStrictEqual(read(dispatch('release-recut')), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'schedule', ref_name: 'main', event: {} }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_dispatch', ref_name: 'main', event: {} }, { dry_run: false }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_run', ref_name: 'main', event: { action: 'completed', workflow_run: { conclusion: 'success', event: 'push' } } }), ['', false]);
+  assert.deepStrictEqual(read({ event_name: 'workflow_dispatch', ref_name: 'fix-x', event: {} }), ['-dry-fix-x', false]);
+});
+
+test('#849 wiring: the recut run cuts and does nothing else; only a release-wait run sleeps', () => {
+  assert.match(TEXT, /^ {2}repository_dispatch:\n {4}types: \[release-wait, release-recut\]\n/m);
+  assert.match(TEXT, /^ {2}SPACING_WAIT_MAX_MINUTES: "330"$/m);
+  // The two event facts the lifted steps are handed by hand above.
+  assert.match(TEXT, /^ {10}ACTION: \$\{\{ github\.event\.action \}\}$/m);
+  assert.match(TEXT, /^ {6}UNTIL: \$\{\{ github\.event\.client_payload\.until \}\}$/m);
+  const recut = {
+    github: { event_name: 'repository_dispatch', event: { action: 'release-recut' } },
+    env: { RETRY_RUN: 'false', DRY_RUN: 'false' },
+    steps: { gate: { outputs: { cut: 'true' } }, promote: { outputs: {} }, heavy: { outputs: {} } },
+    needs: { decide: { outputs: { retry: '' } } },
+  };
+  assert.strictEqual(evalExpr(ifAfter(`- name: ${CUT}`), recut), true, 'the cut step runs on release-recut');
+  for (const step of ['Promote unattended (colab promote --auto)', 'Heavy lane green at the candidate?', FIN]) {
+    assert.strictEqual(evalExpr(ifAfter(`- name: ${step}`), recut), false, `${step} stays off`);
+  }
+  assert.doesNotMatch(TEXT.slice(TEXT.indexOf(`- name: ${SEND}`), TEXT.indexOf('run: |', TEXT.indexOf(`- name: ${SEND}`))), /\bif:/, 'no if: — ci-cure reads conditional steps by name (#694)');
+  const job = TEXT.slice(TEXT.indexOf('\n  wait:\n'));
+  assert.strictEqual(evalExpr(ifAfter('\n  wait:\n'), recut), false);
+  assert.strictEqual(evalExpr(ifAfter('\n  wait:\n'), { github: { event_name: 'repository_dispatch', event: { action: 'release-wait' } } }), true);
+  assert.doesNotMatch(job, /^ {4}needs:|actions\/checkout|secrets\./m);
+  assert.match(job, /^ {4}timeout-minutes: 350 /m);
+  assert.match(job, /contents: write/);
+  // The own copy is public-tool: no final spacing, so no wait.
+  assert.doesNotMatch(OWN, /repository_dispatch:|release-wait/);
+  assert.doesNotMatch(TEXT, /a cron more frequent than daily/, 'the hourly run never cut a held head');
+  assert.match(TEXT, /GitHub starts scheduled runs late and drops many under load/);
 });

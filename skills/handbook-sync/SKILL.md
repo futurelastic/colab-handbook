@@ -1,6 +1,6 @@
 ---
 name: handbook-sync
-description: "Bring ONE repo up to the current colab-handbook, from inside that repo — including a repo that has never adopted it at all. Detects 'nothing adopted here yet' as a first-class state and drives first-time adoption to completion (tier, marker, claim label, topic, CLAUDE pointer, CI, and registration in the fleet). Otherwise classifies every copied artifact (CI workflows, the CLAUDE conventions block, guards), shows what upstream actually changed since your stamp, and grafts it in without destroying your local edits — because copy-and-own means the repo owns its copies. Also checks whether the axis model itself moved on, and reports a convention label meaning or value this repo changed without a linked handbook issue as drift, not customisation. Trigger phrases: 'sync the handbook', 'update this repo to the latest handbook', 'adopt the handbook', 'this repo has no project.yml', 'onboard this repo to the conventions', 'register this repo', 'we are behind the handbook', 'handbook drift', 'reconcile conventions', 'colab update says we are behind'. Wrap it in code-start/code-wrap — this is a code change like any other."
+description: "Bring ONE repo up to the current colab-handbook from inside it, including one never adopted: drive first-time adoption to completion, or classify every copied artifact, show what upstream changed, graft it in without destroying local edits. Reports a changed convention as drift. Triggers: 'sync the handbook', 'adopt the handbook', 'onboard this repo', 'register this repo', 'handbook drift'."
 ---
 
 # handbook-sync — bring this repo up to the current handbook
@@ -120,7 +120,7 @@ never rename `master` to adopt.
 its stop condition. Each step's full text — edge cases, the measurements behind them, worked
 examples — sits in a reference file next to this one, moved there verbatim, and the step names
 it. **Read a step's reference file before you act on that step**; the line here is an index to
-it, never a substitute.
+it, never a substitute. The front-matter `description:` is now a ≤400-byte trigger summary; its fuller former text is kept verbatim in [full-description.md](full-description.md) (#799).
 
 **Adoption, in the order a run needs it** — full text: [2-adoption-details.md](2-adoption-details.md).
 

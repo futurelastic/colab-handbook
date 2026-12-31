@@ -207,6 +207,23 @@ function branchChanges(git, repo, base, branch, opts = {}) {
   return classify(entries, opts);
 }
 
+/**
+ * #830: the COMMIT-RANGE shape — what changed between two points on one line, where `base` is known to
+ * be an ancestor of `tip` (trunk before and after it advanced). Unlike branchChanges' three-dot diff
+ * this is a straight `base..tip`, because there is no side to diverge from: the range IS the set of
+ * commits trunk gained. Same classifier, plus `paths` — the changed paths, for the caller that must
+ * name which files came after a tested commit.
+ *
+ * A failed read returns `paths: []` and `docsOnly: false`, so the caller rebuilds: an unreadable diff
+ * is "not docs-only", never a silent keep.
+ */
+function rangeDocsOnly(git, repo, base, tip, opts = {}) {
+  const entries = readEntries(git, repo, 'diff', [`${base}..${tip}`, '--']);
+  if (!entries) return { docsOnly: false, files: 0, paths: [], offenders: [], reason: `could not read the diff ${base}..${tip}` };
+  const paths = [...new Set(entries.map((e) => e.path))].sort();
+  return { ...classify(entries, opts), paths };
+}
+
 /** One commit's own change (against its parent(s), `diff-tree -m`) — the shape a trunk squash has. */
 function commitChanges(git, repo, sha, opts = {}) {
   const entries = readEntries(git, repo, 'diff-tree', [sha]);
@@ -321,6 +338,6 @@ function parseDocsOnlyPaths(doc) {
 module.exports = {
   DOC_EXTENSIONS, DOCS_DIR, DOCS_BINARY_EXTENSIONS, docsBinaryOk, NEVER_BASENAMES, NEVER_DIRS, NEVER_SUBDIRS,
   pathReason, classify, parseRaw, parseBinary, readEntries, branchChanges, directChanges,
-  CI_DOCS_SKIP_KEY, parseCiDocsSkip, excludedBy, commitChanges, shipDocsOnly,
+  CI_DOCS_SKIP_KEY, parseCiDocsSkip, excludedBy, commitChanges, shipDocsOnly, rangeDocsOnly,
   DECLARED_EXTENSIONS, includedBy, DOCS_ONLY_PATHS_KEY, parseDocsOnlyPaths,
 };

@@ -30,6 +30,15 @@
 # noise when a release contains thirty commits. The grouped summary answers "what
 # actually changed" at a glance; the generated notes stay for full traceability.
 #
+# FIRST PUBLISHER WINS (#810). `colab release finalize` publishes a FINAL's page itself
+# right after the tag push (#803), and `colab release cut` publishes a candidate's the
+# same way, so this workflow is normally the SECOND publisher. It publishes only when the
+# tag has no page yet: a page that already exists — whoever made it — keeps its own text
+# and its draft and pre-release state, and this run attaches the build files to it
+# (ATTACH_ARTIFACTS) instead of replacing it. The existence check is `gh release view`,
+# a check and not a lock, but the command's page (if any) is published before this run's
+# job starts, so in practice the page is settled before this workflow looks.
+#
 # PRE-RELEASE TAGS (release candidates, `vX.Y.Z-rc.N`). This workflow fires on them —
 # GitHub's `*` matches `-` and `.`, so the `v*.*.*` trigger below matches `v1.3.0-rc.1`
 # as well as `v1.3.0`. That is deliberate HERE: a candidate deserves a record too. What
@@ -61,6 +70,10 @@
 #
 # NO TOOLCHAIN RESOLUTION HERE. This workflow installs neither Node nor PHP — it is
 # git plus shell. There is no version to resolve, so there is nothing to declare.
+#
+# The `gh` CLI is used for the existing-page check (`gh release view`) and to attach files
+# to a page that already exists (#810). It is preinstalled on GitHub-hosted runners; a
+# self-hosted `runs-on` needs it too, as release-auto.yml already requires.
 #
 # DEPLOYMENT DOES NOT BELONG HERE. Deploy workflows are repo-specific (SSH host, app
 # dir, docroot symlink, migration reconcile) and ours must run on the JP self-hosted
@@ -101,6 +114,13 @@ env:
   # Empty means every artifact from this run.
   ARTIFACT_NAME: ""
   # EDIT: "true" to publish as a draft so a human edits before it goes out.
+  #
+  # Applies only to a page THIS run publishes. In the usual case `colab release finalize`
+  # (a final, #803) or `colab release cut` (a candidate) already published the tag's page
+  # right after the tag push; this workflow then skips publishing and attaches files to
+  # that page instead, so it keeps the state the command gave it. "true" here therefore
+  # cannot re-draft a page the command already published — un-draft or edit that page on
+  # GitHub instead.
   RELEASE_DRAFT: "false"
   # No RELEASE_PRERELEASE constant, on purpose: a fixed "false" published a candidate
   # tag as a full release. Pre-release is derived from the tag name in the step below.
@@ -271,7 +291,27 @@ jobs:
             echo "::warning::ATTACH_ARTIFACTS is true but no artifacts were found. Publishing the release without files. Remember a tag push is its own run — add a build job to this file that uploads one."
           fi
 
+      # #810: normally the SECOND publisher — `colab release finalize`/`cut` publish the tag's
+      # page right after the tag push (#803). A page that already exists is left exactly as it
+      # is; only the build files are attached to it, in the step below. `gh release view` is a
+      # check, not a lock, but the command's page (if any) is published before this job starts.
+      - name: Detect existing Release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "A Release for ${GITHUB_REF_NAME} already exists — it keeps its text and its state; attaching files only (#810)"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Publish GitHub Release
+        # Only when the tag has no page yet. An existing page (the command published it, #803)
+        # keeps its text: this action with a body_path would replace it otherwise (#810).
+        if: steps.existing.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tags.outputs.tag }}
@@ -285,3 +325,24 @@ jobs:
           prerelease: ${{ steps.tags.outputs.prerelease == 'true' }}
           files: ${{ env.ATTACH_ARTIFACTS == 'true' && 'release-artifacts/**/*' || '' }}
           fail_on_unmatched_files: false
+
+      # #810: the page exists, so its text is NOT touched — only the files are attached. This
+      # is deliberately `gh release upload`, not a second `action-gh-release` call: the action
+      # updates the page and would set its prerelease/name from this run's inputs, while an
+      # upload changes nothing but the assets. ATTACH_ARTIFACTS off → nothing to do.
+      - name: Attach files to the existing Release
+        if: steps.existing.outputs.exists == 'true' && env.ATTACH_ARTIFACTS == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=()
+          if [ -d release-artifacts ]; then
+            while IFS= read -r f; do files+=("$f"); done < <(find release-artifacts -type f)
+          fi
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::warning::ATTACH_ARTIFACTS is true but release-artifacts/ holds no files — the existing Release ${GITHUB_REF_NAME} keeps the files it has. Remember a tag push is its own run — add a build job to this file that uploads one."
+            exit 0
+          fi
+          gh release upload "${GITHUB_REF_NAME}" --repo "$GITHUB_REPOSITORY" "${files[@]}" --clobber
+          echo "Attached ${#files[@]} file(s) to the existing Release ${GITHUB_REF_NAME}" >> "$GITHUB_STEP_SUMMARY"

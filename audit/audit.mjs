@@ -129,6 +129,7 @@ const shipBatch = require("../tools/lib/ship-batch.js");
 const integrationProfile = require("../tools/lib/integration-profile.js"); // #610
 const ciProfile = require("../tools/lib/ci-profile.js"); // #559
 const thresholdsLib = require("../tools/lib/thresholds.js"); // #560
+const branchPrune = require("../tools/lib/branch-prune.js"); // #855
 const batchHistory = require("../tools/lib/batch-history.js"); // #556
 // #593: every GitHub REST read goes through one on-disk, per-repo cache (ETag + TTL) — see the module.
 const auditCache = require("../tools/lib/audit-cache.js");
@@ -137,6 +138,7 @@ const auditCache = require("../tools/lib/audit-cache.js");
 const migrationPaths = require("../tools/lib/migration-paths.js");
 // #398: the `migration-grant:` policy key — read through the same module `colab migration-grant` uses.
 const migrationGrant = require("../tools/lib/migration-grant.js");
+const tracker = require("../tools/lib/tracker.js");
 // #504: the `ci-grant:` policy key — read through the same module `colab ci-grant` uses.
 const ciGrantLib = require("../tools/lib/ci-grant.js");
 // #407: the optional `trust-humans` list — read through the same module every grant reader uses.
@@ -274,7 +276,7 @@ function parseScalarValue(raw) {
   return val;
 }
 
-const NESTED_MAP_KEYS = new Set(["release", "owner", "gate", "thresholds", "contention", "release-only-checks"]); // owner: #394 · gate: #410 · thresholds: #560 · contention: #630 · release-only-checks: #736
+const NESTED_MAP_KEYS = new Set(["release", "owner", "gate", "thresholds", "contention", "release-only-checks", "branches"]); // owner: #394 · gate: #410 · thresholds: #560 · contention: #630 · release-only-checks: #736 · branches: #855
 // #736: the one map whose KEYS are free text — a check's display name ("Install smoke", "CI / install (*)"),
 // optionally quoted, never containing ":" — and whose every value is an INLINE list of paths. Still one
 // level, still no block list: any other line under it is a finding.
@@ -333,7 +335,7 @@ function parseFlatYaml(text) {
         if (indent.length === mapIndent && subTrimmed !== "" && !inlineList) {
           if (out[mapKey] === null || typeof out[mapKey] !== "object") out[mapKey] = {};
           // #439: an unquoted whole number under `release:` is a number, as the CLI's YAML reader
-          // reads it (`candidates-per-day: 1`, `final-grant: 7`) — kept a string, the one reading
+          // reads it (`candidates-per-day: 1`, `final-grant: 7`, `first-stable: 7`) — kept a string, the one reading
           // in release-policy.js failed a valid declaration that colab release cut accepts. A
           // quoted "1" stays a string on both readers, and fails on both.
           const scalar = parseScalarValue(subRaw);
@@ -1253,6 +1255,10 @@ function auditRepoInner(target, ctx) {
     problems.forEach((p) => fail(`project.yml: ${p}`));
     cfg = data;
     th = thresholdsLib.parseThresholds(cfg);
+    // #855: `branches: prune-after` — read by the same function `colab branches prune` uses, from the
+    // text, so a near miss (`prune_after`, the key outside its block) fails here and is not passed over.
+    const pruneAfter = branchPrune.readPruneAfter(rawCfg);
+    if (pruneAfter.problem) fail(`project.yml ${pruneAfter.problem} — see project.schema.md, branches`);
     // `tier` is deliberately NOT in this list as of #144: it used to be the sole axis of
     // record and therefore unconditionally required, but a descriptor may now answer the
     // gate-count question with `exposure` instead — see the "axis of record" check below,
@@ -1525,10 +1531,21 @@ function auditRepoInner(target, ctx) {
       // (the mint and ship both refuse) and the declared policy does nothing — say so here, not at
       // ship time. A warning: the policy fails safe, back to a human grant.
       if (pol.valid && pol.policy === "reviewer") {
-        const rt = migrationGrant.roundtripJobWorkflows({ readFile: (p) => src.readFile(p), workflows });
+        // #872: on a forge remote look in the workflow folder the forge actually runs (first
+        // present of .forgejo/.gitea/.github); GitHub keeps .github/workflows.
+        let rtFolder = ".github/workflows";
+        let rtWorkflows = workflows;
+        if (src.kind === "local" && tracker.engineFor(resolve(target.path)).engine !== "github") {
+          for (const d of [".forgejo/workflows", ".gitea/workflows", ".github/workflows"]) {
+            const files = src.listDir(d).filter((f) => /\.ya?ml$/.test(f));
+            if (src.listDir(d).length) { rtFolder = d; rtWorkflows = files; break; }
+          }
+          if (rtFolder === ".github/workflows" && !src.listDir(rtFolder).length) rtWorkflows = workflows;
+        }
+        const rt = migrationGrant.roundtripJobWorkflows({ readFile: (p) => src.readFile(p), workflows: rtWorkflows, folder: rtFolder });
         info.migrationRoundtrip = rt;
         if (!rt.length) {
-          warn(`migration-grant: reviewer, but no workflow in .github/workflows has a "${migrationGrant.ROUNDTRIP_JOB_PREFIX}" job — every reviewer grant fails R (the mint and colab ship refuse); adopt the job from templates/ci-laravel.yml, or the opt-in block in templates/ci-node.yml / ci-python.yml (\`colab template ci-node --roundtrip\` writes it live, #625), or declare migration-grant: human`);
+          warn(`migration-grant: reviewer, but no workflow in ${rtFolder} has a "${migrationGrant.ROUNDTRIP_JOB_PREFIX}" job — every reviewer grant fails R (the mint and colab ship refuse); adopt the job from templates/ci-laravel.yml, or the opt-in block in templates/ci-node.yml / ci-python.yml (\`colab template ci-node --roundtrip\` writes it live, #625), or declare migration-grant: human`);
         }
       }
     }
@@ -1682,10 +1699,10 @@ function auditRepoInner(target, ctx) {
     }
 
     // ---- holds (#360) ---------------------------------------------------------
-    // Shape only: the labels this repo's scheduler treats as start holds, read by code-triage
-    // so its READY list matches what the scheduler would start (CONVENTIONS.md §5, Holds). A
-    // malformed value would be read as "no holds declared" — held work then reports ready — so
-    // every shape defect is a fail. Whether the labels exist on the tracker is not checked.
+    // Shape only: the labels this repo treats as holds, read by code-triage so its READY list
+    // matches what the scheduler would start, and by `colab ship`, which refuses to close an issue
+    // wearing one (#847) (CONVENTIONS.md §5, Holds). A malformed value would be read as "no holds
+    // declared" — held work then reports ready and merges — so every shape defect is a fail. Whether the labels exist on the tracker is not checked.
     if ("holds" in (cfg || {}) && cfg.holds !== null) {
       const holdsRaw = cfg.holds;
       if (!Array.isArray(holdsRaw)) {
@@ -1765,6 +1782,21 @@ function auditRepoInner(target, ctx) {
           fail(rel.effective.route === releasePolicy.FAST_ROUTE
             ? `route: deploy-tag-fast has no resolvable operator grant — ${v.detail} (CONVENTIONS.md §6, A final on every green head)`
             : `release.final: auto on deploy-tag has no resolvable operator grant — ${v.detail} (CONVENTIONS.md §6, An operator-granted automatic final)`);
+        }
+      }
+      // #869: release.first-stable points at a decision record whose body names the first stable
+      // version — a tracker fact, read the same way as final-grant. Unreadable fails closed; under
+      // --offline it is recorded, not judged.
+      const fsDecl = rel.effective.firstStable;
+      if (fsDecl && ctx.offline) {
+        info.releaseFirstStable = { issue: fsDecl.issue, ok: null, checked: false, reason: "--offline" };
+      } else if (fsDecl) {
+        const v = releasePolicy.firstStableVerdict(src.issue ? src.issue(fsDecl.issue) : null, {
+          issue: fsDecl.issue, trust: trustHumansLib.parseTrustHumans(cfg), version: releasePolicy.FIRST_STABLE_VERSION,
+        });
+        info.releaseFirstStable = { issue: fsDecl.issue, ok: v.ok, ruledBy: v.ruledBy };
+        if (!v.ok) {
+          fail(`release.first-stable #${fsDecl.issue} has no resolvable first stable version — ${v.detail} (CONVENTIONS.md §6, Versioning)`);
         }
       }
     }
@@ -2547,7 +2579,7 @@ function checkReleaseBranch(cfg, trunk, branches, fail, warn, deploy) {
 // a starting point rather than a recommendation", wanting calibration across adopting repos
 // before anything here becomes a hard gate — the goal is a finding with the measured number
 // ("state the condition"), not a build-breaking assertion of a still-uncalibrated one.
-const CLAUDE_MD_MAX_BYTES = thresholdsLib.DEFAULTS["claude-md-kb"] * 1024; // 40 KB by default (#560) — near the handbook's own cited worst case (39 KB / 452 lines)
+const CLAUDE_MD_MAX_BYTES = thresholdsLib.DEFAULTS["claude-md-kb"] * 1024; // 8 KB by default (#560, #800)
 // The per-line multiple ("some small multiple of the [file's] median row", default 6) and its
 // absolute floor (default 2048 bytes — below it, flagging on the multiple alone is noise: tiny
 // medians make everything look huge) live in tools/lib/thresholds.js with the ceiling (#560).
@@ -2738,12 +2770,16 @@ function checkClaudeMdSize(src, warn, limits = thresholdsLib.DEFAULTS) {
   const maxBytes = limits["claude-md-kb"] * 1024;
   const lineMultiple = limits["claude-md-line-multiple"];
   const lineFloor = limits["claude-md-line-floor-bytes"];
-  // #417: measure what is LOADED, not one file. A thin-shell CLAUDE.md (`@AGENTS.md` plus the
-  // by-name tool blocks) is tiny by construction, so measuring it alone would neuter this guard
-  // while a bloated AGENTS.md rides in behind it on every turn. The loaded set is CLAUDE.md plus
-  // every in-repo file it @-imports, recursively (tools/lib/instruction-file.js).
-  const { files } = instructionFile.collectLoaded((p) => src.readFile(p), "CLAUDE.md");
-  if (!files.length) return; // no CLAUDE.md here — a separate concern (project.yml already covers "undescribed")
+  // #417/#800: measure what is LOADED, not one file. The entry is CLAUDE.md where it exists, else
+  // AGENTS.md — a repo whose only instruction file is AGENTS.md is still loaded in full every session,
+  // so measuring only CLAUDE.md would leave it unmeasured. Where CLAUDE.md is a thin shell
+  // (`@AGENTS.md` plus tool blocks), follow its in-repo `@`-imports recursively so a bloated
+  // AGENTS.md cannot ride in behind the tiny shell on every turn. The loaded set is CLAUDE.md (else
+  // AGENTS.md) plus every in-repo file it @-imports, recursively (tools/lib/instruction-file.js).
+  const readable = (p) => { const t = src.readFile(p); return t !== null && t !== undefined; };
+  const entry = readable("CLAUDE.md") ? "CLAUDE.md" : "AGENTS.md";
+  const { files } = instructionFile.collectLoaded((p) => src.readFile(p), entry);
+  if (!files.length) return; // neither an instruction file here — a separate concern (project.yml already covers "undescribed")
 
   let bytes = 0;
   let authoredBytes = 0;
@@ -2765,12 +2801,12 @@ function checkClaudeMdSize(src, warn, limits = thresholdsLib.DEFAULTS) {
       ? ` (of ${bytes} bytes total; ${derivedBytes} bytes are marked colab:derived and excluded — #117)`
       : "";
     const subject = files.length === 1
-      ? "CLAUDE.md is"
-      : `CLAUDE.md plus its @-imports (${files.slice(1).map((f) => f.path).join(", ")}) is`;
+      ? `${entry} is`
+      : `${entry} plus its @-imports (${files.slice(1).map((f) => f.path).join(", ")}) is`;
     warn(
       `${subject} ${authoredBytes} bytes (~${(authoredBytes / 1024).toFixed(1)} KB)${totalNote} — over the ` +
       `${maxBytes / 1024} KB advisory ceiling (#64${maxBytes === CLAUDE_MD_MAX_BYTES ? "" : ", declared in thresholds.claude-md-kb"}). It is loaded in full into every session before ` +
-      `any work starts; if the knowledge belongs in docs/, the ${files.length === 1 ? "CLAUDE.md" : "instruction-file"} change is a pointer, not a copy (code-wrap A2)`,
+      `any work starts; if the knowledge belongs in docs/, the ${files.length === 1 ? entry : "instruction-file"} change is a pointer, not a copy (code-wrap A2)`,
     );
   }
 

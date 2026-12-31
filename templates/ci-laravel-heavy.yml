@@ -55,6 +55,42 @@ env:
   # EDIT: this repo's trunk (`trunk:` in .github/project.yml). A schedule always starts on the
   # default branch; the nightly tests THIS branch's tip.
   TRUNK: main
+  # EDIT (#809): the brake. A nightly stops running once this lane's `trunk-red` issue is open and the
+  # last BRAKE_AFTER scheduled runs were all red. Closing the issue lifts it; a dispatch, an official
+  # build and a `gated` landing never wait on it. See tools/docs/ci-lanes.md, "A red lane stops costing".
+  BRAKE_AFTER: "3"
+  # EDIT (#809): a trunk-push lane (a workflow file of this repo) that has been red for more than this
+  # many hours gets one `trunk-red` issue, from the `lanes` job below. Space-separated; this heavy lane
+  # reports itself through `report`, so it is not listed.
+  TRUNK_LANES: "ci.yml"
+  RED_AFTER_HOURS: "24"
+  # One definition for the three readers (plan, report, lanes): `red_streak <workflow file> <runs query>
+  # [<job-name prefix whose skip is neutral>]` prints "<reds in a row>\t<epoch of the oldest>\t<url of the
+  # newest>" over COMPLETED runs, newest first. A cancelled or skipped run, and a run whose named job was
+  # skipped (a nightly the brake or the unmoved trunk stopped), is passed over; a run that ran and passed
+  # ends the streak. A read that fails returns 1 — callers fail closed.
+  RED_STREAK: |
+    red_streak() {
+      local wf="$1" q="$2" job="${3:-}" runs id concl at url ran n=0 oldest="" newest=""
+      runs="$(gh api "repos/$REPO/actions/workflows/$wf/runs?$q&status=completed&per_page=30" \
+        --jq '.workflow_runs[] | [.id, .conclusion, (.created_at | fromdateiso8601), .html_url] | @tsv' 2>/dev/null)" || return 1
+      while IFS=$'\t' read -r id concl at url; do
+        [ -n "$id" ] || continue
+        case "$concl" in
+          failure|timed_out) n=$((n + 1)); oldest="$at"; [ -n "$newest" ] || newest="$url" ;;
+          cancelled|skipped) ;;
+          success)
+            if [ -n "$job" ]; then
+              ran="$(gh api "repos/$REPO/actions/runs/$id/jobs" \
+                --jq "[.jobs[] | select(.name | startswith(\"$job\")) | .conclusion][0] // \"\"" 2>/dev/null)" || return 1
+              [ "$ran" != skipped ] || continue
+            fi
+            break ;;
+          *) break ;;
+        esac
+      done <<< "$runs"
+      printf '%s\t%s\t%s\n' "$n" "$oldest" "$newest"
+    }
   # EDIT: the same values as ci.yml.
   VITE_APP_NAME: ""
   WAYFINDER_ARGS: "--with-form"
@@ -69,8 +105,10 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: read # the brake reads this lane's trunk-red issue (#809)
     outputs:
       sha: ${{ steps.plan.outputs.sha }}
+      brake: ${{ steps.plan.outputs.brake }}
       run: ${{ steps.plan.outputs.run }}
       since: ${{ steps.plan.outputs.since }}
     steps:
@@ -82,8 +120,10 @@ jobs:
           REF: ${{ inputs.ref }}
           REPO: ${{ github.repository }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
+          WORKFLOW: ${{ github.workflow }}
         run: |
           set -uo pipefail
+          brake=""
           target="${REF:-$TRUNK}"
           if ! sha="$(gh api "repos/$REPO/commits/$target" --jq .sha)" || [ -z "$sha" ]; then
             echo "::error::cannot resolve '$target' to a commit"
@@ -119,8 +159,32 @@ jobs:
                 fi
               done
             fi
+            # The brake (#809): once this lane's `trunk-red` issue is open and the last BRAKE_AFTER scheduled
+            # runs were all red, the clock stops. Only the clock — a dispatch, a release candidate and a
+            # `gated` landing reach this step with another event and run. An issue list or run list that
+            # cannot be read runs the suite (never skips on doubt) and says so, and `lanes` fails on it.
+            if [ "$run" = true ]; then
+              eval "$RED_STREAK"
+              title="Nightly heavy lane red: $WORKFLOW"
+              if ! open="$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number,title \
+                             --jq "[.[] | select(.title == \"$title\")][0].number // \"\"" 2>/dev/null)"; then
+                brake=unreadable
+              elif [ -n "$open" ]; then
+                if streak="$(red_streak "$wf" "event=schedule" "Full suite @ ")"; then
+                  reds="${streak%%$'\t'*}"
+                  if [ "$reds" -ge "$BRAKE_AFTER" ]; then
+                    run=false; brake=on
+                    echo "::notice title=heavy-braked::#$open is open and the last $reds scheduled runs were all red — not running tonight. Close #$open once fixed, or dispatch this workflow to run it now."
+                  fi
+                else
+                  brake=unreadable
+                fi
+              fi
+              [ "$brake" != unreadable ] || echo "::warning title=brake-unreadable::could not read the issues or runs the brake needs — running the suite."
+            fi
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "brake=$brake" >> "$GITHUB_OUTPUT"
           echo "since=$since" >> "$GITHUB_OUTPUT"
           echo "Heavy lane: ${run} at \`$sha\`${since:+ (last green nightly: \`$since\`)}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -485,6 +549,7 @@ jobs:
     runs-on: ubuntu-latest # EDIT: self-hosted → the trunk class; it needs `gh`.
     timeout-minutes: 5
     permissions:
+      actions: read # the streak count (#809)
       issues: write
     steps:
       - name: File one trunk-red issue
@@ -494,6 +559,7 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
           SINCE: ${{ needs.plan.outputs.since }}
           WORKFLOW: ${{ github.workflow }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
@@ -504,7 +570,21 @@ jobs:
             exit 1
           fi
           if [ -n "$open" ]; then
-            echo "::notice::#$open already reports this lane red — not filing another."
+            # One issue per lane (#809): the open one gets the newest red run and how many nightlies in a
+            # row are red, counting this one (its run is not completed yet, so the streak excludes it).
+            wf="${WORKFLOW_REF%@*}"; wf="${wf##*/}"
+            eval "$RED_STREAK"
+            if ! streak="$(red_streak "$wf" "event=schedule" "Full suite @ ")"; then
+              echo "::error::cannot read this lane's runs — #$open not updated; the red run is the only report"
+              exit 1
+            fi
+            reds=$(( ${streak%%$'\t'*} + 1 ))
+            body="$(printf 'Still red: %s at `%s` — %s red scheduled runs in a row. After %s the scheduled run stops until this issue is closed.' "$RUN_URL" "$SHA" "$reds" "$BRAKE_AFTER")"
+            if ! gh issue comment "$open" -R "$REPO" --body "$body"; then
+              echo "::error::cannot comment on #$open"
+              exit 1
+            fi
+            echo "::notice::#$open already reports this lane red — commented ($reds red in a row), not filing another."
             exit 0
           fi
           if [ -n "$SINCE" ]; then
@@ -513,5 +593,64 @@ jobs:
             range="up to \`${SHA:0:12}\` — no green nightly on record to bound it"
           fi
           gh label create trunk-red -R "$REPO" --color B60205 --description "Trunk fails a check" 2>/dev/null || true
-          body="$(printf 'The heavy lane failed on trunk at `%s`: %s\n\nCould have caused it: %s.\n\nA nightly never blocks a merge. Close this issue once a nightly is green again.\n' "$SHA" "$RUN_URL" "$range")"
+          body="$(printf 'The heavy lane failed on trunk at `%s`: %s\n\nCould have caused it: %s.\n\nA nightly never blocks a merge. Closing this issue marks the lane fixed: it also lifts the brake — with it open and the last %s scheduled runs red, the nightly stops running (a dispatch, a release build and a gated landing still run). Close it once a nightly is green again.\n' "$SHA" "$RUN_URL" "$range" "$BRAKE_AFTER")"
           gh issue create -R "$REPO" --title "$title" --label trunk-red --body "$body"
+
+  # A trunk lane that goes red costs full price on every push until somebody owns the fix (#809). The
+  # light lane files nothing when trunk stays red, so this job reads each lane in TRUNK_LANES: red for
+  # more than RED_AFTER_HOURS ⇒ ONE `trunk-red` issue for the lane (or a comment on the open one with the
+  # newest red run and the count). It runs on the nightly even when the brake skipped the suite. A list
+  # it cannot read fails the job — a silent miss is never taken for "nothing red".
+  lanes:
+    name: Report trunk lanes red over a day
+    needs: plan
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-latest # EDIT: self-hosted → the trunk class; it needs `gh`.
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: The brake could not read its inputs
+        if: ${{ needs.plan.outputs.brake == 'unreadable' }}
+        run: |
+          echo "::error::the plan step could not read this lane's issues or runs, so it ran the suite instead of braking — read its warning"
+          exit 1
+
+      - name: File one trunk-red issue per lane red over a day
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          eval "$RED_STREAK"
+          now="$(date +%s)"
+          failed=0
+          for wf in $TRUNK_LANES; do
+            if ! streak="$(red_streak "$wf" "branch=$TRUNK&event=push")"; then
+              echo "::error::cannot read the runs of $wf"; failed=1; continue
+            fi
+            IFS=$'\t' read -r reds since url <<< "$streak"
+            if [ "${reds:-0}" -eq 0 ]; then echo "$wf: trunk is not red."; continue; fi
+            if [ $(( now - since )) -le $(( RED_AFTER_HOURS * 3600 )) ]; then
+              echo "::notice::$wf: red for $(( (now - since) / 3600 )) h, under $RED_AFTER_HOURS — nothing filed."; continue
+            fi
+            if ! name="$(gh api "repos/$REPO/actions/workflows/$wf" --jq .name 2>/dev/null)" || [ -z "$name" ]; then
+              echo "::error::cannot read the name of $wf"; failed=1; continue
+            fi
+            title="Trunk lane red: $name"
+            if ! open="$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number,title \
+                           --jq "[.[] | select(.title == \"$title\")][0].number // \"\"")"; then
+              echo "::error::cannot read this repo's issues — nothing filed for $wf"; failed=1; continue
+            fi
+            if [ -n "$open" ]; then
+              if ! gh issue comment "$open" -R "$REPO" --body "$(printf 'Still red: %s — %s red trunk runs in a row, the oldest %s hours ago.' "$url" "$reds" "$(( (now - since) / 3600 ))")"; then
+                echo "::error::cannot comment on #$open"; failed=1
+              fi
+              continue
+            fi
+            gh label create trunk-red -R "$REPO" --color B60205 --description "Trunk fails a check" 2>/dev/null || true
+            body="$(printf '%s has been red on trunk for more than %s hours (%s runs in a row, newest: %s).\n\nA red lane keeps running at full cost on every push until it is fixed. Close this issue once trunk is green again; a lane that goes red for more than a day after that gets a new one.\n' "$name" "$RED_AFTER_HOURS" "$reds" "$url")"
+            gh issue create -R "$REPO" --title "$title" --label trunk-red --body "$body" || failed=1
+          done
+          exit "$failed"

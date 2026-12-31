@@ -22,9 +22,10 @@ const BRANCH = `fix/thing-${ISSUE}`;
 const TMP = [];
 process.on('exit', () => { for (const d of TMP) { try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {} } });
 
-/** The fake forge: `state.statuses[sha]`, `state.runs[sha]` (null = the runs read answers 500). GET only. */
+/** The fake forge: `state.statuses[sha]`, `state.runs[sha]` (null = the runs read answers 500), and
+ * `state.statusReads[sha]` = how many status reads of that sha answer before it starts to 500. GET only. */
 function forge(t) {
-  const state = { statuses: {}, runs: {}, seen: [], writes: [] };
+  const state = { statuses: {}, runs: {}, statusReads: {}, seen: [], writes: [] };
   const server = http.createServer((req, res) => {
     state.seen.push(`${req.method} ${req.url}`);
     const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -33,7 +34,12 @@ function forge(t) {
     let m;
     if ((m = new RegExp(`^${base}/commits/([0-9a-f]{40})/status\\?`).exec(req.url))) {
       const list = state.statuses[m[1]] || [];
-      json(200, { state: 'x', sha: m[1], total_count: list.length, statuses: list });
+      // #839: paged as Forgejo pages it — total_count is the page's length; past the end is the empty struct.
+      const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
+      // one read of a sha starts at page 1 (#839: it asks on until the empty page)
+      if (page === 1 && m[1] in state.statusReads && state.statusReads[m[1]]-- <= 0) { json(500, {}); return; }
+      const slice = list.slice((page - 1) * 50, page * 50);
+      json(200, slice.length ? { state: 'x', sha: m[1], total_count: slice.length, statuses: slice } : { state: '', sha: '', total_count: 0, statuses: null });
     } else if ((m = new RegExp(`^${base}/actions/runs\\?head_sha=([0-9a-f]{40})&`).exec(req.url))) {
       const list = state.runs[m[1]];
       if (list === null || list === undefined) json(500, {}); else json(200, { total_count: list.length, workflow_runs: list });
@@ -46,7 +52,7 @@ function forge(t) {
 const st = (id, context, status, runN) => ({ id, context, status, target_url: `https://${HOST}/acme/app/actions/runs/${runN}/jobs/0`, created_at: '2026-12-08T05:00:00Z', updated_at: '2026-12-08T05:00:00Z' });
 const run = (sha, index, workflow, event, status) => ({ id: 5000 + index, index_in_repo: index, workflow_id: workflow, event, status, commit_sha: sha, html_url: `https://${HOST}/acme/app/actions/runs/${index}` });
 
-function fixture(port, extraYml = '') {
+function fixture(port, extraYml = '', changed = path.join('src', 'a.js')) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-forgejo-781-'));
   TMP.push(root);
   const origin = path.join(root, 'origin.git');
@@ -76,7 +82,7 @@ function fixture(port, extraYml = '') {
   g(work, 'push', '-q', 'origin', 'v1.2.3');
   const trunkSha = g(work, 'rev-parse', 'HEAD');
   g(work, 'checkout', '-q', '-b', BRANCH);
-  fs.writeFileSync(path.join(work, 'src', 'a.js'), 'module.exports = 2;\n');
+  fs.writeFileSync(path.join(work, changed), 'module.exports = 2;\n');
   g(work, 'add', '-A');
   g(work, 'commit', '-q', '-m', `fix: the thing (#${ISSUE})`);
   g(work, 'push', '-q', 'origin', BRANCH);
@@ -150,3 +156,117 @@ test('#781 the same failure on a BRANCH-push run (no ignore) still stops ship --
   assert.strictEqual((await trunkCi(fx)).verdict, 'RED');
   assert.strictEqual((await shipDry(fx)).ok, false);
 });
+
+// #834: the docs-only branch row reads the branch head through the same policy the trunk row does.
+async function docsOnlyRow(t, { yml = '', head }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml, 'README.md');
+  f.state.statuses[fx.trunkSha] = [st(1, 'CI / Build (push)', 'success', 5)];
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  const r = await colab(fx, ['ship', '--branch', BRANCH, '--repo', fx.work, '--dry', '--json']);
+  return JSON.parse(r.stdout).checks.find((c) => c.name === 'branch CI (docs-only, #606)');
+}
+const IGNORE_REL = 'ship-ignore-workflows: ["Release (Forgejo)"]\n';
+
+test('#834 forge: a docs-only branch with a red IGNORED context is ready, beside a green CI and alone', async (t) => {
+  for (const head of [[st(4, 'CI / Build (push)', 'success', 10), st(5, REL, 'failure', 11)], [st(5, REL, 'failure', 11)]]) {
+    const row = await docsOnlyRow(t, { yml: IGNORE_REL, head });
+    assert.strictEqual(row.ok, true, JSON.stringify(row));
+  }
+});
+
+test('#834 forge: a red counted context still refuses a docs-only branch', async (t) => {
+  const row = await docsOnlyRow(t, { yml: IGNORE_REL, head: [st(4, 'CI / Build (push)', 'failure', 10), st(5, REL, 'failure', 11)] });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.match(row.detail, /never overridden/);
+});
+
+// #838: the branch-head row (#682) of a CODE branch reads the head through the same policy.
+async function codeHeadRow(t, { yml, head, statusReads }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml);
+  f.state.statuses[fx.trunkSha] = [st(1, 'CI / Build (push)', 'success', 5)];
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  if (statusReads !== undefined) f.state.statusReads[fx.headSha] = statusReads;
+  const r = await colab(fx, ['ship', '--branch', BRANCH, '--repo', fx.work, '--dry', '--json']);
+  return JSON.parse(r.stdout).checks.find((c) => c.name === 'branch CI green at its head (#682)');
+}
+const SET_ASIDE = { 'ship-ignore-workflows': IGNORE_REL, 'ship-gate-workflows': 'ship-gate-workflows: ["CI"]\n' };
+const GREEN = st(4, 'CI / Build (push)', 'success', 10);
+const RED_REL = st(5, REL, 'failure', 11);
+
+for (const [key, yml] of Object.entries(SET_ASIDE)) {
+  test(`#838 forge: a red context set aside by ${key} does not refuse a code branch beside a green CI`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [GREEN, RED_REL] });
+    assert.strictEqual(row.ok, true, JSON.stringify(row));
+    assert.strictEqual(row.verdict, 'green');
+  });
+
+  // Every context set aside: what the row then says is not decided (today: no row) — only that it does not refuse.
+  test(`#838 forge: a red context set aside by ${key}, alone at the head, does not refuse a code branch`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [RED_REL] });
+    assert.ok(!row || row.ok, JSON.stringify(row));
+  });
+
+  test(`#838 forge: a red counted context still refuses a code branch (${key})`, async (t) => {
+    const row = await codeHeadRow(t, { yml, head: [st(4, 'CI / Build (push)', 'failure', 10), RED_REL] });
+    assert.strictEqual(row.ok, false, JSON.stringify(row));
+    assert.strictEqual(row.verdict, 'red');
+    assert.match(row.detail, /CI \/ Build/);
+    assert.doesNotMatch(row.detail, /Release \(Forgejo\)/);
+  });
+}
+
+test('#838 forge: a running counted context still holds a code branch beside a red ignored one', async (t) => {
+  const row = await codeHeadRow(t, { yml: IGNORE_REL, head: [st(4, 'CI / Build (push)', 'pending', 10), RED_REL] });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.strictEqual(row.verdict, 'pending');
+});
+
+test('#838 forge: when the filtered read fails, the unfiltered one still refuses — never a lifted refusal', async (t) => {
+  const row = await codeHeadRow(t, { yml: IGNORE_REL, head: [GREEN, RED_REL], statusReads: 1 });
+  assert.strictEqual(row.ok, false, JSON.stringify(row));
+  assert.match(row.detail, /Release \(Forgejo\)/);
+});
+
+// #840: `colab ci-wait --sha` reads the head through the same policy as the ship rows.
+async function ciWaitHead(t, { yml, head }) {
+  const f = await forge(t);
+  const fx = fixture(f.port, yml);
+  f.state.statuses[fx.headSha] = head;
+  f.state.runs[fx.headSha] = [run(fx.headSha, 10, 'ci.yml', 'push', 'success'), run(fx.headSha, 11, 'release.yml', 'push', 'failure')];
+  const r = await colab(fx, ['ci-wait', '--sha', fx.headSha, '--branch', BRANCH, '--repo', fx.work, '--timeout', '1s', '--json']);
+  let body;
+  try { body = JSON.parse(r.stdout); } catch (_) { assert.fail(`not JSON (exit ${r.code}): ${r.stdout}\n${r.stderr}`); }
+  assert.deepStrictEqual(f.state.writes, []);
+  return { code: r.code, ...body };
+}
+const aside = (body) => (body.setAside || []).map((x) => x.workflowName);
+
+for (const [key, yml] of Object.entries(SET_ASIDE)) {
+  test(`#840 forge: ci-wait is green with a red context set aside by ${key} beside a green counted one`, async (t) => {
+    const w = await ciWaitHead(t, { yml, head: [GREEN, RED_REL] });
+    assert.strictEqual(w.code, 0, JSON.stringify(w));
+    assert.strictEqual(w.outcome, 'GREEN');
+    assert.deepStrictEqual(aside(w), [REL]);
+  });
+
+  test(`#840 forge: ci-wait is red on a red counted context and names only it (${key})`, async (t) => {
+    const w = await ciWaitHead(t, { yml, head: [st(4, 'CI / Build (push)', 'failure', 10), RED_REL] });
+    assert.strictEqual(w.code, 1, JSON.stringify(w));
+    assert.strictEqual(w.outcome, 'RED');
+    assert.deepStrictEqual(w.notGreen.map((x) => x.name), ['CI / Build (push)']);
+  });
+
+  // Every context set aside: nothing verified the code, so the wait stays pending and ends TIMEOUT.
+  for (const status of ['failure', 'success']) {
+    test(`#840 forge: ci-wait never reads green when every context is set aside by ${key} (${status})`, async (t) => {
+      const w = await ciWaitHead(t, { yml, head: [st(5, REL, status, 11)] });
+      assert.strictEqual(w.code, 3, JSON.stringify(w));
+      assert.strictEqual(w.outcome, 'TIMEOUT');
+      assert.deepStrictEqual(aside(w), [REL]);
+    });
+  }
+}

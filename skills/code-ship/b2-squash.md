@@ -68,6 +68,9 @@ is a human integration event of a promotion's weight.
     the forge refuses the second, and the first skips every gate ship re-checks.
   - B1c's grade still runs before the PR is opened: a reject never reaches the pause.
   - Every squash also carries a `Machine: <label>` trailer ([§4](../../CONVENTIONS.md#4-branches-and-commits); how: [`tools/docs/branches.md`](../../tools/docs/branches.md#the-machine-trailer-and-public-repositories-350-367)).
+  - On a shared desk it also carries `Co-authored-by:` for who asked, and prints
+    `Co-author left out: …` for a person with no forge address — put that line in your report
+    ([how](../../tools/docs/branches.md#co-author-credit-on-a-shared-desk-793)).
 - **A repo declaring `owner:` lands exactly as above — onto trunk, never onto the owner's
   branch (#394).** `trunk:` there is the fleet's integration branch; the owner's branch is
   reached only by `colab deliver`, a separate step that opens or refreshes ONE pull request

@@ -47,6 +47,20 @@ test('member trailers round-trip, in order, across messages', () => {
   ]);
 });
 
+test('#864 the asked refs ride the member commit on their own line and are read back with the member', () => {
+  const ref = 'ship-batch/abcdef0';
+  const line = sb.refsTrailer({ ref, branch: 'fix/a-11', refs: [12, 13] });
+  assert.strictEqual(line, 'Ship-Batch-Refs: ship-batch/abcdef0 fix/a-11 12+13');
+  const member = sb.memberTrailer({ ref, branch: 'fix/a-11', sha: '1111111' });
+  assert.deepStrictEqual(sb.parseMemberTrailers([`fix: a\n\nRefs #12, Refs #13\n\n${line}\n${member}`]),
+    [{ ref, branch: 'fix/a-11', sha: '1111111', refs: [12, 13] }]);
+  assert.strictEqual(sb.sameRefs([13, 12], [12, 13]), true);
+  assert.strictEqual(sb.sameRefs(undefined, []), true);
+  assert.strictEqual(sb.sameRefs([12], undefined), false);
+  assert.strictEqual(sb.serialLine(['fix/a-11', 'fix/b-12'], { 'fix/a-11': [12, 13] }),
+    '→ SERIAL: colab ship --branch fix/a-11 --refs 12,13 · colab ship --branch fix/b-12');
+});
+
 test('branchCiClass reads a member head as a joining class', () => {
   assert.strictEqual(sb.branchCiClass({ status: 'completed', conclusion: 'success' }, true), 'green');
   assert.strictEqual(sb.branchCiClass({ status: 'completed', conclusion: 'failure' }, true), 'red');
@@ -191,6 +205,83 @@ test('#692: a wholly skipped workflow does not decide the batch, unless ship-gat
   assert.match(v.why, /every run that ran was cancelled.*Gated/);
 });
 
+test('#794: a workflow named in ship-ignore-workflows never decides the batch — a queued run does not read it in flight', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI' };
+  const deploy = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' };
+  // A queued ignored run beside a green CI: green, never pending — the #581 lane is not held.
+  const g = sb.combinedVerdict([ci, deploy], { verifying: policy });
+  assert.strictEqual(g.state, 'green');
+  assert.match(g.why, /1 run\(s\): all success/);
+  assert.match(g.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  assert.deepStrictEqual(g.runIds, [1, 2], 'runIds still name every row');
+  // Without the policy the old strict reading holds: the queued row is a real run and reads pending.
+  assert.strictEqual(sb.combinedVerdict([ci, deploy]).state, 'pending');
+});
+
+test('#794: an ignored row decides nothing — a finished failure is dropped, a verifying run still decides', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI' };
+  // A finished ignored FAILURE does not turn the batch red; the verifying run is the verdict.
+  assert.strictEqual(sb.combinedVerdict([ci, { status: 'completed', conclusion: 'failure', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).state, 'green');
+  // An ignored queued run beside a still-in-flight verifying run: pending — the verifying run decides.
+  assert.strictEqual(sb.combinedVerdict([{ ...ci, status: 'in_progress', conclusion: null }, { status: 'in_progress', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).state, 'pending');
+  // A real failure of a VERIFYING workflow still reads red, as before.
+  assert.match(sb.combinedVerdict([{ ...ci, conclusion: 'failure' }, { status: 'in_progress', databaseId: 2, workflowName: 'Deploy' }], { verifying: policy }).why, /finished failure/);
+});
+
+test('#794: only ignored rows left → none (wait within the grace), never green and never an unclosable hold', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const deploy = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' };
+  const v = sb.combinedVerdict([deploy], { verifying: policy });
+  assert.strictEqual(v.state, 'none');
+  assert.match(v.why, /no run that verifies the code at the batch head yet/);
+  assert.match(v.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  assert.deepStrictEqual(v.runIds, [2]);
+});
+
+test('#801: the batch verdict judges the run set ci-wait does — a run outside ship-gate-workflows or a non-push trigger never holds or declines it', () => {
+  // The measured table (issue #801): a green CI push run beside one run of a second workflow.
+  const ci = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI', event: 'push' };
+  const gated = { gate: ['CI'], ignore: [] };
+  // Row 1: the second run is queued and push-triggered, but not named in ship-gate-workflows.
+  const queued = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Lint', event: 'push' };
+  const r1 = sb.combinedVerdict([ci, queued], { verifying: gated });
+  assert.strictEqual(r1.state, 'green', 'a queued non-gate run does not read the batch in flight');
+  assert.match(r1.why, /1 run\(s\): all success/);
+  assert.match(r1.why, /not read.*Lint \(not in ship-gate-workflows, run 2\)/);
+  // Row 2: the second run FINISHED failure — it must not decline the batch.
+  const failed = { ...queued, status: 'completed', conclusion: 'failure' };
+  const r2 = sb.combinedVerdict([ci, failed], { verifying: gated });
+  assert.strictEqual(r2.state, 'green', 'a failure outside the gate list does not decline the batch');
+  assert.match(r2.why, /not read.*Lint \(not in ship-gate-workflows, run 2\)/);
+  // Row 3: no gate list declared; the second run is a non-verifying trigger (workflow_dispatch).
+  const dispatch = { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Nightly', event: 'workflow_dispatch' };
+  const r3 = sb.combinedVerdict([ci, dispatch], { verifying: { gate: null, ignore: [] } });
+  assert.strictEqual(r3.state, 'green', 'a non-push trigger does not read the batch in flight');
+  assert.match(r3.why, /not read.*Nightly \(event: workflow_dispatch, run 2\)/);
+  // runIds still name every row, counted or set aside.
+  assert.deepStrictEqual(r1.runIds, [1, 2]);
+
+  // The cases to keep.
+  // #794: an ignored workflow's failure stays set aside, named with its own wording.
+  const ig = sb.combinedVerdict([ci, { ...failed, workflowName: 'Deploy' }], { verifying: { gate: null, ignore: ['Deploy'] } });
+  assert.strictEqual(ig.state, 'green');
+  assert.match(ig.why, /ship-ignore-workflows names their workflow.*Deploy \(run 2\)/);
+  // #692: a workflow named in ship-gate-workflows that finishes skipped still reads red.
+  assert.strictEqual(sb.combinedVerdict([ci, { status: 'completed', conclusion: 'skipped', databaseId: 3, workflowName: 'Gated', event: 'push' }], { verifying: { gate: ['CI', 'Gated'], ignore: [] } }).state, 'red');
+  // #567: a dispatch of a push-verifying workflow with no push sibling still counts (the resolver).
+  const lostPush = { status: 'completed', conclusion: 'success', databaseId: 5, workflowName: 'CI', event: 'workflow_dispatch', headSha: 'abc' };
+  const only = sb.combinedVerdict([lostPush], { verifying: { gate: null, ignore: [], dispatchVerifies: () => ['CI'] } });
+  assert.strictEqual(only.state, 'green');
+  assert.match(only.why, /counted 1 workflow_dispatch run .*lost push event, #567\): CI \(run 5\)/);
+  // …and the rescue stays narrow without the resolver: the same dispatch is set aside → none.
+  assert.strictEqual(sb.combinedVerdict([lostPush], { verifying: { gate: null, ignore: [] } }).state, 'none');
+  // batchGreenCoversTrunk passes no policy: a non-verifying event row is NOT set aside (strict reading).
+  assert.strictEqual(sb.batchGreenCoversTrunk({ trunkRows: [], batchRows: [ci, dispatch], trunkFires: ['ci.yml', 'nightly.yml'], batchFires: ['ci.yml', 'nightly.yml'] }),
+    false, 'no policy → the queued dispatch row is judged, strict as before');
+});
+
 test('nextStep: the declined, waiting and building states', () => {
   const base = { enabled: true, wired: true, trunkCi: 'green', eligibleCount: 3, trunkNow: 'abcdef0999' };
   assert.deepStrictEqual(sb.nextStep({ ...base, enabled: false }), { step: 'serial', reason: 'not-enabled' });
@@ -230,6 +321,50 @@ test('nextStep (#557): a red batch of k > 1 splits instead of going serial', () 
   // --split never touches a batch that is not red
   assert.deepStrictEqual(sb.nextStep({ ...base, existing: ex, verdict: { state: 'green' }, split: true }), { step: 'land' });
   assert.deepStrictEqual(sb.nextStep({ ...base, existing: ex, verdict: { state: 'pending' }, split: true }), { step: 'wait-run' });
+});
+
+test('#830 trunkMovedStep: keep only when docs-only, green, a clean merge, and a tested tree', () => {
+  const docs = { docsOnly: true, paths: ['README.md'] };
+  const green = { state: 'green' };
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: true, treeMatches: true }), { step: 'keep' });
+  // a code path, a ci-docs-skip path, or an unreadable diff rebuilds, exactly as before — the default
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: { docsOnly: false }, verdict: green, mergeClean: true, treeMatches: true }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({}), { step: 'rebuild', reason: 'trunk-moved' });
+  // a run still in flight is not yet a verdict: wait (keep the ref), never delete it mid-run
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'pending' }, mergeClean: true, treeMatches: true }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs }), { step: 'wait', reason: 'trunk-moved-run-pending' });
+  // #742/#830: a run that NEVER APPEARED waits only inside the grace — a distinct reason (the caller
+  // must not call it "in flight"), and an unreadable build time keeps waiting (never a silent rebuild)
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' } }), { step: 'wait', reason: 'trunk-moved-no-run' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 899 * 1000 }), { step: 'wait', reason: 'trunk-moved-no-run' });
+  // past the grace (or exactly at it) the abandoned ref rebuilds, exactly as before #830
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 900 * 1000 }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'none' }, builtAtMs: 1000, nowMs: 1000 + 5000 * 1000 }), { step: 'rebuild', reason: 'trunk-moved' });
+  // red, a conflict, or a merge that adds an untested path all rebuild
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: { state: 'red' }, mergeClean: true, treeMatches: true }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: false }), { step: 'rebuild', reason: 'trunk-moved-conflict' });
+  assert.deepStrictEqual(sb.trunkMovedStep({ docsOnly: docs, verdict: green, mergeClean: true, treeMatches: false }), { step: 'rebuild', reason: 'trunk-moved-tree' });
+});
+
+test('#830 onlyGainedDocs: every path the merge adds must be one trunk gained; an empty diff is confined', () => {
+  assert.strictEqual(sb.onlyGainedDocs(['README.md', 'docs/x.md'], ['README.md', 'docs/x.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(['docs/x.md'], ['README.md', 'docs/x.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs([], ['README.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(null, ['README.md']), true);
+  assert.strictEqual(sb.onlyGainedDocs(['src/a.js'], ['README.md']), false);
+  assert.strictEqual(sb.onlyGainedDocs(['README.md', 'src/a.js'], ['README.md']), false);
+});
+
+test('#830 nextStep: a KEPT batch skips the base check and lands on the moved trunk', () => {
+  const base = { enabled: true, wired: true, trunkCi: 'green', trunkNow: 'fffffff000' };
+  const kept = { base7: 'abcdef0', matches: true, kept: true };
+  // its base7 is the OLD base, so trunkNow does not start with it — a normal batch would rebuild
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: { ...kept, kept: false }, verdict: { state: 'green' } }), { step: 'rebuild', reason: 'trunk-moved' });
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: kept, verdict: { state: 'green' } }), { step: 'land' });
+  // members changed still rebuilds, even kept
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: { ...kept, matches: false }, verdict: { state: 'green' } }), { step: 'rebuild', reason: 'members-changed' });
+  // a kept batch whose run has not settled still waits
+  assert.deepStrictEqual(sb.nextStep({ ...base, existing: kept, verdict: { state: 'pending' } }), { step: 'wait-run' });
 });
 
 test('splitHalves (#557): the first ceil(k/2) in batch order are tested next; the rest are held', () => {
@@ -354,6 +489,9 @@ test('batchGreenCoversTrunk: only green, same workflows, enough rows, and no rea
 test('evidenceSuffix and serialLine', () => {
   assert.strictEqual(sb.evidenceSuffix({ n: 3, ref: 'ship-batch/abcdef0', headSha: '1234567890', runIds: [9001] }),
     ' · landed in a batch of 3 — combined run 9001 at ship-batch/abcdef0@1234567 (#373)');
+  // #830: a kept batch names the moved trunk tip and the docs paths, and says it was kept, not rebuilt
+  assert.strictEqual(sb.evidenceSuffix({ n: 2, ref: 'ship-batch/abcdef0', headSha: '1234567890', runIds: [9001], keptFrom: 'feedface99', gained: ['README.md', 'docs/x.md'] }),
+    ' · landed in a batch of 2 — combined run 9001 at ship-batch/abcdef0@1234567 (#373); trunk moved to feedfac after it gained only docs (README.md, docs/x.md) — kept, not rebuilt (#830)');
   assert.strictEqual(sb.serialLine(['fix/a-11', 'fix/b-12']), '→ SERIAL: colab ship --branch fix/a-11 · colab ship --branch fix/b-12');
 });
 
@@ -482,6 +620,28 @@ test('laneHold: green holds within the grace after it went green — then it is 
   assert.strictEqual(old.held, false, 'exactly the grace has elapsed');
   assert.match(old.released[0].why, /still not landed .*abandoned/);
   assert.strictEqual(sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: green, settledAtMs: null })] }).held, false);
+});
+
+test('#794: an ignored workflow\'s queued run does not hold the #581 lane — a green verifying run still does', () => {
+  const policy = { gate: null, ignore: ['Deploy'] };
+  const rows = (ciMin) => [
+    { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI', updatedAt: new Date(ago(ciMin)).toISOString() },
+    { status: 'in_progress', conclusion: null, databaseId: 2, workflowName: 'Deploy' },
+  ];
+  // CI green 20m ago, Deploy queued (an ignored workflow): green-and-abandoned → released, NOT held.
+  const stale = rows(20);
+  const sv = sb.combinedVerdict(stale, { verifying: policy });
+  assert.strictEqual(sv.state, 'green', 'the queued ignored run never reads the batch in flight');
+  const r = sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: sv, settledAtMs: sb.settledAt(stale), builtAtMs: ago(40) })] });
+  assert.strictEqual(r.held, false, 'the ignored queued run does not keep the lane');
+  assert.match(r.released[0].why, /still not landed .*abandoned/);
+  assert.doesNotMatch(r.released[0].why, /in flight/);
+  // CI green 3m ago, Deploy queued: held — its lander lands it within the grace, exactly as before #794.
+  const fresh = rows(3);
+  const fv = sb.combinedVerdict(fresh, { verifying: policy });
+  const held = sb.laneHold({ trunkNow: TRUNK, nowMs: NOW, batches: [batch({ verdict: fv, settledAtMs: sb.settledAt(fresh), builtAtMs: ago(40) })] });
+  assert.strictEqual(held.held, true);
+  assert.match(held.why, /green 3m ago — its lander lands it/);
 });
 
 test('laneHold: graceSec is honoured, and no trunk means nothing is held', () => {

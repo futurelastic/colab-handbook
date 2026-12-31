@@ -608,6 +608,61 @@ test('#461: a DIFFERENT workflow failing beside a success still reads not-green'
   assert.ok(!('superseded' in r), 'nothing superseded across workflows');
 });
 
+// --- #804: a run's `workflowName` is its title, so a workflow is grouped by id when the row has one ---
+
+test('#804: one workflow whose runs differ only by title (run-name names the ref) is ONE group at one sha', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...wf('release (fix/x)', 'success', '2026-10-03T12:00:00Z', 30), workflowId: 77 },
+    { ...wf('release (fix/x)', 'skipped', '2026-10-03T10:00:00Z', 20), workflowId: 77 },
+    { ...wf('ci', 'success', '2026-10-03T11:50:00Z', 29), workflowId: 78 },
+  ], S461);
+  assert.strictEqual(r.conclusion, 'success');
+  assert.strictEqual(r.runCount, 2);
+  assert.deepStrictEqual(r.superseded.map((x) => x.databaseId), [20]);
+});
+
+test('#804: equal titles with DIFFERENT workflow ids are still two workflows — never reduced', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...wf('release', 'success', '2026-10-03T12:00:00Z', 30), workflowId: 77 },
+    { ...wf('release', 'failure', '2026-10-03T10:00:00Z', 10), workflowId: 78 },
+  ], S461);
+  assert.strictEqual(r.conclusion, 'failure');
+  assert.ok(!('superseded' in r));
+});
+
+// --- #806: a declared gate/ignore name matches the workflow, not the run title (run-name) ---
+// Measured: with `ship-gate-workflows: [CI]`, a completed `CI · main` run at the sha read `none` for
+// both success and failure, because setAsideReason compared the run's TITLE against the declared name.
+
+const POLICY806 = {
+  gate: ['CI'],
+  ignore: [],
+  workflowNameOf: (row) => ({ '.github/workflows/ci.yml': 'CI', '.github/workflows/other.yml': 'Other' }[row.workflowPath] ?? null),
+};
+const ci806 = (conclusion) => ({
+  headSha: S461, status: 'completed', conclusion, databaseId: 5,
+  workflowName: 'CI · main', workflowPath: '.github/workflows/ci.yml', workflowId: 5, event: 'push',
+});
+
+test('#806: a `CI · main` run of the gated workflow reads success / failure, not none', () => {
+  const ok = git.summarizeRunsForCommit([ci806('success')], S461, { verifying: POLICY806 });
+  assert.strictEqual(ok.status, 'completed');
+  assert.strictEqual(ok.conclusion, 'success');
+  const bad = git.summarizeRunsForCommit([ci806('failure')], S461, { verifying: POLICY806 });
+  assert.strictEqual(bad.conclusion, 'failure');
+  // Without the resolver the title is compared — the pre-#806 reading, and the defect: no run at all.
+  const before = git.summarizeRunsForCommit([ci806('success')], S461, { verifying: { gate: ['CI'], ignore: [] } });
+  assert.strictEqual(before.status, 'none');
+  assert.deepStrictEqual(before.setAside.map((x) => x.why), ['not in ship-gate-workflows']);
+});
+
+test('#806: a run whose TITLE is the declared name but whose workflow is another does not count', () => {
+  const r = git.summarizeRunsForCommit([
+    { ...ci806('success'), workflowName: 'CI', workflowPath: '.github/workflows/other.yml', workflowId: 6 },
+  ], S461, { verifying: POLICY806 });
+  assert.strictEqual(r.status, 'none');
+});
+
 test('#461: a NEWER failure of the same workflow vetoes an older success — newest wins both ways', () => {
   const r = git.summarizeRunsForCommit([
     wf('ci', 'failure', '2026-10-03T12:00:00Z', 30),
@@ -923,6 +978,10 @@ if (isGraphqlOp) {
     return fail('GraphQL: API rate limit exceeded for installation ID 123. (' + (args[1] === 'comment' ? 'addComment' : 'updateIssue') + ')');
   }
   if (behavior === 'generic-fail') return fail('HTTP 404: Not Found');
+  // #824: gh's GraphQL not-found text, naming the number in the argv (args[2] is the issue).
+  if (behavior === 'missing-issue') return fail('GraphQL: Could not resolve to an issue or pull request with the number of ' + (args[2] || '') + '. (repository.issue)');
+  if (behavior === 'missing-other-issue') return fail('GraphQL: Could not resolve to an issue or pull request with the number of 999. (repository.issue)');
+  if (behavior === 'missing-repo') return fail('GraphQL: Could not resolve to a Repository with the name "nope/nope". (repository)');
   return ok();
 }
 if (isApi && args.includes('user')) return ok('octofake\\n');
@@ -1120,7 +1179,47 @@ test('ghIssueRelease: a non-rate-limit GraphQL failure is NOT retried over REST'
   const fx = ghFallbackFixture();
   const r = fx.withBehavior('generic-fail', () => git.ghIssueRelease(fx.repo, 164));
   assert.strictEqual(r.ok, false);
+  assert.ok(!r.missing, 'a generic 404 is not a missing issue (#824)');
   assert.ok(!fx.calls().some((c) => c[0] === 'api' && c.includes('-X')), 'no REST fallback attempted for an unrelated error');
+});
+
+// --- #824: "no such issue" is a completed release, not a failure to retry ------------------------
+
+test('#824 isIssueMissing: only the tracker saying THIS number does not exist', () => {
+  assert.strictEqual(git.isIssueMissing('GraphQL: Could not resolve to an issue or pull request with the number of 99. (repository.issue)', 99), true);
+  assert.strictEqual(git.isIssueMissing('GraphQL: Could not resolve to an issue or pull request with the number of 99. (repository.issue)', '99'), true, 'the number may arrive as a string');
+  assert.strictEqual(git.isIssueMissing('GraphQL: Could not resolve to an issue or pull request with the number of 99. (repository.issue)', 100), false, 'a resolve failure for a DIFFERENT number is a different issue');
+  assert.strictEqual(git.isIssueMissing('GraphQL: Could not resolve to a Repository with the name "nope/nope". (repository)', 99), false, 'a missing repository is not a missing issue');
+  assert.strictEqual(git.isIssueMissing('HTTP 404: Not Found', 99), false, 'a generic 404 names no number');
+  assert.strictEqual(git.isIssueMissing('GraphQL: API rate limit exceeded. (updateIssue)', 99), false);
+  assert.strictEqual(git.isIssueMissing('', 99), false);
+  assert.strictEqual(git.isIssueMissing(undefined, 99), false);
+});
+
+test('#824 ghIssueRelease: the tracker says the issue does not exist → success with `missing`, no retry', () => {
+  const fx = ghFallbackFixture();
+  const r = fx.withBehavior('missing-issue', () => git.ghIssueRelease(fx.repo, 99));
+  assert.strictEqual(r.ok, true, 'a gone issue is a completed release, not a failure');
+  assert.strictEqual(r.missing, true);
+  assert.deepStrictEqual(r.others, []);
+  assert.strictEqual(r.note, '');
+  assert.strictEqual(r.caller, 'octofake');
+  assert.ok(!fx.calls().some((c) => c[0] === 'api' && c.includes('-X')), 'no REST write is attempted');
+});
+
+test('#824 ghIssueRelease: a resolve failure for a DIFFERENT number is a real failure, not `missing`', () => {
+  const fx = ghFallbackFixture();
+  const r = fx.withBehavior('missing-other-issue', () => git.ghIssueRelease(fx.repo, 99));
+  assert.strictEqual(r.ok, false);
+  assert.ok(!r.missing);
+  assert.match(r.stderr, /Could not resolve to an issue/);
+});
+
+test('#824 ghIssueRelease: a missing REPOSITORY is a real failure, not `missing`', () => {
+  const fx = ghFallbackFixture();
+  const r = fx.withBehavior('missing-repo', () => git.ghIssueRelease(fx.repo, 99));
+  assert.strictEqual(r.ok, false);
+  assert.ok(!r.missing);
 });
 
 // --- ghRunsForCommit + ghRunJobs (#321) ------------------------------------------------------

@@ -321,10 +321,11 @@ const ROUNDTRIP_JOB_PREFIX = 'Migration round-trip';
  * returns the text or null; `workflows` are file names under .github/workflows. Text-level on
  * purpose — the same reading R does by job name at ship time, without a YAML parser.
  */
-function roundtripJobWorkflows({ readFile, workflows }) {
+function roundtripJobWorkflows({ readFile, workflows, folder = '.github/workflows' }) {
   const re = new RegExp(`^\\s+name:\\s*['"]?${ROUNDTRIP_JOB_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'm');
+  const dir = String(folder || '.github/workflows').replace(/\/+$/, '');
   return (workflows || []).filter((wf) => {
-    const text = readFile(`.github/workflows/${wf}`);
+    const text = readFile(`${dir}/${wf}`);
     return typeof text === 'string' && re.test(text);
   });
 }
@@ -363,7 +364,7 @@ function roundtripVerdict(jobs, opts) {
   const bad = [];
   for (const [name, inst] of byLeg) {
     const passed = inst.some((j) => j.status === 'completed' && j.conclusion === 'success'
-      && Array.isArray(j.steps) && j.steps.some(stepRanOk));
+      && (Array.isArray(j.steps) ? j.steps.some(stepRanOk) : j.ran === true));
     legs.push({ name, ok: passed });
     if (!passed) {
       const seen = inst.map((j) => (j.status === 'completed'

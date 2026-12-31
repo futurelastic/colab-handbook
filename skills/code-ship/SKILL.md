@@ -1,6 +1,6 @@
 ---
 name: code-ship
-description: "Close the COORDINATOR half of a coding session, authorized: verify code-wrap's hand-off contract, grade the diff against the session's plan (or the Issue's stated ask), verify trunk CI is alive and green, harvest every issue the branch carried, squash-merge with Closes #N, post evidence on each issue (including the grade verdict), release every claim, tear the worktree down — and, if a plan file existed, journal one line about its usage and delete it. The release ritual — promotion plus tag on exposure: released, or the promotion itself on exposure: live — is a separate thing, never bundled in, and never authorized by anything below regardless of autonomy. Trigger phrases: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'. Runs after code-wrap: on a repo without `autonomy: auto-trunk`, only once a human says go (or once `colab ship` itself measures the change docs-only, #345) — a dashboard Merge click counts, an agent's own say-so never does; on a repo declaring that grant, the grant itself is the standing go-ahead for the trunk-merge step, re-verified against this skill's own mechanical gates every run."
+description: "Close the coordinator half of a session: verify code-wrap's hand-off contract, grade the diff against the plan or the Issue's ask, confirm trunk CI is green, harvest every issue, squash-merge with Closes #N, post evidence, release claims, tear the worktree down. The release ritual (promotion and tag) is separate. Triggers: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'."
 ---
 
 # code-ship — merge a wrapped session: verify hand-off → grade → CI → squash → evidence → release → teardown
@@ -174,6 +174,11 @@ its `docs/design/` artifact; a child of a switched epic is graded "dark with the
 (or "removed completely" for `role=remove`). A hand-off whose marker says `gate=not-run` or
 `failed`, or carries no `gate=`, is never graded as a passed smoke: the grade names that word
 (`own gate not-run (<reason>)`, #757; how each is treated: [0-handoff-contract.md](0-handoff-contract.md)).
+**Another wrapped branch:** at whatever step you find that a landing (yours, or one already on
+`<base>`) breaks it, post a reject on **its** issue with a `colab:grade` marker, never a plain
+comment — `rework` when the fix needs no new authority and no reject or rework marker is there,
+else `reject-decision`. Change none of its labels, claims or branch, and carry on with your own
+candidate (#865).
 **Stop:** any reject ⇒ nothing past B1c runs for that issue set on this pass.
 Full text: [b1c-grade.md](b1c-grade.md). Read when the set is UI-affecting or belongs to a
 switched epic: [b1c-ui-and-switched-epics.md](b1c-ui-and-switched-epics.md). Read before
@@ -186,8 +191,9 @@ raises an interactive prompt.
 
 **Rule:** re-run B0's already-shipped grep immediately before merging. Squash onto `<base>`
 (never the main checkout parked on a line), one `Closes #N` per harvested issue, `Refs #N` for
-a `tracking` issue or `--refs`. Never hand-write `Closes` around a close-gate refusal. A
-core-path branch pauses at `⏸ PR-PENDING` (exit 3): link the PR on each issue and stop. A
+a `tracking` issue or `--refs`. Never hand-write `Closes` around a close-gate refusal. A label
+declared under `holds:` on an issue the merge would close refuses the ship (#847): report it, and
+leave the label to the hold's owner. A core-path branch pauses at `⏸ PR-PENDING` (exit 3): link the PR on each issue and stop. A
 repo declaring `owner:` lands on trunk; delivery is `colab deliver`, a separate human act.
 `post-ship` hook failures are warnings — never re-run `ship` for one.
 **Stop:** a match on the re-check means someone else landed it ⇒ do not merge; go to B2a–B4.
@@ -243,6 +249,18 @@ in the harvested set — `colab ship` does this itself; the shell fallback chain
 the delete.
 Full text: [b4-teardown.md](b4-teardown.md).
 
+## B4b. Mark the session done — the sweep's hint (#795)
+
+**Rule:** with the claims released (B3) and the worktree torn down (B4), set `done=shipped@<time>`
+on **the session you are running in** — named by the host's own reference for it, never resolved
+from the claim or worktree record (those are the implementer's, and gone by now). Mark **once,
+when the session has no further candidate to ship**: a standalone ship marks here; under
+`code-sweep` or a batch, only the last candidate marks, so a mid-pass ship does not. One session
+that both wrapped and shipped overwrites its own `wrap@`; two sessions each keep their own label.
+Best-effort — if the session cannot be identified or the host is unreachable, log one line and
+carry on, never a gate. B5 is a separate act and not this skill's, so this is its last action.
+Full text: [b4b-session-done.md](b4b-session-done.md).
+
 ## B5. The release ritual — a SEPARATE act, and not yours
 
 Merging to trunk is **not** a release. What comes next follows
@@ -278,6 +296,10 @@ so explicitly in your report; do not perform it.
   prompt**. A reject whose recommended route needed no new authority posted that route
   as the direction under a `verdict=rework round=1` marker, together with the alternative a human may pick instead
   (B1c, *A reject that already carries its answer*).
+- Every other wrapped branch a landing was found to break has that finding on **its** issue
+  under a `colab:grade` marker (`rework` or `reject-decision`), naming the `<base>` commit and
+  whether the two were run together or only read, with its labels, claims and branch unchanged
+  (B1c, *A landing breaks another wrapped branch*).
 - `gh issue view $N`: checklist ticked (inherited from `code-wrap`), and now closed
   with evidence, or left open with the next step written into it.
 - Every issue the branch carried (B1b's harvested set) is either closed with evidence,
@@ -300,3 +322,9 @@ so explicitly in your report; do not perform it.
 - **Your report names the branch you merged into.** Not "merged" — merged *into what*.
   It is the difference between shipped-to-trunk and parked-on-a-line, and only one of
   those is on its way to users.
+
+## Full former `description:` — kept verbatim (#799)
+
+The front-matter `description:` is now the ≤400-byte trigger summary the loader reads (#799). The fuller text it used to carry is kept here verbatim, because the rule is move, never drop:
+
+> Close the COORDINATOR half of a coding session, authorized: verify code-wrap's hand-off contract, grade the diff against the session's plan (or the Issue's stated ask), verify trunk CI is alive and green, harvest every issue the branch carried, squash-merge with Closes #N, post evidence on each issue (including the grade verdict), release every claim, tear the worktree down — and, if a plan file existed, journal one line about its usage and delete it. The release ritual — promotion plus tag on exposure: released, or the promotion itself on exposure: live — is a separate thing, never bundled in, and never authorized by anything below regardless of autonomy. Trigger phrases: 'ship it', 'merge to trunk', 'merge it', 'update the issue and merge'. Runs after code-wrap: on a repo without `autonomy: auto-trunk`, only once a human says go (or once `colab ship` itself measures the change docs-only, #345) — a dashboard Merge click counts, an agent's own say-so never does; on a repo declaring that grant, the grant itself is the standing go-ahead for the trunk-merge step, re-verified against this skill's own mechanical gates every run.

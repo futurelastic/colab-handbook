@@ -808,6 +808,29 @@ function isGraphqlRateLimit(stderr) {
 }
 
 /**
+ * #824: true when a `gh issue …` failure is specifically "that ISSUE does not exist" FOR THIS number —
+ * the case where the tracker claim is already gone, so `colab release N` must clear the local claim
+ * record rather than keep retrying a release against a number the tracker has never heard of.
+ *
+ * The message NAMES the number, and only that number counts. `gh` runs the edit over GraphQL, whose
+ * not-found text is `Could not resolve to an issue or pull request with the number of <N>`; a resolve
+ * failure for a DIFFERENT number is a different issue's problem, not this one's. A missing REPOSITORY
+ * (`Could not resolve to a Repository with the name …`) and a generic `HTTP 404: Not Found` name no
+ * number and are refused too: those say "this read cannot be trusted", which is not "N is gone".
+ *
+ * Exported because the real `gh` cannot be asked for a 404 on the test host — the string this reads
+ * is pinned by a unit test, the same contract `isGraphqlRateLimit` keeps.
+ */
+function isIssueMissing(stderr, issueNum) {
+  const n = String(issueNum);
+  for (const line of String(stderr || '').split('\n')) {
+    const m = /Could not resolve to an issue or pull request with the number of (\d+)/i.exec(line);
+    if (m && m[1] === n) return true;
+  }
+  return false;
+}
+
+/**
  * Who holds an issue's tracker claim, read from the issue itself (#363) — never assumed to be the
  * caller. A fleet that works under more than one account (an operator login and an agent login,
  * say) routinely claims under one and releases under the other; a release that only drops `@me`
@@ -856,6 +879,11 @@ function ghClaimHolder(repo, issueNum) {
  * Returns {ok, stderr, code, others, caller, note}: `others` = logins other than the caller that
  * were unassigned (empty in the ordinary one-account case) — a caller prints them, because
  * removing someone else's assignee is a thing a human should see happened.
+ *
+ * #824: when the tracker answers that issue `issueNum` does not exist, the claim is gone with it —
+ * there is nothing to remove. That is reported as a SUCCESS with `missing: true` (`ok: true`, all
+ * other fields reset), so a caller clears the local claim record and stops retrying. Any other
+ * failure keeps today's shape, so a transient error never looks like a missing issue.
  */
 function ghIssueRelease(repo, issueNum, opts = {}) {
   const caller = ghCurrentLogin();
@@ -871,6 +899,12 @@ function ghIssueRelease(repo, issueNum, opts = {}) {
   }
   const r = gh(['issue', 'edit', String(issueNum),
     '--remove-assignee', ['@me', ...others].join(','), '--remove-label', 'in-progress'], { cwd: repo });
+  // #824: "no such issue" is not a failure to report and retry — the claim is already gone. Checked
+  // BEFORE the rate-limit fallback: a not-found is not a transport problem, so a REST retry would
+  // only re-ask a question whose answer is already known.
+  if (!r.ok && isIssueMissing(r.stderr, issueNum)) {
+    return { ok: true, missing: true, stderr: '', code: 0, others: [], caller, note: '' };
+  }
   if (r.ok || !isGraphqlRateLimit(r.stderr)) return { ...r, others: r.ok ? others : [], caller, note };
 
   const label = ghApi(repo, ['-X', 'DELETE', `repos/{owner}/{repo}/issues/${issueNum}/labels/in-progress`]);
@@ -1253,7 +1287,8 @@ function ghRunsForCommit(repo, branch, sha, limit = 10) {
     // headBranch is additive (#705): the ref the concurrency-queue read (ghActiveRunsOfWorkflow) keys on.
     // attempt is additive (#730): a cancelled run whose one re-run is spent (attempt > 1) is red to the
     // reviewer grant (ci-cure.js spentCancelledRuns); the REST row carries it as run_attempt.
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,workflowDatabaseId,event,headBranch,attempt'], { cwd: repo });
+    // startedAt is additive (#833): the current attempt's start, which the wedge age is measured from.
+    '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,workflowDatabaseId,event,headBranch,attempt'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1430,8 +1465,11 @@ function ghInstalled() {
  */
 function ghRunsForRef(repo, ref, sha, limit = 20) {
   if (!sha) return null;
+  // event is additive (#801): the batch verdict must judge the same run set ci-wait does (#503), and
+  // setAsideReason can only set a row aside by trigger when the row carries its `event`. Without it a
+  // workflow_dispatch run of a non-privileged workflow counted at the batch head.
   const r = gh(['run', 'list', '--branch', ref, '-L', String(limit),
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,attempt'], { cwd: repo });
+    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event,attempt'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1474,7 +1512,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (!sha) return null;
   // updatedAt is additive (#566): release finalize places a run around the candidate's cut instant.
   const r = gh(['run', 'list', '--commit', sha, '-L', String(limit),
-    '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event'], { cwd: repo });
+    '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
   if (!r.ok) return null;
   let runs;
   try { runs = JSON.parse(r.stdout); } catch (_) { return null; }
@@ -1485,7 +1523,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   if (runs.length >= limit) {
     for (const ev of saturationEvents()) {
       const s = gh(['run', 'list', '--commit', sha, '--event', ev, '-L', String(limit),
-        '--json', 'headSha,status,conclusion,createdAt,updatedAt,databaseId,workflowName,event'], { cwd: repo });
+        '--json', 'headSha,status,conclusion,createdAt,startedAt,updatedAt,databaseId,workflowName,event,headBranch'], { cwd: repo });
       if (!s.ok) return null;
       let more;
       try { more = JSON.parse(s.stdout); } catch (_) { return null; }
@@ -1575,7 +1613,7 @@ function excludedRunSummary(rows) {
  * per-workflow reduction; the rest (a `workflow_run` release, a scheduled finalize, a deploy) ride
  * along as `setAside`, each with its reason. #567: a `workflow_dispatch` run the policy's
  * `dispatchVerifies` resolver rescues (lost push event) is counted and named in `dispatchCounted`. Opt-in: without `opts.verifying` nothing changes, so
- * readers that never asked (release finalize, the base-ci advisory, ci-grant) read exactly as before.
+ * readers that never asked (release finalize, ci-grant) read exactly as before.
  *
  * #688: a workflow whose every run at the sha was skipped is then set aside beside a run that can
  * verify the code (setAsideWhollySkipped, below); the rows ride along as `skippedOnly`, and `allSkipped`
@@ -1672,10 +1710,14 @@ function isNewerRun(a, b) {
  * `skipped` runs, the green third attempt a `success`, and the two stale rows held the sha
  * not-green forever (a re-run replays the original payload and skips again).
  *
- * Grouped by `workflowName` ONLY. A row with no workflowName (an older read, a hand-built fixture)
- * is its own group — absence of the field never collapses anything, so every verdict that could be
- * computed before #461 without the field is computed identically now. Rows of DIFFERENT workflows
- * are never reduced: a failing workflow beside a passing one still reads not-green (#146/#162).
+ * Grouped by workflow IDENTITY, not a bare name (#804): ci-cure.js `workflowKey` — the workflow FILE's
+ * id when the row carries one, its name (`workflowName`, the run's TITLE) when it does not. A
+ * `run-name:` may put the ref in the title, so two rows of ONE workflow at one sha can differ by title;
+ * a name-only grouping judged them as two workflows (a stale red beside the re-run's green). A row that
+ * identifies no workflow (no id, no name — an older read, a hand-built fixture) is its own group:
+ * absence of the field never collapses anything, so every verdict that could be computed before #461
+ * without the field is computed identically now. Rows of DIFFERENT workflows are never reduced: a
+ * failing workflow beside a passing one still reads not-green (#146/#162).
  *
  * `cancelled` never supersedes: a cancelled run executed nothing and has always been neutral here
  * (#92), so it cannot stand for its workflow while that workflow has any non-cancelled run at the
@@ -1699,22 +1741,23 @@ function isNewerRun(a, b) {
 const NEUTRAL_RUN = new Set(['cancelled', 'skipped']);
 
 function newestRunPerWorkflow(rows) {
+  const { workflowKey } = require('./ci-cure'); // #804: lazy, like this module's other lib deps
   const best = new Map();
   rows.forEach((x, i) => {
-    const name = x && x.workflowName;
-    if (!name) return;
-    const cur = best.get(name);
-    if (cur === undefined) { best.set(name, i); return; }
+    const key = workflowKey(x);
+    if (key === null) return;
+    const cur = best.get(key);
+    if (cur === undefined) { best.set(key, i); return; }
     const c = rows[cur];
     const xNeutral = NEUTRAL_RUN.has(x.conclusion);
     const cNeutral = NEUTRAL_RUN.has(c.conclusion);
-    if (xNeutral !== cNeutral) { if (cNeutral) best.set(name, i); return; }
-    if (isNewerRun(x, c)) best.set(name, i);
+    if (xNeutral !== cNeutral) { if (cNeutral) best.set(key, i); return; }
+    if (isNewerRun(x, c)) best.set(key, i);
   });
   const heads = []; const superseded = [];
   rows.forEach((x, i) => {
-    const name = x && x.workflowName;
-    if (!name || best.get(name) === i) heads.push(x); else superseded.push(x);
+    const key = workflowKey(x);
+    if (key === null || best.get(key) === i) heads.push(x); else superseded.push(x);
   });
   return { heads, superseded };
 }
@@ -1734,15 +1777,17 @@ function newestRunPerWorkflow(rows) {
  *   - `ship-gate-workflows` is declared. That list says exactly these workflows must count, so a
  *     skip there is the owner's named gate not running.
  *   - the workflow has a `cancelled` attempt at the sha: a run started and never finished (#628).
- *   - the row is unnamed: it cannot be told apart from a straggler of another run (#92).
+ *   - the row identifies no workflow (no id, no name): it cannot be told apart from a straggler of
+ *     another run (#92).
  *
  * `allSkipped` marks a sha where such workflows are all that exist, whichever of the above held:
  * nothing ran there, which is not a red, so the docs-only door (#606) may read past it.
  */
 function setAsideWhollySkipped(heads, superseded, policy) {
+  const { workflowKey } = require('./ci-cure'); // #804: same workflow identity as the grouping above
   const isSkipped = (x) => !!x && x.status === 'completed' && x.conclusion === 'skipped';
-  const otherAttempt = new Set(superseded.filter((x) => x && x.workflowName && !isSkipped(x)).map((x) => x.workflowName));
-  const wholly = heads.filter((x) => isSkipped(x) && x.workflowName && !otherAttempt.has(x.workflowName));
+  const otherAttempt = new Set(superseded.filter((x) => x && !isSkipped(x) && workflowKey(x) !== null).map(workflowKey));
+  const wholly = heads.filter((x) => isSkipped(x) && workflowKey(x) !== null && !otherAttempt.has(workflowKey(x)));
   const allSkipped = wholly.length > 0 && wholly.length === heads.length;
   const unchanged = { judged: heads, skippedOnly: [], allSkipped };
   if (!wholly.length || allSkipped || (policy && policy.gate)) return unchanged;
@@ -1806,6 +1851,7 @@ function summarizeRepoOwnedRuns(forSha, sha) {
   // read can ask whether it is only queued behind an older run of the same workflow on the same ref
   // (its concurrency group) — additive, and absent on rows that never had them.
   const queueKeys = pending ? {
+    ...(pick.startedAt ? { startedAt: pick.startedAt } : {}), // #833: the wedge age's anchor
     ...(pick.workflowId != null ? { workflowId: pick.workflowId } : {}),
     ...(pick.headBranch ? { headBranch: pick.headBranch } : {}),
   } : {};
@@ -1834,8 +1880,8 @@ function ghRunJobCount(repo, runDatabaseId) {
 }
 
 /**
- * The IN-PROGRESS runs of one workflow on one ref (#705) — `[{databaseId, status, createdAt, headSha,
- * headBranch, workflowId}]` (ci-wait restRow shape), or null when it could not be read. null must NOT
+ * The IN-PROGRESS runs of one workflow on one ref (#705) — `[{databaseId, status, createdAt, startedAt,
+ * headSha, headBranch, workflowId}]` (ci-wait restRow shape), or null when it could not be read. null must NOT
  * be read as "none in progress": the caller then keeps the verdict it had without this read.
  *
  * Why it exists: a run waiting for its concurrency group (`concurrency: { group: …${github.ref} }`
@@ -1857,7 +1903,8 @@ function ghActiveRunsOfWorkflow(repo, workflowId, branch) {
     return r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.status === 'in_progress' && (!x.headBranch || x.headBranch === branch));
   }
   const l = gh(['run', 'list', '--workflow', String(workflowId), '--branch', branch, '--status', 'in_progress', '-L', '20',
-    '--json', 'databaseId,status,createdAt,headSha,headBranch,workflowDatabaseId'], { cwd: repo });
+    // startedAt (#837): the current attempt's start, which the runs are ordered by.
+    '--json', 'databaseId,status,createdAt,startedAt,headSha,headBranch,workflowDatabaseId'], { cwd: repo });
   if (!l.ok) return null;
   let rows;
   try { rows = JSON.parse(l.stdout); } catch (_) { return null; }
@@ -1919,6 +1966,17 @@ function ghCommitCheckRuns(repo, sha) {
   try { const v = JSON.parse(r.stdout); return Array.isArray(v) ? v : null; } catch (_) { return null; }
 }
 
+/**
+ * #826: the `total_count` a list endpoint of this repo reports (`actions/runs?head_sha=…`,
+ * `commits/<sha>/check-runs`, `commits/<sha>/status`) as a number, or null on any failure — a caller
+ * asking "is there nothing at all here" must never read a failed call as 0.
+ */
+function ghTotalCount(repo, endpoint) {
+  const r = gh(['api', `repos/{owner}/{repo}/${endpoint}`, '--jq', '.total_count'], { cwd: repo });
+  const out = r && r.ok ? String(r.stdout).trim() : '';
+  return /^\d+$/.test(out) ? Number(out) : null;
+}
+
 /** One check run's annotations as `[{title, message, level}]`, or null on failure (#493). */
 function ghCheckRunAnnotations(repo, checkRunId) {
   if (checkRunId === null || checkRunId === undefined) return null;
@@ -1960,7 +2018,7 @@ function ghAssignedIssues(repo) {
 }
 
 module.exports = {
-  ghCommitCheckRuns, ghCheckRunAnnotations,
+  ghCommitCheckRuns, ghTotalCount, ghCheckRunAnnotations,
   run, spawnErrorLine, DIFF_MAX_BUFFER, git, repoRoot, mainRepoRoot, originUrl, remoteInfo, remoteName, remoteFor, remoteUrl, remoteProblem, _resetRemoteCache,
   detectTrunk, branchExists, branchRefs, existingBranchRef,
   claimRemote, remoteHeads, parseRemoteHeads, CLAIM_REF_PREFIX, claimRef, pushClaimRef, deleteClaimRef,
@@ -1972,6 +2030,6 @@ module.exports = {
   ghCurrentLogin, ghIssueView, ghIssueComment, ghRecentRepoComments, ghDeleteIssueComment, ghRunForSha, ghRunForCommit, ghRunsForCommit, ghRunsForRef, ghWorkflowStates, ghRunsAtCommit, ghRunForCommitAnyRef, commitTimeMs, ghRunsSince, summarizeRunsForCommit, isRepoOwnedRun,
   ghRunJobCount, ghRunJobs, ghActiveRunsOfWorkflow, ghWorkflowDispatch,
   ghIssueListByLabel, ghLabelDelete, ghLabelCreate, ghListLabelsDetailed, ghLabelEditDescription,
-  ghApi, isGraphqlRateLimit, ghIssueRelease, ghClaimHolder, ghIssueLabelEvents, ghIssueLabelActors,
+  ghApi, isGraphqlRateLimit, isIssueMissing, ghIssueRelease, ghClaimHolder, ghIssueLabelEvents, ghIssueLabelActors,
   ghPrForBranch, ghOpenPrsForBranch, ghOpenPrs, ghPrCreate, ghPrClose, ghRepoVisibility, ghRunCancel,
 };

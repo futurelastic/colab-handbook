@@ -74,16 +74,37 @@ test('statusRow: pending is unfinished; only success is green; every other state
 });
 function pickRow(r) { return [r.status, r.conclusion, r.workflowName, r.databaseId]; }
 
+/**
+ * One combined-status page as Forgejo serves it (#839): `total_count` is the length of THIS page, not of
+ * the commit, and a page past the end is the empty struct with `statuses: null`. `cap` is the server's
+ * maximum page size (`[api] MAX_RESPONSE_ITEMS`, 50 by default), which wins over a larger `limit`.
+ */
+function statusPage(url, statuses, cap = 50) {
+  const m = /[?&]page=(\d+)&limit=(\d+)/.exec(url);
+  const page = Number(m[1]); const size = Math.min(Number(m[2]), cap);
+  const slice = statuses.slice((page - 1) * size, page * size);
+  if (!slice.length) return { state: '', sha: '', total_count: 0, statuses: null };
+  return { state: 'x', sha: SHA, total_count: slice.length, statuses: slice };
+}
+
 /** A fetcher over a fixed status list, paged as Forgejo pages it. */
-function pagedFetcher(statuses, calls = []) {
+function pagedFetcher(statuses, calls = [], cap = 50) {
   return (url) => {
     calls.push(url);
-    const m = /page=(\d+)&limit=(\d+)/.exec(url);
-    const page = Number(m[1]); const limit = Number(m[2]);
-    const slice = statuses.slice((page - 1) * limit, page * limit);
-    return { status: 200, body: JSON.stringify({ state: 'x', sha: SHA, total_count: statuses.length, statuses: slice }) };
+    return { status: 200, body: JSON.stringify(statusPage(url, statuses, cap)) };
   };
 }
+
+/** The rows of `url`'s page, as a server serving at most `cap` rows per page cuts `rows` (#842). */
+function pageOf(url, rows, cap = 50) {
+  const page = Number(/[?&]page=(\d+)/.exec(url)[1]);
+  const size = Math.min(Number(/[?&]limit=(\d+)/.exec(url)[1]), cap);
+  return rows.slice((page - 1) * size, page * size);
+}
+const reply = (body) => ({ status: 200, body: JSON.stringify(body) });
+
+/** `n` contexts, all green but the ones `red` names (0-based). */
+const contexts = (n, red = []) => Array.from({ length: n }, (_, i) => st(i + 1, `ctx-${i}`, red.includes(i) ? 'failure' : 'success'));
 
 test('ciVerdict: green needs every context green; a warning or error is red', () => {
   const at = (sts) => forgejo.withFetcher(pagedFetcher(sts), () => forgejo.create('/r', ENG).ciVerdict(SHA));
@@ -122,19 +143,48 @@ test('#688 ciVerdict: a skipped context beside a verifying success reads green a
 });
 
 test('ciVerdict: reads every page, and a red context on page 2 is not missed', () => {
-  const sts = Array.from({ length: 60 }, (_, i) => st(i + 1, `ctx-${i}`, i === 55 ? 'failure' : 'success'));
+  const sts = contexts(60, [55]);
   const calls = [];
   const v = forgejo.withFetcher(pagedFetcher(sts, calls), () => forgejo.create('/r', ENG).ciVerdict(SHA));
-  // #776: a red context also reads the runs once; the status pages are the two the page cap needs
-  assert.strictEqual(calls.filter((u) => /\/status\?/.test(u)).length, 2);
+  // #776: a red context also reads the runs once. #839: two pages of statuses, then the empty page that ends them.
+  assert.strictEqual(calls.filter((u) => /\/status\?/.test(u)).length, 3);
   assert.match(calls[0], /^https:\/\/forge\.example\/api\/v1\/repos\/acme\/app\/commits\/e{40}\/status\?page=1&limit=50$/);
   assert.strictEqual(v.conclusion, 'failure');
   assert.strictEqual(v.runCount, 60);
 });
 
+test('#839 a failing 51st context is read although total_count is only the page length', () => {
+  const v = forgejo.withFetcher(pagedFetcher(contexts(51, [50])), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['failure', 51]);
+  assert.deepStrictEqual(v.notGreen.map((x) => x.name), ['ctx-50']);
+});
+
+test('#839 a server page size below the limit does not end the read at its short first page', () => {
+  const v = forgejo.withFetcher(pagedFetcher(contexts(51, [50]), [], 30), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['failure', 51]);
+});
+
+test('#839 exactly 50 contexts, then a `statuses: null` page, reads all 50', () => {
+  const calls = [];
+  const v = forgejo.withFetcher(pagedFetcher(contexts(50), calls), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.deepStrictEqual([v.conclusion, v.runCount], ['success', 50]);
+  assert.strictEqual(calls.length, 2);
+});
+
+test('#839 a later page that cannot be read is null, never the pages before it', () => {
+  const sts = contexts(51);
+  for (const second of [{ status: 500, body: '' }, { status: 200, body: 'not json' }, { status: 200, body: '{"total_count":1,"statuses":null}' }, { status: 200, body: '{}' }]) {
+    const f = (url) => (/[?&]page=2&/.test(url) ? second : pagedFetcher(sts)(url));
+    assert.strictEqual(forgejo.withFetcher(f, () => forgejo.create('/r', ENG).ciVerdict(SHA)), null, JSON.stringify(second));
+  }
+});
+
 test('ciVerdict: more statuses than the page cap is null, never a partial verdict', () => {
-  const sts = Array.from({ length: forgejo.PAGE_LIMIT * 11 }, (_, i) => st(i + 1, `c${i}`, 'success'));
-  assert.strictEqual(forgejo.withFetcher(pagedFetcher(sts), () => forgejo.create('/r', ENG).ciVerdict(SHA)), null);
+  const at = (n) => forgejo.withFetcher(pagedFetcher(contexts(n)), () => forgejo.create('/r', ENG).ciVerdict(SHA));
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 11), null);
+  // #839: ten full pages are read — the eleventh, empty, is what proves there is no more
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 10).runCount, forgejo.PAGE_LIMIT * 10);
+  assert.strictEqual(at(forgejo.PAGE_LIMIT * 10 + 1), null);
 });
 
 test('ciVerdict: every failed read is null — HTTP error, no response, bad JSON, no statuses array, bad sha', () => {
@@ -153,6 +203,7 @@ test('the real read: token in the request header, never on the argument list (ch
     const http = require('http');
     const s = http.createServer((req, res) => {
       const ok = req.headers.authorization === 'token ' + process.env.WANT;
+      if (ok && !/[?&]page=1&/.test(req.url)) { res.writeHead(200); res.end(JSON.stringify({ total_count: 0, statuses: null })); return; }
       res.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' });
       res.end(ok ? JSON.stringify({ state: 'success', sha: '${SHA}', total_count: 1, statuses: [{ id: 1, context: 'CI / t (push)', status: 'success', created_at: 'x', updated_at: 'x' }] }) : '{}');
     });
@@ -213,10 +264,10 @@ test('#681 issueListAll pages, drops pull requests, maps to the GitHub shape new
   const urls = [];
   const r = forgejo.withFetcher((url) => {
     urls.push(url);
-    return { status: 200, body: JSON.stringify(/page=1&/.test(url) ? page1 : page2) };
+    return reply(/page=1&/.test(url) ? page1 : /page=2&/.test(url) ? page2 : []);
   }, () => forgejo.create('/r', ENG).issueListAll({ limit: 5000, fields: ['number', 'state', 'labels', 'closedAt', 'url'] }));
   assert.strictEqual(r.ok, true);
-  assert.strictEqual(urls.length, 2);
+  assert.strictEqual(urls.length, 3); // #842: two pages, then the empty one that ends them
   assert.match(urls[0], /\/repos\/acme\/app\/issues\?state=all&type=issues&page=1&limit=50$/);
   assert.strictEqual(r.data.length, forgejo.PAGE_LIMIT, 'the pull request (number 1) is not an issue');
   assert.deepStrictEqual(r.data[0], { number: 60, state: 'CLOSED', labels: [{ name: 'release-hold' }], closedAt: 'd', url: 'u' });
@@ -224,6 +275,22 @@ test('#681 issueListAll pages, drops pull requests, maps to the GitHub shape new
   const bad = forgejo.withFetcher((url) => (/page=2&/.test(url) ? { status: 502, body: '' } : { status: 200, body: JSON.stringify(page1) }),
     () => forgejo.create('/r', ENG).issueListAll({ limit: 5000 }));
   assert.deepStrictEqual([bad.ok, bad.data], [false, null]);
+});
+
+test('#842 issueListAll: a server page size below the limit does not end the list at its short first page', () => {
+  const issues = Array.from({ length: 51 }, (_, i) => ({ number: i + 1, title: 't', body: '', state: 'open', labels: [] }));
+  const list = (o, f = (url) => reply(pageOf(url, issues, 30))) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).issueListAll(o));
+  assert.strictEqual(list().data.length, 51);
+  // a small `limit` still stops early, and the default limit reaches past 20 short pages
+  assert.strictEqual(list({ limit: 40 }).data.length, 40);
+  const many = Array.from({ length: 700 }, (_, i) => ({ number: i + 1, state: 'open', labels: [] }));
+  assert.strictEqual(list({}, (url) => reply(pageOf(url, many, 30))).data.length, 700);
+  const failed = list({}, (url) => (/[?&]page=2&/.test(url) ? { status: 500, body: '' } : reply(pageOf(url, issues, 30))));
+  assert.deepStrictEqual([failed.ok, failed.data], [false, null]);
+  // pages that never add an issue cannot loop for ever, and are not a complete (empty) list
+  let asked = 0;
+  const stuck = list({ limit: 5 }, () => { asked++; return reply([{ number: 1, pull_request: {} }]); });
+  assert.deepStrictEqual([stuck.ok, stuck.data, asked], [false, null, 6]);
 });
 
 test('#681 releaseCreate: the token\'s env var is named when the forge refuses the write; 409 is "already exists"', () => {
@@ -238,16 +305,23 @@ test('#681 releaseCreate: the token\'s env var is named when the forge refuses t
 
 test('#681 blockedBy reads an issue\'s dependencies; a failed read is null, never "no edges"', () => {
   const edges = forgejo.withFetcher((url) => {
-    assert.match(url, /\/issues\/7\/dependencies\?limit=50$/);
-    return { status: 200, body: JSON.stringify([{ number: 9, state: 'closed', closed_at: '2026-11-02T00:00:00Z' }]) };
+    assert.match(url, /\/issues\/7\/dependencies\?page=\d+&limit=50$/);
+    return reply(pageOf(url, [{ number: 9, state: 'closed', closed_at: '2026-11-02T00:00:00Z' }]));
   }, () => forgejo.create('/r', ENG).blockedBy(7));
   assert.deepStrictEqual(edges, [{ number: 9, state: 'closed', closedAt: '2026-11-02T00:00:00Z' }]);
+  // #842: an open regression past a short first page is still read
+  const many = Array.from({ length: 31 }, (_, i) => ({ number: i + 1, state: i === 30 ? 'open' : 'closed' }));
+  const all = forgejo.withFetcher((url) => reply(pageOf(url, many, 30)), () => forgejo.create('/r', ENG).blockedBy(7));
+  assert.deepStrictEqual([all.length, all[30].state], [31, 'open']);
+  assert.strictEqual(forgejo.withFetcher((url) => (/[?&]page=2&/.test(url) ? { status: 500, body: '' } : reply(pageOf(url, many, 30))),
+    () => forgejo.create('/r', ENG).blockedBy(7)), null);
   assert.strictEqual(forgejo.withFetcher(() => ({ status: 404, body: '' }), () => forgejo.create('/r', ENG).blockedBy(7)), null);
 });
 
 test('#681 ciVerdict takes a rowsFilter — the rows it drops are not part of the verdict', () => {
   const body = JSON.stringify({ total_count: 2, statuses: [st(1, 'CI / test (push)', 'success'), st(2, 'release-auto / cut (workflow_dispatch)', 'pending')] });
-  const v = forgejo.withFetcher(() => ({ status: 200, body }), () => forgejo.create('/r', ENG).ciVerdict(SHA, { rowsFilter: (rows) => rows.filter((r) => !/^release-auto \//.test(r.workflowName)) }));
+  const past = JSON.stringify({ total_count: 0, statuses: null });
+  const v = forgejo.withFetcher((url) => ({ status: 200, body: /[?&]page=1&/.test(url) ? body : past }), () => forgejo.create('/r', ENG).ciVerdict(SHA, { rowsFilter: (rows) => rows.filter((r) => !/^release-auto \//.test(r.workflowName)) }));
   assert.deepStrictEqual([v.status, v.conclusion, v.runCount], ['completed', 'success', 1]);
 });
 
@@ -266,34 +340,31 @@ test('#740 commentView reads one comment by id; every failed read is null', () =
   assert.strictEqual(called, false, 'a non-numeric id is never requested');
 });
 
-test('#740 issueView: the GitHub shape; comments only when asked, every page read, a failed or capped page is null', () => {
+test('#740 issueView: the GitHub shape; comments only when asked, every one read, a failed read is null', () => {
   const issue = { number: 90, title: 'feat', body: '', state: 'closed', closed_at: '2026-10-09T00:00:00Z', labels: [], assignees: [], created_at: '2026-10-01T00:00:00Z', html_url: 'https://forge.example/acme/app/issues/90' };
   const cm = (i) => ({ id: i, user: { login: 'exec' }, body: `c${i}`, created_at: '2026-10-08T12:00:00Z', html_url: `https://forge.example/acme/app/issues/90#issuecomment-${i}` });
   const calls = [];
-  const fetcher = (pages) => (url) => {
+  // #842: Forgejo does not page this endpoint — it has no `page`/`limit` and answers every comment each time.
+  const fetcher = (comments) => (url) => {
     calls.push(url);
-    if (/\/issues\/90$/.test(url)) return { status: 200, body: JSON.stringify(issue) };
-    const m = /\/issues\/90\/comments\?page=(\d+)&limit=50$/.exec(url);
-    if (!m) return { status: 404, body: '' };
-    const p = pages[Number(m[1]) - 1];
-    return p === undefined ? { status: 200, body: '[]' } : p;
+    if (/\/issues\/90$/.test(url)) return reply(issue);
+    return /\/issues\/90\/comments(\?|$)/.test(url) ? comments : { status: 404, body: '' };
   };
+  const view = (comments, fields) => forgejo.withFetcher(fetcher(comments), () => forgejo.create('/r', ENG).issueView(90, fields));
   // no comments asked → one request
-  const bare = forgejo.withFetcher(fetcher([]), () => forgejo.create('/r', ENG).issueView(90, ['state', 'closedAt']));
-  assert.deepStrictEqual(bare, { state: 'CLOSED', closedAt: '2026-10-09T00:00:00Z' });
+  assert.deepStrictEqual(view(reply([]), ['state', 'closedAt']), { state: 'CLOSED', closedAt: '2026-10-09T00:00:00Z' });
   assert.strictEqual(calls.length, 1);
-  // two pages of comments → all of them, in order, GitHub's comment shape
-  const full = Array.from({ length: 50 }, (_, i) => cm(i + 1));
-  const v = forgejo.withFetcher(fetcher([{ status: 200, body: JSON.stringify(full) }, { status: 200, body: JSON.stringify([cm(51)]) }]),
-    () => forgejo.create('/r', ENG).issueView(90, ['state', 'comments']));
-  assert.strictEqual(v.comments.length, 51);
-  assert.deepStrictEqual(v.comments[50], { author: { login: 'exec' }, body: 'c51', createdAt: '2026-10-08T12:00:00Z', url: 'https://forge.example/acme/app/issues/90#issuecomment-51' });
-  // a failed comment page is null — never a short list a claim read would trust
-  assert.strictEqual(forgejo.withFetcher(fetcher([{ status: 200, body: JSON.stringify(full) }, { status: 502, body: '' }]),
-    () => forgejo.create('/r', ENG).issueView(90, ['comments'])), null);
-  // more comment pages than the cap is null too
-  assert.strictEqual(forgejo.withFetcher(fetcher(Array.from({ length: 11 }, () => ({ status: 200, body: JSON.stringify(full) }))),
-    () => forgejo.create('/r', ENG).issueView(90, ['comments'])), null);
+  // more comments than a page holds → all of them, in order, from one read, in GitHub's comment shape
+  calls.length = 0;
+  const v = view(reply(Array.from({ length: 69 }, (_, i) => cm(i + 1))), ['state', 'comments']);
+  assert.strictEqual(v.comments.length, 69);
+  assert.deepStrictEqual(v.comments[68], { author: { login: 'exec' }, body: 'c69', createdAt: '2026-10-08T12:00:00Z', url: 'https://forge.example/acme/app/issues/90#issuecomment-69' });
+  assert.deepStrictEqual(calls.filter((u) => /comments/.test(u)), ['https://forge.example/api/v1/repos/acme/app/issues/90/comments']);
+  assert.deepStrictEqual(view(reply([]), ['comments']), { comments: [] });
+  // a failed comment read is null — never a short list a claim read would trust
+  for (const bad of [{ status: 502, body: '' }, { status: 200, body: 'not json' }, { status: 200, body: 'null' }, { status: 200, body: '{}' }]) {
+    assert.strictEqual(view(bad, ['comments']), null, JSON.stringify(bad));
+  }
   // an issue the forge does not have is null
   assert.strictEqual(forgejo.withFetcher(() => ({ status: 404, body: '' }), () => forgejo.create('/r', ENG).issueView(91, ['state'])), null);
 });
@@ -372,13 +443,33 @@ test('#765 labelActors: who ADDED the label, from the timeline; removals and oth
   const tl = [ev('label', 'ci-grant', 'ada', '1'), ev('label', 'ci-grant', 'bob', ''), ev('label', 'bug', 'eve', '1'), ev('comment', null, 'eve', 'hi')];
   assert.deepStrictEqual(forgejo.labelAddersFrom(tl, 'ci-grant'), ['ada']);
   assert.strictEqual(forgejo.labelAddersFrom(null, 'ci-grant'), null);
-  let asked = null;
-  const got = forgejo.withFetcher((u) => { asked = u; return { status: 200, body: JSON.stringify(tl) }; },
-    () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
-  assert.deepStrictEqual(got, ['ada']);
-  assert.match(asked, /\/repos\/acme\/app\/issues\/7\/timeline\?page=1&limit=50$/);
-  assert.strictEqual(forgejo.withFetcher(() => ({ status: 502, body: '' }), () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant')), null);
+  // #842: as Forgejo serves it — paged, and `null` (not `[]`) past the end.
+  const paged = (rows, cap = 50) => (url) => { const slice = pageOf(url, rows, cap); return reply(slice.length ? slice : null); };
+  const actors = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
+  const urls = [];
+  assert.deepStrictEqual(actors((u) => { urls.push(u); return paged(tl)(u); }), ['ada']);
+  assert.match(urls[0], /\/repos\/acme\/app\/issues\/7\/timeline\?page=1&limit=50$/);
+  assert.strictEqual(urls.length, 2);
+  assert.strictEqual(actors(() => ({ status: 502, body: '' })), null);
+  assert.strictEqual(actors(() => reply(null)), null, 'a `null` first page is unread, not "nobody added it"');
 });
+
+test('#842 labelActors: a later re-add past a short page is read; rows dropped after the cut do not end the list', () => {
+  const add = (login) => ({ type: 'label', label: { name: 'ci-grant' }, user: { login }, body: '1' });
+  const note = { type: 'comment', user: { login: 'eve' }, body: 'hi' };
+  const paged = (rows, cap) => (url) => { const slice = pageOf(url, rows, cap).filter((r) => r.type !== 'hidden'); return reply(slice.length ? slice : null); };
+  const actors = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).labelActors(7, 'ci-grant'));
+  // the last adder is who the grant readers judge: here it sits on row 51, at 30 rows a page
+  const rows = [add('ada'), ...Array(49).fill(note), add('agent')];
+  assert.deepStrictEqual(actors(paged(rows, 30)), ['ada', 'agent']);
+  // Forgejo drops some rows after it cuts the page, so a default-size page can come back short too
+  assert.deepStrictEqual(actors(paged([add('ada'), { type: 'hidden' }, ...Array(48).fill(note), add('agent')], 50)), ['ada', 'agent']);
+  assert.strictEqual(actors((u) => (/[?&]page=2&/.test(u) ? { status: 500, body: '' } : paged(rows, 30)(u))), null);
+  assert.deepStrictEqual(actors(paged([add('ada'), ...Array(299).fill(note)], 30)), ['ada'], 'ten full pages are read');
+  assert.strictEqual(actors(paged([add('ada'), ...Array(300).fill(note)], 30)), null, 'more than that is unread, never partial');
+});
+
+
 
 // ---------------------------------------------------------------------------------------------------
 // #776 — a later green run of the SAME workflow at the sha clears a failed status; it never creates red.
@@ -399,6 +490,20 @@ function runsFetcher(statuses, runs, counter = { runs: 0 }) {
 }
 const verdictAt = (sts, runs, counter) => forgejo.withFetcher(runsFetcher(sts, runs, counter), () => forgejo.create('/r', ENG).ciVerdict(SHA));
 const FAILED = [stUrl(1, 'CI / Build (push)', 'failure', 5), stUrl(2, 'Lint / lint (push)', 'success', 6)];
+
+test('#842 the runs at a sha are read to total_count, not to the first short page', () => {
+  const runs = Array.from({ length: 51 }, (_, i) => wrun(100 - i, 'ci-heavy.yml', 'workflow_dispatch', 'success'));
+  const served = (cap, rows = runs, total = rows.length) => (url) => reply({ total_count: total, workflow_runs: pageOf(url, rows, cap) });
+  const heavy = (f) => forgejo.withFetcher(f, () => forgejo.create('/r', ENG).heavyRunsAt(SHA, 'ci-heavy.yml'));
+  const calls = [];
+  assert.strictEqual(heavy((u) => { calls.push(u); return served(30)(u); }).length, 51);
+  assert.strictEqual(calls.length, 2, 'total_count ends the list: no empty page is asked for');
+  // the list runs out below total_count: rows are missing, so it is unread
+  assert.strictEqual(heavy(served(30, runs, 60)), null);
+  // a reply with no total_count ends on the empty page only
+  assert.strictEqual(heavy((u) => reply({ workflow_runs: pageOf(u, runs, 30) })).length, 51);
+  assert.strictEqual(heavy((u) => (/[?&]page=2&/.test(u) ? { status: 500, body: '' } : served(30)(u))), null);
+});
 
 test('#776 a green workflow_dispatch run of the same workflow clears the failed push status', () => {
   const v = verdictAt(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(6, 'lint.yml', 'push', 'success'), wrun(7, 'ci.yml', 'workflow_dispatch', 'success')]);
@@ -568,4 +673,387 @@ test('#783 heavyRowsFromRuns: one workflow file, GitHub run-row shape, finished 
 test('#783 heavyRowsFromRuns: an unreadable list is null (never "no heavy run"); no run of the file is an empty list', () => {
   assert.strictEqual(forgejo.heavyRowsFromRuns(null, 'ci-heavy.yml'), null);
   assert.deepStrictEqual(forgejo.heavyRowsFromRuns([hrun(1, 'ci.yml', 'push', 'success')], 'ci-heavy.yml'), []);
+});
+
+// ---- #818: a Forgejo nightly's real trigger is `trigger_event`, not `event` -------------------------
+
+const ip = require('./integration-profile');
+
+test('#818 runTrigger: trigger_event wins when the forge gives one, else event; neither is null', () => {
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: 'schedule' }), 'schedule');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push' }), 'push');
+  assert.strictEqual(forgejo.runTrigger({ event: 'workflow_dispatch' }), 'workflow_dispatch');
+  assert.strictEqual(forgejo.runTrigger({ event: 'schedule' }), 'schedule');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: '' }), 'push', 'an empty trigger_event falls back to event');
+  assert.strictEqual(forgejo.runTrigger({ event: 'push', trigger_event: null }), 'push');
+  assert.strictEqual(forgejo.runTrigger({}), null);
+  assert.strictEqual(forgejo.runTrigger(null), null);
+});
+
+test('#818 heavyRowsFromRuns reports the real trigger: a nightly reads schedule; push and dispatch read as before', () => {
+  const rows = forgejo.heavyRowsFromRuns([
+    hrun(1, 'ci-heavy.yml', 'push', 'success', { trigger_event: 'schedule' }), // a Forgejo nightly
+    hrun(2, 'ci-heavy.yml', 'push', 'success'),
+    hrun(3, 'ci-heavy.yml', 'workflow_dispatch', 'success'),
+  ], 'ci-heavy.yml', { sha: HSHA });
+  assert.deepStrictEqual(rows.map((r) => [r.event, r.conclusion]), [
+    ['schedule', 'success'], ['push', 'success'], ['workflow_dispatch', 'success'],
+  ]);
+});
+
+test('#818 a nightly does not vouch for a release: withoutScheduledRows drops it and the gate asks for a dispatch', () => {
+  const rows = forgejo.heavyRowsFromRuns([hrun(1, 'ci-heavy.yml', 'push', 'success', { trigger_event: 'schedule' })], 'ci-heavy.yml', { sha: HSHA });
+  const kept = ip.withoutScheduledRows(rows);
+  assert.deepStrictEqual(kept, [], 'the nightly row is dropped');
+  const verdict = ip.heavyVerdict(kept);
+  assert.strictEqual(verdict.state, 'none');
+  const gate = ip.landingGate({ profile: 'gated', heavyPresent: true, verdict, file: 'ci-heavy.yml', at: `main@${HSHA}` });
+  assert.strictEqual(gate.action, 'dispatch');
+  assert.match(gate.detail, /no heavy run at/);
+  // a dispatched run at the sha still vouches (the gate passes), exactly as before
+  const dispatched = ip.withoutScheduledRows(forgejo.heavyRowsFromRuns([hrun(2, 'ci-heavy.yml', 'workflow_dispatch', 'success')], 'ci-heavy.yml', { sha: HSHA }));
+  assert.strictEqual(ip.heavyVerdict(dispatched).state, 'green');
+  assert.strictEqual(ip.landingGate({ profile: 'gated', heavyPresent: true, verdict: ip.heavyVerdict(dispatched), file: 'ci-heavy.yml', at: `main@${HSHA}` }).action, 'pass');
+});
+
+test('#818 foldRunsIntoRows: a nightly of the same workflow does not clear a failed row when the allow-list is the verifying set', () => {
+  const rows = [forgejo.statusRow(SHA, stUrl(1, 'CI / Build (push)', 'failure', 5))];
+  // ciRunsAt passes events = VERIFY; the nightly's real trigger (schedule) is not verifying, so it cannot clear
+  const nightly = wrun(7, 'ci.yml', 'push', 'success', { trigger_event: 'schedule' });
+  const stayed = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), nightly], { sha: SHA, events: ['push', 'pull_request'] });
+  assert.strictEqual(stayed[0].conclusion, 'failure');
+  // a real push re-run still clears, as before
+  const cleared = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(8, 'ci.yml', 'push', 'success')], { sha: SHA, events: ['push', 'pull_request'] });
+  assert.strictEqual(cleared[0].conclusion, 'success');
+  assert.strictEqual(cleared[0].clearedBy.event, 'push');
+  // with no allow-list a nightly may still clear, and clearedBy names its real trigger
+  const nightlyClear = forgejo.foldRunsIntoRows(rows, [wrun(5, 'ci.yml', 'push', 'failure'), nightly], { sha: SHA, events: null });
+  assert.strictEqual(nightlyClear[0].conclusion, 'success');
+  assert.strictEqual(nightlyClear[0].clearedBy.event, 'schedule');
+});
+
+test('#818 ciRunsAt (release cut rows) does not clear on a nightly — its real event is schedule', () => {
+  const v = forgejo.withFetcher(runsFetcher(FAILED, [wrun(5, 'ci.yml', 'push', 'failure'), wrun(7, 'ci.yml', 'push', 'success', { trigger_event: 'schedule' })]),
+    () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+  assert.strictEqual(v.find((r) => r.workflowName === 'CI / Build (push)').conclusion, 'failure');
+});
+
+// ---- #821: a Forgejo nightly's status is labelled (push); the runs list gives its real trigger -------
+
+const rc = require('./release-cut');
+const rowsAt = (sts, runs) => forgejo.withFetcher(runsFetcher(sts, runs), () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+const cutRead = (rows) => rc.verifyingRunsForCut(rows, { gate: null, ignore: [] });
+
+test('#821 a red nightly status labelled (push) is set aside by the release cut / finalize readers', () => {
+  // A green push CI, and a red heavy row whose context says (push) but whose run was scheduled.
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure', { trigger_event: 'schedule' })];
+  const rows = rowsAt(sts, runs);
+  assert.strictEqual(rows.find((r) => r.workflowName === 'CI heavy / e2e (push)').event, 'schedule',
+    'the run\'s real trigger replaces the context label');
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)']);
+  assert.deepStrictEqual(read.setAside.map((r) => [r.workflowName, r.setAsideWhy]), [['CI heavy / e2e (push)', 'event: schedule']]);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, true, 'the nightly no longer vetoes the head');
+});
+
+test('#821 a red status from a real push still makes the head not green', () => {
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure')]; // no trigger_event: a real push
+  const rows = rowsAt(sts, runs);
+  assert.strictEqual(rows.find((r) => r.workflowName === 'CI heavy / e2e (push)').event, 'push');
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)', 'CI heavy / e2e (push)']);
+  assert.strictEqual(read.setAside.length, 0);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, false);
+});
+
+test('#821 an unreadable runs list leaves the rows as they are today', () => {
+  const sts = [stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const rows = forgejo.withFetcher(runsFetcher(sts, { status: 500, body: '' }), () => forgejo.create('/r', ENG).ciRunsAt(SHA));
+  assert.strictEqual(rows[0].event, 'push', 'no runs read: the context label stands');
+  const read = cutRead(rows);
+  assert.strictEqual(read.rows.length, 1);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, false, 'a red row with no runs read still vetoes');
+});
+
+test('#821 a workflow on both push and schedule: the nightly status replaces the push one, is set aside, and does not veto', () => {
+  // Forgejo keeps one status per context; a workflow on both push and schedule posts the same
+  // `CI heavy / e2e (push)` context, and the nightly's newer status supersedes the push run's.
+  const sts = [stUrl(1, 'CI / Build (push)', 'success', 5), stUrl(2, 'CI heavy / e2e (push)', 'failure', 7)];
+  const runs = [wrun(5, 'ci.yml', 'push', 'success'), wrun(6, 'ci-heavy.yml', 'push', 'success'), wrun(7, 'ci-heavy.yml', 'push', 'failure', { trigger_event: 'schedule' })];
+  const rows = rowsAt(sts, runs);
+  const read = cutRead(rows);
+  assert.deepStrictEqual(read.rows.map((r) => r.workflowName), ['CI / Build (push)'], 'no row is left for the overwritten workflow');
+  assert.deepStrictEqual(read.setAside.map((r) => r.workflowName), ['CI heavy / e2e (push)']);
+  assert.strictEqual(rc.fullSuiteVerdict(read.rows, `main@${SHA}`).ok, true, 'the nightly does not veto the head');
+});
+
+// #826: the shape Forgejo 15 sends for a commit with no status (`GetCombinedCommitStatusByRef` answers
+// an empty CombinedStatus), read from its source — a live server was not queried.
+const NO_STATUS = { state: '', sha: '', total_count: 0, statuses: null, repository: null, commit_url: '', url: '' };
+
+test('#826 ciVerdict: `statuses: null` with total_count 0 is `none`, not an unread commit', () => {
+  const at = (body, m) => forgejo.withFetcher(() => ({ status: 200, body: JSON.stringify(body) }), () => forgejo.create('/r', ENG)[m](SHA));
+  assert.strictEqual(at(NO_STATUS, 'ciVerdict').status, 'none');
+  assert.strictEqual(at({ ...NO_STATUS, total_count: 3 }, 'ciVerdict'), null, 'a missing list with statuses counted stays unread');
+});
+
+test('#826 statusCountAt: 0 only for a readable, empty answer; anything unread is null', () => {
+  const at = (reply) => forgejo.withFetcher(() => reply, () => forgejo.create('/r', ENG).statusCountAt(SHA));
+  const json = (body) => ({ status: 200, body: JSON.stringify(body) });
+  assert.strictEqual(at(json(NO_STATUS)), 0);
+  assert.strictEqual(at(json({ total_count: 0, statuses: [] })), 0);
+  assert.strictEqual(at(json({ total_count: 1, statuses: [st(1, 'c', 'success')] })), 1);
+  for (const reply of [{ status: 404, body: '{}' }, { status: 0, body: '' }, { status: 200, body: 'x' }, json({}), json({ total_count: 2, statuses: null }), json({ total_count: 2, statuses: [] })]) {
+    assert.strictEqual(at(reply), null, reply.body);
+  }
+});
+
+// #872: round-trip proof reads runner task rows, not commit statuses alone. Fixture shapes are the
+// Forgejo 15.0.6 replies measured live on #861 (2026-12-31); the task list key is `workflow_runs`.
+test('#872 roundtripLegFromContext finds the marker past a workflow name holding a slash', () => {
+  assert.strictEqual(forgejo.roundtripLegFromContext('CI / unit / Migration round-trip (mysql) (push)', 'Migration round-trip'), 'Migration round-trip (mysql)');
+  assert.strictEqual(forgejo.roundtripLegFromContext('CI / Build (push)', 'Migration round-trip'), null);
+});
+
+test('#872 roundtripJobGuard refuses a reusable-call job, not a step using an action', () => {
+  const text = [
+    'name: CI', 'jobs:',
+    '  matrix:', '    name: Migration round-trip (${{ matrix.engine }})', '    runs-on: x', '    steps:', '      - uses: actions/checkout@v4',
+    '  call:', '    name: Migration round-trip (called)', '    uses: ./.github/workflows/x.yml',
+  ].join('\n');
+  assert.deepStrictEqual(forgejo.roundtripJobGuard(text, 'Migration round-trip (mysql)', 'Migration round-trip'), { found: true, uses: false });
+  assert.deepStrictEqual(forgejo.roundtripJobGuard(text, 'Migration round-trip (called)', 'Migration round-trip'), { found: true, uses: true });
+  assert.deepStrictEqual(forgejo.roundtripJobGuard(text, 'Migration round-trip other', 'Migration round-trip'), { found: false, uses: false });
+});
+
+test('#872 roundtripRunsAt: a runner success proves a leg; a skipped status, no-run status, reuse and cap refuse', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-'));
+  try {
+    const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+    fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), 'jobs:\n  m:\n    name: Migration round-trip (${{ matrix.engine }})\n    runs-on: x\n    steps:\n      - run: true\n  r:\n    name: Migration round-trip (reuse)\n    uses: ./.github/workflows/x.yml\n');
+    git('add', '-A'); git('commit', '-qm', 'x');
+    const sha = git('rev-parse', 'HEAD');
+    const api = 'https://forge.example/api/v1/repos/acme/app';
+    const run = { id: 9007, index_in_repo: 7, workflow_id: '.forgejo/workflows/ci.yml@refs/heads/main', workflow_name: 'CI', status: 'success', created: '2026-12-01T10:00:00Z' };
+    const status = (context, state, description = '', target = `${api.replace('/api/v1/repos/acme/app', '')}/acme/app/actions/runs/7`) => ({ context, status: state, description, target_url: target });
+    const task = (name, state = 'success') => ({ name, status: state, head_sha: sha, run_number: 7, created_at: '2026-12-01T10:01:00Z' });
+    const read = ({ runRow = run, statuses = [], tasks = [], taskReply = null, statusReply = null } = {}) => forgejo.withFetcher((url) => {
+      const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
+      if (url.startsWith(`${api}/actions/runs?`)) return ok({ total_count: 1, workflow_runs: [runRow] });
+      if (url.includes('/status?')) return statusReply ? statusReply(url) : ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
+      if (url.includes('/actions/tasks?')) {
+        if (taskReply) return taskReply(url);
+        if (url.includes('page=2&')) return ok({ total_count: 0, workflow_runs: [] });
+        return ok({ total_count: tasks.length, workflow_runs: tasks });
+      }
+      return { status: 404, body: '{}' };
+    }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: api.replace('/repos/acme/app', ''), tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
+
+    const proven = read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success')], tasks: [task('Migration round-trip (mysql)')] });
+    assert.strictEqual(proven[0].jobs[0].ran, true);
+    assert.strictEqual(proven[0].jobs[0].conclusion, 'success');
+
+    const skipped = read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success', 'Has been skipped')], tasks: [task('Migration round-trip (mysql)', 'skipped')] });
+    assert.strictEqual(skipped[0].jobs[0].ran, undefined);
+    assert.strictEqual(skipped[0].jobs[0].conclusion, 'skipped');
+
+    const noRun = read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success', '', 'https://forge.example/acme/app/actions/runs/999')], tasks: [task('Migration round-trip (mysql)')] });
+    assert.deepStrictEqual(noRun[0].jobs, []);
+
+    const reuse = read({ statuses: [status('CI / Migration round-trip (reuse) (push)', 'success')], tasks: [task('Migration round-trip (reuse)')] });
+    assert.strictEqual(reuse[0].jobs[0].conclusion, 'unproven');
+
+    assert.strictEqual(read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success')], tasks: [task('Migration round-trip (mysql)')], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 50, workflow_runs: Array.from({ length: 50 }, (_, i) => ({ ...task('Migration round-trip (mysql)'), created_at: `2026-12-01T10:${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z` })) }) }) }), null);
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
+});
+
+test('#872 roundtripRunsAt refusal matrix: vetoes, pending, status-less failures, newest-task order, ties, unreadable replies', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-matrix-'));
+  try {
+    const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+    fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
+    fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), 'jobs:\n  m:\n    name: Migration round-trip (${{ matrix.engine }})\n    runs-on: x\n    steps:\n      - run: true\n');
+    git('add', '-A'); git('commit', '-qm', 'x');
+    const sha = git('rev-parse', 'HEAD');
+    const api = 'https://forge.example/api/v1/repos/acme/app';
+    const mkRun = (id, index, status = 'success', created = '2026-12-01T10:00:00Z') => ({ id, index_in_repo: index, workflow_id: '.forgejo/workflows/ci.yml@refs/heads/main', workflow_name: 'CI', status, created });
+    const run7 = mkRun(9007, 7);
+    const status = (context, state, description = '', target = 'https://forge.example/acme/app/actions/runs/7') => ({ context, status: state, description, target_url: target });
+    const task = (state = 'success', created = '2026-12-01T10:01:00Z') => ({ name: 'Migration round-trip (mysql)', status: state, head_sha: sha, run_number: 7, created_at: created });
+    const read = ({ runs = [run7], statuses = [], tasks = [], statusReply = null, taskReply = null } = {}) => forgejo.withFetcher((url) => {
+      const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
+      if (url.startsWith(`${api}/actions/runs?`)) return ok({ total_count: runs.length, workflow_runs: runs });
+      if (url.includes('/status?')) return statusReply ? statusReply(url) : ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
+      if (url.includes('/actions/tasks?')) {
+        if (taskReply) return taskReply(url);
+        if (url.includes('page=2&')) return ok({ total_count: 0, workflow_runs: [] });
+        return ok({ total_count: tasks.length, workflow_runs: tasks });
+      }
+      return { status: 404, body: '{}' };
+    }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: api.replace('/repos/acme/app', ''), tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
+
+    const green = status('CI / Migration round-trip (mysql) (push)', 'success');
+
+    // red status at run 7 is not cleared by a later green run that has no migration job
+    const red = read({ runs: [mkRun(9008, 8, 'success', '2026-12-01T10:10:00Z'), run7], statuses: [status('CI / Migration round-trip (mysql) (push)', 'failure')], tasks: [task()] });
+    assert.strictEqual(red.find((r) => r.databaseId === 7).jobs[0].conclusion, 'failure');
+    assert.strictEqual(red.find((r) => r.databaseId === 8).jobs.length, 0);
+
+    // pending status beside a runner success does not prove the leg
+    const pending = read({ statuses: [green, status('CI / Migration round-trip (mysql) (push)', 'pending')], tasks: [task()] });
+    assert.notStrictEqual(pending[0].jobs[0].ran, true);
+    assert.notStrictEqual(pending[0].jobs[0].conclusion, 'success');
+
+    // status-less concluded failure: a task alone defines no leg, so no job is proven
+    const failedRun = read({ runs: [mkRun(9007, 7, 'failure')], statuses: [], tasks: [task('success', '2026-12-01T10:01:00Z'), task('success', '2026-12-01T10:00:00Z')] });
+    assert.ok(failedRun.every((r) => r.jobs.length === 0), 'no status means no leg is defined, so the run has no migration job');
+
+    // newer failed task beats an older success
+    const newerFail = read({ statuses: [green], tasks: [task('failure', '2026-12-01T10:02:00Z'), task('success', '2026-12-01T10:01:00Z')] });
+    assert.notStrictEqual(newerFail[0].jobs[0].ran, true);
+    assert.notStrictEqual(newerFail[0].jobs[0].conclusion, 'success');
+
+    // equal timestamps: the earlier API row is the newer task
+    const tieFail = read({ statuses: [green], tasks: [task('failure', '2026-12-01T10:01:00Z'), task('success', '2026-12-01T10:01:00Z')] });
+    assert.notStrictEqual(tieFail[0].jobs[0].ran, true);
+    const tieOk = read({ statuses: [green], tasks: [task('success', '2026-12-01T10:01:00Z'), task('failure', '2026-12-01T10:01:00Z')] });
+    assert.strictEqual(tieOk[0].jobs[0].ran, true);
+    assert.strictEqual(tieOk[0].jobs[0].conclusion, 'success');
+
+    // unfinished run is unread, not a pass
+    assert.strictEqual(read({ runs: [mkRun(9007, 7, 'running')], statuses: [green], tasks: [task()] }), null);
+
+    // unreadable statuses / tasks replies are unread, never swallowed as empty
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], statusReply: () => ({ status: 500, body: 'boom' }) }), null);
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 404, body: '{}' }) }), null);
+    // a 200 reply with no recognised list key is unread too (fail closed)
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 1, tasks: [task()] }) }) }), null);
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 1 }) }) }), null);
+  } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
+});
+
+
+const proofEdgeRepo = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colab-roundtrip-edges-'));
+  t.after(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} });
+  const git = (...a) => cp.execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
+  git('init', '-q'); git('config', 'core.hooksPath', path.join(dir, '.nohooks')); git('config', 'user.email', 'a@b.c'); git('config', 'user.name', 'a');
+  fs.mkdirSync(path.join(dir, '.forgejo/workflows'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.forgejo/workflows/ci.yml'), [
+    'jobs:', '  m:', '    name: Migration round-trip (mysql)', '    runs-on: x',
+    '    steps:', '      - run: true', '',
+  ].join('\n'));
+  git('add', '-A'); git('commit', '-qm', 'x');
+  return { dir, sha: git('rev-parse', 'HEAD') };
+};
+
+const proofEdgeRead = (dir, sha, { runs = [], statuses = [], tasks = [], runsReply = null } = {}) => {
+  const api = 'https://forge.example/api/v1/repos/acme/app';
+  return forgejo.withFetcher((url) => {
+    const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
+    if (url.startsWith(`${api}/actions/runs?`)) return runsReply ? runsReply(url) : ok({ total_count: runs.length, workflow_runs: runs });
+    if (url.includes('/status?')) return ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
+    if (url.includes('/actions/tasks?')) return ok(url.includes('page=2&') ? { total_count: 0, workflow_runs: [] } : { total_count: tasks.length, workflow_runs: tasks });
+    return { status: 404, body: '{}' };
+  }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: 'https://forge.example/api/v1', tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
+};
+
+const edgeRun = (sha, index, status, created = '2026-12-01T10:00:00Z') => ({
+  id: 9000 + index, index_in_repo: index, workflow_id: '.forgejo/workflows/ci.yml@refs/heads/main',
+  head_sha: sha, workflow_name: 'CI', status, created,
+});
+const edgeStatus = (state = 'success', description = '', { run = 7, leg = 'mysql' } = {}) => ({
+  context: `CI / Migration round-trip (${leg}) (push)`, status: state, description,
+  target_url: `https://forge.example/acme/app/actions/runs/${run}`,
+});
+const edgeTask = (sha, { state = 'success', run = 7, name = 'Migration round-trip (mysql)', created = '2026-12-01T10:01:00Z', head = sha } = {}) => ({
+  name, status: state, head_sha: head, run_number: run, created_at: created,
+});
+
+test('#872 proof edge: a clean success status with no task is not proof, and neither is success "Has been skipped" with no task', (t) => {
+  const fx = proofEdgeRepo(t);
+  const clean = proofEdgeRead(fx.dir, fx.sha, { runs: [edgeRun(fx.sha, 7, 'failure')], statuses: [edgeStatus('success')], tasks: [] });
+  assert.strictEqual(clean[0].jobs.length, 1);
+  assert.notStrictEqual(clean[0].jobs[0].ran, true);
+  assert.notStrictEqual(clean[0].jobs[0].conclusion, 'success');
+  const skipped = proofEdgeRead(fx.dir, fx.sha, { runs: [edgeRun(fx.sha, 7, 'failure')], statuses: [edgeStatus('success', 'Has been skipped')], tasks: [] });
+  assert.notStrictEqual(skipped[0].jobs[0].ran, true);
+});
+
+test('#872 proof edge: a "Has been skipped" status beside a success task is not proof', (t) => {
+  const fx = proofEdgeRepo(t);
+  const r = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'success')],
+    statuses: [edgeStatus('success'), edgeStatus('success', 'Has been skipped')],
+    tasks: [edgeTask(fx.sha)],
+  });
+  assert.notStrictEqual(r[0].jobs[0].ran, true);
+  assert.notStrictEqual(r[0].jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a status-less sibling run passes only when it concluded success, never on its task alone', (t) => {
+  const fx = proofEdgeRepo(t);
+  const run7 = edgeRun(fx.sha, 7, 'failure');
+  const run8Fail = edgeRun(fx.sha, 8, 'failure', '2026-12-01T10:05:00Z');
+  const failRead = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [run7, run8Fail],
+    statuses: [edgeStatus('failure', '', { run: 7 })],
+    tasks: [edgeTask(fx.sha, { run: 7 }), edgeTask(fx.sha, { run: 8 })],
+  });
+  const failB = failRead.find((r) => r.databaseId === 8);
+  assert.strictEqual(failB.jobs.length, 1);
+  assert.notStrictEqual(failB.jobs[0].ran, true);
+  assert.notStrictEqual(failB.jobs[0].conclusion, 'success');
+  const run8Ok = edgeRun(fx.sha, 8, 'success', '2026-12-01T10:05:00Z');
+  const okRead = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [run7, run8Ok],
+    statuses: [edgeStatus('failure', '', { run: 7 })],
+    tasks: [edgeTask(fx.sha, { run: 7 }), edgeTask(fx.sha, { run: 8 })],
+  });
+  const okB = okRead.find((r) => r.databaseId === 8);
+  assert.strictEqual(okB.jobs[0].ran, true);
+  assert.strictEqual(okB.jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a matching run_number on another head_sha is not proof', (t) => {
+  const fx = proofEdgeRepo(t);
+  const r = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'success')],
+    statuses: [edgeStatus('success')],
+    tasks: [edgeTask(fx.sha, { head: 'f'.repeat(40) })],
+  });
+  assert.notStrictEqual(r[0].jobs[0].ran, true);
+  assert.notStrictEqual(r[0].jobs[0].conclusion, 'success');
+});
+
+test('#872 proof edge: a run without index_in_repo makes the result null', (t) => {
+  const fx = proofEdgeRepo(t);
+  const run = edgeRun(fx.sha, 7, 'success');
+  delete run.index_in_repo;
+  assert.strictEqual(proofEdgeRead(fx.dir, fx.sha, { runs: [run], statuses: [edgeStatus('success')], tasks: [edgeTask(fx.sha)] }), null);
+});
+
+test('#872 proof edge: a runs reply of 500 makes the result null, never "no runs"', (t) => {
+  const fx = proofEdgeRepo(t);
+  assert.strictEqual(proofEdgeRead(fx.dir, fx.sha, { runsReply: () => ({ status: 500, body: 'boom' }) }), null);
+});
+
+test('#872 proof edge: a workflow file absent at the head, and a file with no such job, are not proven', (t) => {
+  const fx = proofEdgeRepo(t);
+  const absentRun = { ...edgeRun(fx.sha, 7, 'success'), workflow_id: '.forgejo/workflows/absent.yml@refs/heads/main' };
+  const absent = proofEdgeRead(fx.dir, fx.sha, { runs: [absentRun], statuses: [edgeStatus('success')], tasks: [edgeTask(fx.sha)] });
+  assert.notStrictEqual(absent[0].jobs[0].ran, true);
+  assert.notStrictEqual(absent[0].jobs[0].conclusion, 'success');
+  const noJob = proofEdgeRead(fx.dir, fx.sha, {
+    runs: [edgeRun(fx.sha, 7, 'failure')],
+    statuses: [edgeStatus('success', '', { leg: 'sqlite' })],
+    tasks: [edgeTask(fx.sha, { name: 'Migration round-trip (sqlite)' })],
+  });
+  assert.notStrictEqual(noJob[0].jobs[0].ran, true);
+  assert.notStrictEqual(noJob[0].jobs[0].conclusion, 'success');
 });

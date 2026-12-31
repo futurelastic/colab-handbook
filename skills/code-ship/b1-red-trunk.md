@@ -54,8 +54,10 @@ gh api "repos/{owner}/{repo}/actions/runs/<databaseId>/jobs" \
 An `EADDRINUSE` keeps B1a's double rule: re-run to unblock, and file a defect as well when
 the fixed port is the code's own.
 
-A red `<base>` stops the ship unless a door opens — the machine-checkable *Cure rule* or
-a human ci-grant (`CONVENTIONS.md` [§4, *Cure rule*](../../CONVENTIONS.md#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)).
+A red `<base>` stops the ship unless a door opens — the documentation-only door (#867, a
+branch that changes only documentation and passes the secret check lands without a cure or
+grant and leaves trunk red), the machine-checkable *Cure rule*, a declared release-only red,
+or a human ci-grant (`CONVENTIONS.md` [§4, *Cure rule*](../../CONVENTIONS.md#cure-rule--the-machine-checkable-door-through-trunk-ci-green-281)).
 The cure needs the branch **green at its own head**, and on a repo whose workflows
 trigger only on trunk push (and `pull_request`) that run cannot exist until someone
 opens a PR — B1a then reads `none`, cannot-arrive. Opening one is legitimate **only for
@@ -70,6 +72,10 @@ trunk-plus-branch, so it **includes the red**.
 **Both read the same remedy** ("open a PR to obtain branch CI"; `colab ship`'s cure
 refusal), which is exactly why the cure looks equally available to both. Ask the
 question before offering the cure to anything.
+**A documentation-only branch (#867)** does not wait for green trunk and needs no cure or grant:
+`colab ship` measures the branch as documentation only, the secret check runs, and the landing
+leaves trunk red. A branch touching a `ci-docs-skip` path or changing code still waits (or takes a
+cure/grant).
 Why: [ADR 536](../../docs/adr/536-code-ship-b1-red-trunk-rationale.md).
 
 - **The red is in a main-only workflow** (`Release (auto)` — it never runs on a

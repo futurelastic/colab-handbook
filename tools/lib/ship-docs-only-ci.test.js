@@ -291,6 +291,62 @@ test('#606: the trunk door never overrides a finished red tip, a red code commit
   assert.doesNotMatch(off.detail, /#606/);
 });
 
+// ---- #867: documentation on a red trunk ----------------------------------------------------------
+
+test('#867: a docs-only branch lands on a red trunk and says so; a code branch and a ci-docs-skip path still refuse; trunk still reads red', () => {
+  const fx = fixture(`${YML}ci-docs-skip: [docs/api]\n`);
+  const redSha = fx.g(fx.work, 'rev-parse', 'HEAD');
+  branch(fx, 'docs/land-90', 90, { 'docs/guide.md': 'g\n' });
+  branch(fx, 'feat/code-91', 91, { 'lib/code.js': '1\n' });
+  branch(fx, 'docs/api-92', 92, { 'docs/api/schema.md': 's\n' });
+  const GREEN_RUN = { status: 'completed', conclusion: 'success' };
+  fx.setState({
+    branches: {
+      'docs/land-90': 'none',
+      'feat/code-91': GREEN_RUN,
+      'docs/api-92': GREEN_RUN,
+      main: 'none',
+    },
+    commitDefault: { status: 'completed', conclusion: 'failure' },
+  });
+
+  const d = dry(fx, 'docs/land-90');
+  assert.strictEqual(d.row(DOCS_ROW).ok, true, JSON.stringify(d.j.checks));
+  assert.strictEqual(d.row(SCAN_ROW).ok, true, JSON.stringify(d.j.checks));
+  const tr = d.row('trunk CI green');
+  assert.strictEqual(tr.ok, true, JSON.stringify(d.j.checks));
+  assert.match(tr.detail, new RegExp(`main@${redSha.slice(0, 7)} is red`));
+  assert.match(tr.detail, /documentation-only door \(#867\)/);
+  assert.match(tr.detail, /not a cure/);
+
+  for (const name of ['feat/code-91', 'docs/api-92']) {
+    const x = dry(fx, name);
+    const row = x.row('trunk CI green');
+    assert.ok(row, `no trunk CI green row for ${name}: ${JSON.stringify(x.j.checks)}`);
+    assert.strictEqual(row.ok, false, `${name} must still refuse on the red trunk: ${JSON.stringify(row)}`);
+    assert.doesNotMatch(row.detail, /documentation-only door/);
+    const real = colab(fx, ['ship', '--branch', name, '--repo', fx.work]);
+    assert.notStrictEqual(real.code, 0, `${name} must not land on the red trunk: ${real.out}${real.err}`);
+  }
+
+  const r = colab(fx, ['ship', '--branch', 'docs/land-90', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  const log = fs.readFileSync(fx.ghLog, 'utf8');
+  assert.match(log, new RegExp(`trunk was red at ${redSha.slice(0, 7)}; the landing is not a cure and trunk still reads red`));
+  assert.match(log, /docs-only: CI not required \(1 files\)/);
+  assert.doesNotMatch(log, /CI-Cure:|CI-Grant:|Release-Only:/);
+
+  // The landing never counts as a cure: trunk is still red at the newest code commit.
+  fx.setState({
+    branches: { main: 'none' },
+    commitDefault: 'none',
+    commits: { [redSha]: { status: 'completed', conclusion: 'failure' } },
+  });
+  const t = JSON.parse(colab(fx, ['trunk-ci', '--repo', fx.work, '--json']).out);
+  assert.notStrictEqual(t.verdict, 'GREEN', JSON.stringify(t));
+  assert.match(t.detail, /conclusion=failure/);
+});
+
 // ---- #688: a workflow gated on an unset repository variable ---------------------------------------
 
 const GATED = { status: 'completed', conclusion: 'skipped', workflowName: 'Windows install' };
@@ -376,4 +432,44 @@ test('#626: a branch adding only images under the declared path needs no CI; cod
   assert.match(ok.row(DOCS_ROW).detail, /docs-only: CI not required \(2 files\)/);
   const no = dry(fx, 'feat/script-73');
   assert.strictEqual(no.row(DOCS_ROW), undefined, JSON.stringify(no.j.checks));
+});
+
+// ---- #834: the docs-only row judges the head on the rows the verifying-runs policy counts ---------
+
+const run834 = (workflowName, conclusion) => ({ status: 'completed', conclusion, workflowName });
+const IGNORING = `${YML}ship-ignore-workflows: [Deploy]\n`;
+const GATING = `${YML}ship-gate-workflows: [CI]\n`;
+const HEAD_CASES = [
+  ['beside a green counted run', (c) => [run834('Deploy', c), run834('CI', 'success')], true],
+  ['beside a red counted run', (c) => [run834('Deploy', c), run834('CI', 'failure')], false],
+  ['alone', (c) => [run834('Deploy', c)], true],
+  ['beside a skipped and a red counted run', (c) => [run834('Deploy', c), run834('Lint', 'skipped'), run834('CI', 'failure')], false],
+];
+
+for (const [label, yml] of [['ship-ignore-workflows', IGNORING], ['outside ship-gate-workflows', GATING]]) {
+  for (const [what, rows, ready] of HEAD_CASES) {
+    // the gate list counts CI only, so a skipped `Lint` row is set aside there — the case still holds.
+    test(`#834 ${label}: a set-aside run that failed or was cancelled ${what} → ${ready ? 'ready' : 'refused'}`, () => {
+      const fx = fixture(yml);
+      branch(fx, 'docs/aside-80', 80, { 'README.md': 'x\n' });
+      for (const conclusion of ['failure', 'cancelled']) {
+        fx.setState({ branches: { 'docs/aside-80': rows(conclusion) } });
+        const d = dry(fx, 'docs/aside-80');
+        assert.strictEqual(d.row(DOCS_ROW).ok, ready, `${conclusion}: ${JSON.stringify(d.j.checks)}`);
+        if (!ready) assert.match(d.row(DOCS_ROW).detail, /finished failure \(CI\) .*never overridden/);
+        // the prose path (no --json) is the other caller of the same row.
+        const prose = colab(fx, ['ship', '--branch', 'docs/aside-80', '--repo', fx.work, '--dry']);
+        assert.match(prose.out, new RegExp(`${ready ? '✓' : '✗'}[^\\n]*branch CI \\(docs-only, #606\\)`), `${conclusion}: ${prose.out}${prose.err}`);
+      }
+    });
+  }
+}
+
+test('#834: a real docs-only ship lands beside an ignored run that failed', () => {
+  const fx = fixture(IGNORING);
+  branch(fx, 'docs/land-81', 81, { 'README.md': 'x\n' });
+  fx.setState({ branches: { 'docs/land-81': [run834('Deploy', 'failure'), run834('CI', 'success')] } });
+  const r = colab(fx, ['ship', '--branch', 'docs/land-81', '--repo', fx.work]);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.match(fx.g(fx.work, 'log', '--format=%B', 'main'), /#81/);
 });

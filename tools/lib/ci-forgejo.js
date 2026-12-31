@@ -30,7 +30,14 @@
  *   pending                       -> status in_progress (not finished: not green yet)
  *   success                       -> completed / success
  *   failure | error | warning | ? -> completed / <state> (only success counts — the allowlist rule)
- * No statuses at all -> `status: 'none'`. Any failed read (HTTP error, timeout, bad JSON, a 404
+ * No statuses at all -> `status: 'none'`.
+ *
+ * Paging (#839, #842): a server's maximum page size (`[api] MAX_RESPONSE_ITEMS`) may be below the
+ * PAGE_LIMIT asked for, and some endpoints drop rows after they cut the page, so a short page proves
+ * nothing. A paged list ends on an empty page — the workflow runs on `total_count`, which is a real total
+ * there — and a list that cannot be read to its end is null. An issue's comments are not paged at all.
+ *
+ * Any failed read (HTTP error, timeout, bad JSON, a 404
  * for a commit the forge does not have) -> null, which every caller reads as "could not read",
  * never as "none". `databaseId` is always null: a forge status has no run whose jobs `gh run view`
  * could list, so nothing downstream ever reaches for gh with it.
@@ -256,6 +263,20 @@ function runKey(r) {
 }
 
 /**
+ * #818: a run's REAL trigger, which is not always `event`. Forgejo reports a scheduled (nightly) run
+ * as `event: "push"` with `trigger_event: "schedule"` — `event` is the workflow's own trigger
+ * declaration, while `trigger_event` is what actually fired it (the cron), so a nightly would
+ * masquerade as a push everywhere `event` is read. Report `trigger_event` when the forge gives one
+ * (a non-empty string), else `event`; null when neither is a string. A run the forge reports the old
+ * way (no `trigger_event`) reads exactly as before. Pure.
+ */
+function runTrigger(r) {
+  const te = r && r.trigger_event;
+  if (typeof te === 'string' && te) return te;
+  return (r && typeof r.event === 'string' && r.event) || null;
+}
+
+/**
  * #776: clear failed status rows that a later green run of the same workflow supersedes. `rows` are
  * statusRow rows at `sha`; `runs` the Forgejo `workflow_runs` at that sha (null = the read failed).
  *   - Only a COMPLETED, non-success row can be cleared; pending, success and unreadable rows pass through.
@@ -266,6 +287,13 @@ function runKey(r) {
  *     going keeps it red — newest per workflow, as GitHub folds it.
  * A cleared row keeps its context and event, reads `completed`/`success`, and carries `clearedBy`.
  * Never adds a row, never turns green into red. Pure; the same `rows` array back when nothing clears.
+ *
+ * #821: the row's `event` is corrected to its own run's REAL trigger (`runTrigger`) whenever the two
+ * differ. A status context's trailing `(<event>)` is the workflow's trigger DECLARATION, not what fired
+ * this run: Forgejo labels a scheduled nightly's status `(push)`, so every rule that matches on
+ * `schedule` (verify-runs.js `setAsideReason`, release-cut.js `DOWNSTREAM_EVENTS`) missed it and a red
+ * nightly read as a red push. `readAt` reads the runs only when a row failed, so a green or pending
+ * nightly still passes through unchanged; a row whose run is not found keeps today's event.
  */
 function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
   if (!Array.isArray(rows) || !Array.isArray(runs)) return rows;
@@ -273,24 +301,34 @@ function foldRunsIntoRows(rows, runs, { sha = null, events = null } = {}) {
   const atSha = runs.filter((r) => r && typeof r === 'object' && (!want || !r.commit_sha || String(r.commit_sha).toLowerCase() === want));
   let changed = false;
   const out = rows.map((row) => {
-    if (!row || row.status !== 'completed' || row.conclusion === 'success') return row;
+    if (!row) return row;
     const n = runNumberFromUrl(row.url);
-    if (n === null) return row;
-    const own = atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n);
+    const own = n === null ? null : (atSha.find((r) => Number(r.index_in_repo) === n) || atSha.find((r) => (r.index_in_repo === undefined || r.index_in_repo === null) && Number(r.id) === n));
+    // #821: report the run's real trigger in place of the context's declared one. A row with no event
+    // of its own (an external CI's status) is left alone — it counts today and still counts.
+    let corrected = row;
+    if (own && typeof row.event === 'string' && row.event) {
+      const trigger = runTrigger(own);
+      if (typeof trigger === 'string' && trigger && trigger !== row.event) {
+        corrected = { ...row, event: trigger };
+        changed = true;
+      }
+    }
+    if (corrected.status !== 'completed' || corrected.conclusion === 'success') return corrected;
     const wf = own && own.workflow_id ? String(own.workflow_id) : '';
     const ownKey = own ? runKey(own) : null;
-    if (!wf || ownKey === null) return row;
+    if (!wf || ownKey === null) return corrected;
     let newest = null;
     for (const r of atSha) {
       if (String(r.workflow_id || '') !== wf) continue;
-      if (Array.isArray(events) && !events.includes(String(r.event || ''))) continue;
+      if (Array.isArray(events) && !events.includes(String(runTrigger(r) || ''))) continue;
       const k = runKey(r);
       if (k !== null && (newest === null || k > newest.k)) newest = { k, r };
     }
-    if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return row;
+    if (!newest || newest.k <= ownKey || String(newest.r.status || '').toLowerCase() !== 'success') return corrected;
     changed = true;
-    return { ...row, status: 'completed', conclusion: 'success',
-      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: newest.r.event || null, url: newest.r.html_url || null, was: row.conclusion || null } };
+    return { ...corrected, status: 'completed', conclusion: 'success',
+      clearedBy: { runId: newest.r.id === undefined ? null : newest.r.id, event: runTrigger(newest.r), url: newest.r.html_url || null, was: corrected.conclusion || null } };
   });
   return changed ? out : rows;
 }
@@ -357,7 +395,10 @@ function runWorkflowFile(run) {
  * `workflow_dispatch` run posts no commit status, so the status rows the CI verdict reads can never show
  * it. Forgejo's run `status` carries the outcome: success / failure / cancelled / skipped are finished,
  * anything else (running, waiting, blocked …) is in flight. `runs` null (unread) → null, never "none".
- * `workflowName` is the file, which is how the caller's `name:` filter is bypassed on a forge. Pure.
+ * #818: `event` carries the run's REAL trigger (`runTrigger` — `trigger_event` when the forge gives
+ * one, else `event`), so a nightly reads `schedule` and `withoutScheduledRows` can drop it; before
+ * this a nightly read `push` and vouched for a release. `workflowName` is the file, which is how the
+ * caller's `name:` filter is bypassed on a forge. Pure.
  */
 function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
   if (!Array.isArray(runs)) return null;
@@ -373,7 +414,7 @@ function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
     out.push({
       workflowName: base,
       headSha: r.commit_sha || want,
-      event: r.event || null,
+      event: runTrigger(r),
       status: done ? 'completed' : 'in_progress',
       conclusion: done ? st : '',
       createdAt: r.created || r.started || null,
@@ -385,10 +426,18 @@ function heavyRowsFromRuns(runs, file, { sha = null } = {}) {
   return out;
 }
 
+/**
+ * #826: Forgejo (v15, `GetCombinedCommitStatusByRef`) answers a commit that has NO status with an
+ * empty struct — `{"total_count": 0, "statuses": null, …}` — which is `none`, not an unread commit.
+ * Exactly that shape; a missing list with any other count stays unread.
+ */
+const isEmptyStatus = (p) => !!p && p.statuses === null && p.total_count === 0;
+
 /** The status rows for `sha` from a sequence of combined-status pages, or null when any page failed. Pure. */
 function rowsFromPages(sha, pages) {
   const rows = [];
   for (const p of pages) {
+    if (isEmptyStatus(p)) continue;
     if (!p || !Array.isArray(p.statuses)) return null;
     for (const st of p.statuses) rows.push(statusRow(sha, st));
   }
@@ -440,17 +489,38 @@ function create(repoAbs, eng) {
    */
   const runsAt = (full) => {
     const all = [];
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    for (let page = 1; ; page++) {
       const r = httpGet(`${base}/actions/runs?head_sha=${full}&page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
       if (r.status !== 200) return null;
       let j;
       try { j = JSON.parse(r.body); } catch (_) { return null; }
       if (!j || typeof j !== 'object' || !Array.isArray(j.workflow_runs)) return null;
       all.push(...j.workflow_runs);
-      const total = Number(j.total_count);
-      if (j.workflow_runs.length < PAGE_LIMIT || (Number.isFinite(total) && all.length >= total)) return all;
+      // #842: `total_count` is the total at this sha here. Without one, only an empty page ends the list.
+      const counted = typeof j.total_count === 'number';
+      if (counted && all.length >= j.total_count) return all;
+      if (!j.workflow_runs.length) return counted ? null : all; // ran out below the total: rows are missing
+      if (page > MAX_PAGES) return null;
     }
-    return null;
+  };
+
+  /**
+   * #842: every row of a paged list, or null — a failed or unparseable page, or more than MAX_PAGES pages.
+   * Only an empty page ends it: `[]`, or past page 1 the `null` Forgejo's issue timeline answers there.
+   */
+  const everyRow = (url) => {
+    const all = [];
+    for (let page = 1; ; page++) {
+      const r = httpGet(`${url}?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let list;
+      try { list = JSON.parse(r.body); } catch (_) { return null; }
+      if (list === null && page > 1) return all;
+      if (!Array.isArray(list)) return null;
+      if (!list.length) return all;
+      if (page > MAX_PAGES) return null;
+      all.push(...list);
+    }
   };
 
   /**
@@ -459,19 +529,18 @@ function create(repoAbs, eng) {
    */
   const readAt = (full, { events = null } = {}) => {
     const pages = [];
-    let seen = 0;
-    for (let page = 1; page <= MAX_PAGES; page++) {
+    // #839: only a page with no statuses ends the list. `total_count` is the length of THIS page
+    // (Forgejo's ToCombinedStatus), and a short page proves nothing: a server whose maximum page size
+    // is below PAGE_LIMIT returns a short first page too.
+    for (let page = 1; ; page++) {
       const r = httpGet(`${base}/commits/${full}/status?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
       if (r.status !== 200) return null;
       let j;
       try { j = JSON.parse(r.body); } catch (_) { return null; }
       if (!j || typeof j !== 'object') return null;
-      pages.push(j);
-      const n = Array.isArray(j.statuses) ? j.statuses.length : 0;
-      seen += n;
-      const total = Number(j.total_count);
-      if (n < PAGE_LIMIT || (Number.isFinite(total) && seen >= total)) break;
-      if (page === MAX_PAGES) return null; // more statuses than we read: never a partial verdict
+      pages.push(j); // the last one too: rowsFromPages refuses a missing list that is not the empty shape
+      if (!Array.isArray(j.statuses) || !j.statuses.length) break;
+      if (page > MAX_PAGES) return null; // more statuses than we read: never a partial verdict
     }
     const rows = rowsFromPages(full, pages);
     if (!rows) return null;
@@ -480,6 +549,19 @@ function create(repoAbs, eng) {
     return { rows: foldRunsIntoRows(rows, runs, { sha: full, events }), runs };
   };
   const rowsAt = (full, o) => { const r = readAt(full, o); return r ? r.rows : null; };
+
+  /** #826: how many commit statuses sit at a full sha (0 = none at all), or null when unread. */
+  const statusCountAt = (sha) => {
+    const full = fullOf(sha);
+    if (!full) return null;
+    const r = httpGet(`${base}/commits/${full}/status?page=1&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+    if (r.status !== 200) return null;
+    let j;
+    try { j = JSON.parse(r.body); } catch (_) { return null; }
+    if (!j || typeof j !== 'object' || typeof j.total_count !== 'number') return null;
+    if (isEmptyStatus(j) || (Array.isArray(j.statuses) && !j.statuses.length && j.total_count === 0)) return 0;
+    return Array.isArray(j.statuses) && j.statuses.length ? j.statuses.length : null;
+  };
 
   /** #781: 'tag' | 'branch' | null for one workflow run — from its full ref, else its short `prettyref` against the remote's refs. */
   let _refs; // lazily: { tags:Set, heads:Set } | null
@@ -506,7 +588,7 @@ function create(repoAbs, eng) {
     const full = String(run.ref || run.head_ref || '');
     if (full.startsWith('refs/tags/')) return 'tag';
     if (full.startsWith('refs/heads/') || full.startsWith('refs/pull/')) return 'branch';
-    if (String(run.event || '') === 'pull_request') return 'branch';
+    if (String(runTrigger(run) || '') === 'pull_request') return 'branch';
     const pr = run.prettyref ? String(run.prettyref) : '';
     if (!pr) return null;
     const refs = remoteRefs();
@@ -514,6 +596,160 @@ function create(repoAbs, eng) {
     const t = refs.tags.has(pr); const h = refs.heads.has(pr);
     return t && !h ? 'tag' : h && !t ? 'branch' : null;
   };
+  /**
+   * #872: the round-trip runs at a head, proved by runner task rows (never by a status alone).
+   * Reads runs at the sha, raw combined statuses (unfolded — a later green run clears nothing here),
+   * and `/actions/tasks` newest-first (the list inside its `workflow_runs` reply field; any reply
+   * without that list is unread) until a row is older than the earliest run's createdAt. A task
+   * is attributed only by head_sha + run_number; per run and job name the newest task wins. A leg
+   * exists only when a status names it and points at a run at this head (a dispatch run posts no
+   * status, so it can satisfy a leg but never define one). A leg's job block is checked for `uses:`
+   * — a reusable-call placeholder task has no runner. Returns `[{ databaseId, workflowName, jobs }]`
+   * or null when any read fails, a run has no index_in_repo or is unfinished, or tasks exceed the cap.
+   */
+  const roundtripRunsAt = (sha, { prefix = 'Migration round-trip' } = {}) => {
+    const full = fullOf(sha);
+    if (!full) return null;
+    const runs = runsAt(full);
+    if (!runs) return null;
+    if (!runs.length) return [];
+    const byIndex = new Map();
+    for (const r of runs) {
+      const n = r && r.index_in_repo !== undefined && r.index_in_repo !== null && r.index_in_repo !== '' ? Number(r.index_in_repo) : NaN;
+      if (!Number.isFinite(n)) return null;
+      if (!FINISHED_RUN.has(String(r.status || '').toLowerCase())) return null;
+      byIndex.set(n, r);
+    }
+    // Raw statuses, every page, no folding: a status proves a leg or vetoes it, never execution.
+    const statusPages = [];
+    for (let page = 1; ; page++) {
+      const r = httpGet(`${base}/commits/${full}/status?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let j; try { j = JSON.parse(r.body); } catch (_) { return null; }
+      if (!j || typeof j !== 'object') return null;
+      statusPages.push(j);
+      if (!Array.isArray(j.statuses) || !j.statuses.length) break;
+      if (page > MAX_PAGES) return null;
+    }
+    if (!rowsFromPages(full, statusPages)) return null;
+    const statusByRunLeg = new Map(); // runIndex -> leg -> [{state, description}]
+    const legs = new Map(); // leg -> true (defined by a status at a run at this head)
+    for (const p of statusPages) {
+      if (isEmptyStatus(p)) continue;
+      for (const st of p.statuses || []) {
+        const n = runNumberFromUrl(st && st.target_url);
+        if (n === null || !byIndex.has(n)) continue; // a status naming no run at this head defines nothing
+        const leg = roundtripLegFromContext(st && st.context, prefix);
+        if (!leg) continue;
+        legs.set(leg, true);
+        if (!statusByRunLeg.has(n)) statusByRunLeg.set(n, new Map());
+        const m = statusByRunLeg.get(n);
+        if (!m.has(leg)) m.set(leg, []);
+        m.get(leg).push({ state: String((st && (st.status || st.state)) || '').toLowerCase(), description: String((st && st.description) || '') });
+      }
+    }
+    if (!legs.size) return runs.map((r) => ({ databaseId: Number(r.index_in_repo), workflowName: r.workflow_name || runWorkflowFile(r) || null, jobs: [] }));
+    // Tasks: newest first; stop at the first row older than the earliest run's createdAt.
+    let cutoff = null;
+    for (const r of runs) {
+      const t = Date.parse(r.created || r.started || '');
+      if (!Number.isNaN(t) && (cutoff === null || t < cutoff)) cutoff = t;
+    }
+    const tasks = [];
+    let stopped = false;
+    for (let page = 1; page <= 40; page++) {
+      const r = httpGet(`${base}/actions/tasks?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+      if (r.status !== 200) return null;
+      let j; try { j = JSON.parse(r.body); } catch (_) { return null; }
+      if (j === null && page > 1) { stopped = true; break; }
+      const list = j && typeof j === 'object' && !Array.isArray(j) && Array.isArray(j.workflow_runs) ? j.workflow_runs : null;
+      if (!Array.isArray(list)) return null;
+      if (!list.length) { stopped = true; break; }
+      for (const tk of list) {
+        const t = Date.parse((tk && tk.created_at) || '');
+        if (Number.isNaN(t)) return null;
+        if (cutoff !== null && t < cutoff) { stopped = true; break; }
+        tasks.push({ tk, t });
+      }
+      if (stopped) break;
+    }
+    if (!stopped) return null; // the cap was reached with rows still unread
+    // Attribute tasks by head_sha + run_number, keeping the newest per run and job name.
+    const taskByRunLeg = new Map();
+    const order = new Map();
+    tasks.forEach((x, i) => order.set(x, i));
+    tasks.sort((a, b) => a.t - b.t || order.get(b) - order.get(a));
+    for (const { tk } of tasks) {
+      if (!tk || String(tk.head_sha || '').toLowerCase() !== full) continue;
+      const n = Number(tk.run_number);
+      if (!Number.isFinite(n) || !byIndex.has(n)) continue;
+      const name = String(tk.name || '');
+      for (const leg of legs.keys()) {
+        if (name !== leg && !name.endsWith(` / ${leg}`)) continue;
+        if (!taskByRunLeg.has(n)) taskByRunLeg.set(n, new Map());
+        taskByRunLeg.get(n).set(leg, tk);
+      }
+    }
+    // Call guard: read each run's workflow file at this head and refuse a reusable-call job.
+    const guardCache = new Map();
+    const workflowText = (r) => {
+      if (!guardCache.has(r)) {
+        const file = runWorkflowFile(r);
+        let found = null;
+        if (file) {
+          for (const dir of ['.forgejo/workflows', '.gitea/workflows', '.github/workflows']) {
+            const show = require('./git').git(['show', `${full}:${dir}/${file}`], repoAbs);
+            if (show.ok) { found = show.stdout; break; }
+          }
+        }
+        guardCache.set(r, found);
+      }
+      return guardCache.get(r);
+    };
+    const out = [];
+    for (const r of runs) {
+      const n = Number(r.index_in_repo);
+      const jobs = [];
+      for (const leg of legs.keys()) {
+        const statuses = (statusByRunLeg.get(n) && statusByRunLeg.get(n).get(leg)) || [];
+        const task = taskByRunLeg.get(n) && taskByRunLeg.get(n).get(leg);
+        if (!statuses.length && !task) continue;
+        const guard = roundtripJobGuard(workflowText(r), leg, prefix);
+        if (!guard.found || guard.uses) {
+          // A reusable-workflow call's task is a placeholder and cannot prove execution.
+          jobs.push({ name: leg, workflowName: r.workflow_name || runWorkflowFile(r) || null, workflowId: null,
+            event: null, headSha: full, status: 'completed', conclusion: 'unproven',
+            startedAt: null, completedAt: null, steps: null });
+          continue;
+        }
+        const taskState = task ? String(task.status || '').toLowerCase() : '';
+        const runState = String(r.status || '').toLowerCase();
+        const statusSkipped = statuses.some((x) => /has been skipped/i.test(x.description));
+        const statusAllSuccess = statuses.length > 0 && statuses.every((x) => x.state === 'success' && !/has been skipped/i.test(x.description));
+        const proven = taskState === 'success'
+          && ((statuses.length > 0 && statusAllSuccess) || (statuses.length === 0 && runState === 'success'));
+        const baseJob = { name: leg, workflowName: r.workflow_name || runWorkflowFile(r) || null, workflowId: null,
+          event: null, headSha: full, startedAt: null, completedAt: null, steps: null };
+        if (proven) {
+          jobs.push({ ...baseJob, status: 'completed', conclusion: 'success', ran: true });
+          continue;
+        }
+        let status = 'completed';
+        let conclusion = 'unproven';
+        const taskPending = taskState && !FINISHED_RUN.has(taskState);
+        if (taskPending) { status = 'in_progress'; conclusion = ''; }
+        else if (taskState === 'skipped' || statusSkipped) conclusion = 'skipped';
+        else if (taskState === 'failure' || statuses.some((x) => x.state === 'failure' || x.state === 'error')) conclusion = 'failure';
+        else if (taskState === 'cancelled' || taskState === 'neutral') conclusion = taskState;
+        else if (statuses.some((x) => x.state === 'pending')) { status = 'in_progress'; conclusion = ''; }
+        else if (taskState === 'success' && runState !== 'success' && !statuses.length) conclusion = runState === 'failure' ? 'failure' : 'unproven';
+        jobs.push({ ...baseJob, status, conclusion });
+      }
+      out.push({ databaseId: n, workflowName: r.workflow_name || runWorkflowFile(r) || null, jobs });
+    }
+    return out;
+  };
+
   // #776: release cut's rows (and the cure doors, finalize's window) clear only on a verifying-event run.
   const VERIFY = require('./verify-runs').VERIFYING_EVENTS;
 
@@ -521,6 +757,7 @@ function create(repoAbs, eng) {
     kind: 'forgejo',
     repo: repoAbs,
     engine: eng,
+    statusCountAt,
 
     /**
      * The CI verdict at `sha` (tracker contract, #678). `branch` is accepted and ignored: a commit
@@ -575,6 +812,30 @@ function create(repoAbs, eng) {
       return full ? heavyRowsFromRuns(runsAt(full), file, { sha: full }) : null;
     },
 
+    /** #872, not contract: the round-trip runs at `sha`, proved by runner task rows (roundtripRunsAt). */
+    roundtripRunsAt: (sha, opts = {}) => roundtripRunsAt(sha, opts),
+
+    /** #872, not contract: every label name this repo can apply (repository labels plus org labels). */
+    labelNames: () => {
+      const repoLabels = everyRow(`${base}/labels`);
+      if (!repoLabels) return null;
+      const names = new Set();
+      for (const l of repoLabels) if (l && typeof l.name === 'string') names.add(l.name);
+      const orgUrl = `${eng.api}/orgs/${encodeURIComponent(eng.owner)}/labels`;
+      for (let page = 1; ; page++) {
+        const r = httpGet(`${orgUrl}?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
+        if (r.status === 404 && page === 1) break; // not an organisation / no org labels
+        if (r.status !== 200) return null;
+        let list; try { list = JSON.parse(r.body); } catch (_) { return null; }
+        if (list === null && page > 1) break;
+        if (!Array.isArray(list)) return null;
+        if (!list.length) break;
+        if (page > MAX_PAGES) return null;
+        for (const l of list) if (l && typeof l.name === 'string') names.add(l.name);
+      }
+      return [...names];
+    },
+
 
     /**
      * #681, not contract: the status rows at `sha` (statusRow's shape), or null when the read failed.
@@ -612,15 +873,17 @@ function create(repoAbs, eng) {
      */
     issueListAll: ({ limit = 1000, fields = null } = {}) => {
       const out = [];
-      const max = Math.max(1, Math.ceil(limit / PAGE_LIMIT));
-      for (let page = 1; page <= max && out.length < limit; page++) {
+      for (let page = 1; out.length < limit; page++) {
+        // #842: the server's page size is unknown, so the page count follows from `limit`, not PAGE_LIMIT:
+        // one issue a page still gets there. Only pages that add none can pass this.
+        if (page > limit + 1) return result(false, { stderr: `GET issues: still not at the end after ${limit + 1} pages`, data: null });
         const r = httpGet(`${base}/issues?state=all&type=issues&page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
         if (r.status !== 200) return result(false, { stderr: `GET issues page ${page}: HTTP ${r.status || 'no reply'}`, data: null });
         let j;
         try { j = JSON.parse(r.body); } catch (_) { return result(false, { stderr: `GET issues page ${page}: not JSON`, data: null }); }
         if (!Array.isArray(j)) return result(false, { stderr: `GET issues page ${page}: not a list`, data: null });
+        if (!j.length) break; // #842: only an empty page ends the list
         for (const i of j) if (i && !i.pull_request) out.push(issueShape(i));
-        if (j.length < PAGE_LIMIT) break;
       }
       out.sort((x, y) => y.number - x.number);
       return result(true, { data: out.slice(0, limit).map((i) => pick(i, fields)) });
@@ -628,8 +891,8 @@ function create(repoAbs, eng) {
 
     /**
      * One issue (tracker contract, #740): the GitHub adapter's shape, narrowed to `fields`; null when it
-     * could not be read (absent, any failed read). `comments` costs a second, paged
-     * read, so it is made only when asked for — and a partial comment list is null, never a short list.
+     * could not be read (absent, any failed read). `comments` costs a second read, so it is made only when
+     * asked for. That endpoint is not paged (#842): no `page`/`limit`, every comment in one answer.
      */
     issueView: (num, fields = null) => {
       const r = httpGet(`${base}/issues/${Number(num)}`, eng.tokenEnv);
@@ -639,18 +902,12 @@ function create(repoAbs, eng) {
       if (!i || typeof i !== 'object' || Array.isArray(i)) return null;
       const out = issueShape(i);
       if (Array.isArray(fields) && fields.includes('comments')) {
-        const comments = [];
-        for (let page = 1; ; page++) {
-          if (page > MAX_PAGES) return null; // more comments than we read: never a partial claim read
-          const c = httpGet(`${base}/issues/${Number(num)}/comments?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
-          if (c.status !== 200) return null;
-          let list;
-          try { list = JSON.parse(c.body); } catch (_) { return null; }
-          if (!Array.isArray(list)) return null;
-          for (const x of list) comments.push(commentShape(x));
-          if (list.length < PAGE_LIMIT) break;
-        }
-        out.comments = comments;
+        const c = httpGet(`${base}/issues/${Number(num)}/comments`, eng.tokenEnv);
+        if (c.status !== 200) return null;
+        let list;
+        try { list = JSON.parse(c.body); } catch (_) { return null; }
+        if (!Array.isArray(list)) return null;
+        out.comments = list.map(commentShape);
       }
       return pick(out, fields);
     },
@@ -683,28 +940,13 @@ function create(repoAbs, eng) {
      * #765, not contract: who added `label` to issue `num` (labelAddersFrom over the issue timeline),
      * or null when any page could not be read — never a partial list read as complete.
      */
-    labelActors: (num, label) => {
-      const all = [];
-      for (let page = 1; ; page++) {
-        if (page > MAX_PAGES) return null;
-        const r = httpGet(`${base}/issues/${Number(num)}/timeline?page=${page}&limit=${PAGE_LIMIT}`, eng.tokenEnv);
-        if (r.status !== 200) return null;
-        let list;
-        try { list = JSON.parse(r.body); } catch (_) { return null; }
-        if (!Array.isArray(list)) return null;
-        all.push(...list);
-        if (list.length < PAGE_LIMIT) break;
-      }
-      return labelAddersFrom(all, label);
-    },
+    labelActors: (num, label) => labelAddersFrom(everyRow(`${base}/issues/${Number(num)}/timeline`), label),
 
     /** #681, not contract: the issues blocking issue `num` — `[{ number, state, closedAt }]`, null when unread. */
     blockedBy: (num) => {
-      const r = httpGet(`${base}/issues/${Number(num)}/dependencies?limit=${PAGE_LIMIT}`, eng.tokenEnv);
-      if (r.status !== 200) return null;
+      const list = everyRow(`${base}/issues/${Number(num)}/dependencies`);
+      if (!list) return null;
       try {
-        const list = JSON.parse(r.body);
-        if (!Array.isArray(list)) return null;
         return list.map((i) => ({ number: i.number, state: String(i.state || '').toLowerCase(), closedAt: i.closed_at || null }));
       } catch (_) { return null; }
     },
@@ -736,6 +978,61 @@ function create(repoAbs, eng) {
 }
 
 /**
+ * #872: the round-trip job name a status context names, or null. A Forgejo Actions context is
+ * `<workflow> / <job> (<event>)`; a workflow name may itself hold ` / `, so find the marker before
+ * the job prefix rather than splitting at the first slash. Pure.
+ */
+function roundtripLegFromContext(context, prefix) {
+  const ev = /\s*\(([a-z_]+)\)\s*$/.exec(String(context || ''));
+  const bare = ev ? String(context).slice(0, ev.index) : String(context || '');
+  const mark = ` / ${prefix}`;
+  const at = bare.indexOf(mark);
+  if (at < 0) return null;
+  const leg = bare.slice(at + mark.length - prefix.length).trim();
+  return leg || null;
+}
+
+/**
+ * #872: inspect the workflow job block named `leg` at a head. Returns `{found, uses}`; found false
+ * when the file does not parse into a job with that `name:`. A reusable-workflow call (`uses:` on
+ * the job) cannot be proved by a task row — Forgejo creates a placeholder task without a runner for
+ * that outer job — so it refuses. Pure over the file text.
+ */
+function roundtripJobGuard(text, leg, prefix) {
+  const lines = String(text || '').split(/\r?\n/);
+  const indentOf = (l) => (l.match(/^(\s*)/) || ['', ''])[1].length;
+  const unquote = (v) => String(v || '').trim().replace(/^['"]|['"]$/g, '').trim();
+  const want = String(leg || '');
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s+)name:\s*(.+?)\s*(?:#.*)?$/.exec(lines[i]);
+    if (!m) continue;
+    const nameIndent = m[1].length;
+    if (nameIndent < 2) continue; // top-level `name:` is the workflow's name, not a job's
+    const raw = unquote(m[2]);
+    if (!raw.startsWith(prefix)) continue;
+    let j = i - 1;
+    while (j >= 0 && (lines[j].trim() === '' || indentOf(lines[j]) >= nameIndent)) j--;
+    if (j < 0) continue;
+    const jobIndent = indentOf(lines[j]);
+    if (jobIndent >= nameIndent) continue;
+    let k = i + 1;
+    while (k < lines.length && (lines[k].trim() === '' || indentOf(lines[k]) > jobIndent)) k++;
+    // Only a job-level `uses:` (a reusable-workflow call) counts — a step's `- uses:` is deeper.
+    const uses = lines.slice(j, k).some((l) => indentOf(l) === nameIndent && /^\s+uses:\s*[^\s#]/.test(l));
+    const pattern = new RegExp(`^${raw.split(/\$\{\{[^}]*\}\}/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.+')}$`, 'i');
+    blocks.push({ raw, literal: !raw.includes('${{'), uses, matches: pattern.test(want) });
+  }
+  const exact = blocks.filter((b) => b.literal && b.raw === want);
+  if (exact.length) return { found: true, uses: exact.some((b) => b.uses) };
+  const shaped = blocks.filter((b) => !b.literal && b.matches);
+  if (shaped.length) return { found: true, uses: shaped.some((b) => b.uses) };
+  return { found: false, uses: false };
+}
+
+const FINISHED_RUN = new Set(['success', 'failure', 'cancelled', 'skipped']);
+
+/**
  * #682: every context that is not `success` — still pending, or finished red — in the compact
  * `{name, status, conclusion}` shape a verdict detail names them by. Pure; [] when all are green.
  */
@@ -745,4 +1042,4 @@ function notGreen(rows) {
 }
 
 module.exports = { create, withFetcher, statusRow, rowsFromPages, foldRunsIntoRows, heavyRowsFromRuns, runWorkflowFile, setAsideForTrunk, runNumberFromUrl, notGreen, issueShape, commentShape, jobFromRow, runsFromRows,
-  associationFrom, labelAddersFrom, PAGE_LIMIT };
+  runTrigger, associationFrom, labelAddersFrom, roundtripLegFromContext, roundtripJobGuard, PAGE_LIMIT };

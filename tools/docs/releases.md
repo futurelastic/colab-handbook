@@ -30,8 +30,8 @@ what both sessions were trying to publish.
 
 The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-releases).
 
-**The newest candidate always names trunk's head (#443).** Wherever candidates are automatic, once trunk CI is green
-on `main`'s head, the newest candidate is that head: every green trunk run whose head carries no candidate cuts one, and
+**The newest candidate always names the newest commit that is not documentation only (#443, #867).** Wherever candidates are automatic, once trunk CI is green
+on `main`'s head, the newest candidate is that head unless the range from the newest release tag the head contains is documentation only: every green trunk run whose head carries no candidate cuts one, and
 no route caps how many a day. A repo may still declare `release.candidates-per-day` as a **narrowing**, and it keeps the
 guarantee: inside the window the run is a no-op, and the first run after the window closes — the next green CI, or the
 daily scheduled run, which cuts too — cuts **the head**, never an older commit. A head that already carries a candidate is
@@ -40,7 +40,8 @@ during most suite runs, so the run a green CI fires cuts that run's sha (`releas
 its run is green, an out-of-order run (a later commit already a candidate) is a no-op, and a capped or final route cuts
 only the head. **Finals are unchanged:** a final is still the newest candidate whose own test period is clean, so a final
 lags head by at least the test period, by design. `colab release-status` reads the guarantee back and flags *head not a
-candidate* when a green head has stayed untagged for longer than one CI cycle (the longest suite run at that sha). And
+candidate* when a green head has stayed untagged for longer than one CI cycle (the longest suite run at that sha); a
+documentation-only head after a final or candidate is state `docs-only` and not flagged. And
 every candidate has a release page however it was cut: `colab release cut` publishes the GitHub pre-release itself,
 notes = the summary since the last final plus the tag's own message, so a cut run outside the workflow no longer leaves a bare tag. Why, with the measurement: [ADR 539](../../docs/adr/539-releases-routes-rationale.md).
 
@@ -80,6 +81,33 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 4. **[Hard — gate: colab release cut refuses]** **Switch dependencies are satisfied**
    ([*Switched epics*](../../CONVENTIONS.md#switched-epics--concurrent-unfinished-features-336), rule 3).
 
+## Documentation-only ranges cut nothing (#867)
+
+The rule: [CONVENTIONS.md §6](../../CONVENTIONS.md#6-releases), item 9 of the release contract.
+**⚖ Ruled by the repo owner, 2026-12-29 ([#867](https://github.com/futurelastic/colab-handbook/issues/867)).**
+Documentation has its own line to trunk; a release is cut for code. When `colab release cut --auto`
+measures the range from the newest release tag the cut commit contains as documentation only — the
+newest candidate on the push remote that is newer than the last final and an ancestor of the cut
+commit, else the last final — using the same #606 classification, narrowed by `ci-docs-skip` and
+widened by `docs-only-paths`, every route cuts nothing: no candidate, no version, no tag. The
+candidate base is used only for this docs-only question: version, bump signals and release notes are
+still measured from the last final, so the next code commit after a candidate cuts exactly one next
+`-rc.N`, never skipping a candidate number. An unreadable diff is not documentation only.
+
+The verdict is `docsOnly` on the candidate route and on `library-fast` (manifest version source);
+`--auto` refuses `--bump` as before. `--dry` and the real cut print the no-op line naming the tag
+the documentation-only range was measured from, and JSON carries `noop: true, docsOnly: true` and
+`docsOnlyBase`. `colab release-status` reads the same range helper; a documentation-only head after
+a final or candidate is state `docs-only` and not flagged.
+
+The next change that is not documentation cuts as usual, and its notes include the documentation
+commits (`docs` is a commit type; `buildReleaseNotes` reads the whole range). A manual cut with an
+explicit `--bump` and reason still works on a documentation-only range. A documentation-only landing
+over a red trunk (#867) is not a cure: trunk still reads red, so its release cut still refuses until
+a real cure lands. How ship measures the range: `tools/lib/release-cut.js` `docsOnlyBase`,
+`docsOnlyRangeVerdict`, `decideAutoVersion` and `decide`; `tools/colab` `measureDocsOnlyRange`, shared
+with `measureHeadCandidate`; the range classification is `tools/lib/docs-only.js` `rangeDocsOnly`.
+
 ## The test period, and finalizing
 
 The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-releases). (items 2 and 3)
@@ -88,11 +116,53 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 and no regression against the candidate is open.** "Trunk" here is both `main`, where
 candidates are cut, and the `trunk:` branch where that is a different one (`trunk: dev`,
 #437). It matters only on a route whose final
-is automatic (`rapid-app`, `public-tool`); `library-fast` and `deploy-tag-fast` have none. A route may lengthen it, never shorten it — save that a repo whose final is a human act may declare `test-period: 0d`, no period at all, since the human's finalize is the test (#549). A human vetoes by holding the candidate during it; a held candidate is not finalized. A human final may name **any open candidate, not only the newest** (`--tag`): an older one is finalized only once its **own** test period elapsed clean — its own window, read exactly as the automatic walk reads it — so a release never needs trunk to stop merging; the newer candidates stay open for the next version, and a version's record closes as superseded only once a final above it is tagged (#548). **The floor binds the machine, not a person who answers for the release (#627).** On a route whose final is automatic (`rapid-app`, `public-tool`), a human may finalize the **newest** candidate before its period elapses — the human bar plus an explicit early flag (`COLAB_HUMAN=1 colab release finalize --tag <rc> --answered-by <name> --early`). Only the period is lifted: trunk must have stayed green over the part of the window that has elapsed, and every other condition applies unchanged — no open regression, no `release-hold`, schema-additive, on-trunk. The tag message, the tracking issue and every "Released in" comment record the early final: who answered, and how much of the period had elapsed. The automatic walk still waits the full period, and nothing an agent sets alone shortens it. **What publishes an early final** (or any final a person tags): no run tagged it, so the next daily run (or a dispatch) of [`release-auto.yml`](../../templates/release-auto.yml) sweeps it — onto npm `latest` when npm's is older (#612), and, on a repo declaring `downloads:`, to its Release, build and downloads jobs when the site's `latest.json` is older (#669, [`docs/downloads.md`](../../docs/downloads.md#which-finals-reach-the-site--every-one-a-persons-too-669)). Routes whose final is already a human act (`deploy-tag`, including one automatic only by an operator's grant) are unchanged — the period does not bind their human final in the first place.
+is automatic (`rapid-app`, `public-tool`); `library-fast` and `deploy-tag-fast` have none — save a `v1.0.0` candidate on `library-fast`, which runs the default 3-day period when `release.first-stable` is live (#869). A route may lengthen it, never shorten it — save that a repo whose final is a human act may declare `test-period: 0d`, no period at all, since the human's finalize is the test (#549). A human vetoes by holding the candidate during it; a held candidate is not finalized. A human final may name **any open candidate, not only the newest** (`--tag`). Where the final is a person's act, their yes counts for the older candidate it names — also before its test period ends: the period is reported, not required, while trunk must still be green from the start of its window up to the final, and the verdict names the newer open candidates and how many commits on `main` the final leaves out (#866, [ADR 866](../../docs/adr/866-a-persons-yes-names-its-candidate.md)). On an automatic-final row an older one is still finalized only once its **own** test period elapsed clean — its own window, read exactly as the automatic walk reads it (#548). Either way a release never needs trunk to stop merging; the newer candidates stay open for the next version, and a version's record closes as superseded only once a final above it is tagged. **The floor binds the machine, not a person who answers for the release (#627).** On a route whose final is automatic (`rapid-app`, `public-tool`), a human may finalize the **newest** candidate before its period elapses — the human bar plus an explicit early flag (`COLAB_HUMAN=1 colab release finalize --tag <rc> --answered-by <name> --early`). Only the period is lifted: trunk must have stayed green over the part of the window that has elapsed, and every other condition applies unchanged — no open regression, no `release-hold`, schema-additive, on-trunk. The tag message, the tracking issue and every "Released in" comment record the early final: who answered, and how much of the period had elapsed. The automatic walk still waits the full period, and nothing an agent sets alone shortens it. **What publishes an early final** (or any final a person tags): the run that tags it publishes its Release page itself, marked latest, notes built like an automatic final's (the grouped summary plus GitHub's generated notes, #803, #813), on GitHub as on a forge — a person's final has no run to publish it, and `release-auto.yml`'s downloads sweep exits at "No downloads: block" before it looks, so a repo needs no `downloads:` block to get the page; a page another publisher already made is left as it is (and a create that races one is the same skip), and a failure is reported with the by-hand command, never an undo of the final. The next daily run (or a dispatch) of [`release-auto.yml`](../../templates/release-auto.yml) still sweeps it — onto npm `latest` when npm's is older (#612), and, on a repo declaring `downloads:`, to its build and downloads jobs when the site's `latest.json` is older (#669, [`docs/downloads.md`](../../docs/downloads.md#which-finals-reach-the-site--every-one-a-persons-too-669)). Routes whose final is already a human act (`deploy-tag`, including one automatic only by an operator's grant) are unchanged — the period does not bind their human final in the first place.
 **Finalizing re-checks every condition above at the moment it runs** — a candidate that
 was clean when cut and is not now stays a candidate. Where the final tag is a human act,
 the agent's work ends with the candidate, its release notes, and the one click — number
 pre-filled — that finalizes it.
+
+## The first stable version — `release.first-stable` (#869)
+
+The rule: [CONVENTIONS.md §6, Versioning](../../CONVENTIONS.md#6-releases) and
+[`project.schema.md`](../../project.schema.md#release--optional). Every version number
+is computed except the one fixed step from `0.x` to `v1.0.0`, which a repo owner may decide on the
+record ([ADR 869](../../docs/adr/869-first-stable-version-is-decided.md)).
+
+- **Recording it.** On an open decision issue, the owner writes `decision.md` with exactly one
+  `First stable version: v1.0.0` line plus the reasoning, then runs
+  `colab decision <N> --record --ruled-by "<owner's name>" --body-file decision.md`. The line is
+  read from the recorded `⚖ Decision recorded` comment (not the issue body); the record must be
+  live and trusted. Name the issue in `project.yml`: `release.first-stable: 123`.
+  The key is valid only where the cut makes a candidate: `public-tool`, `rapid-app`, `deploy-tag`,
+  and `library-fast` with `final: auto`. On `deploy-tag-fast`, `none`, `live`, `candidates: off`,
+  and `library-fast` with `final: human` it is a **failure**.
+- **What it does.** While the record is live — not reopened, not deleted, readable — a `0.x` repo's
+  next cut is `v1.0.0-rc.N` on every route that cuts candidates; on `library-fast` that one version
+  makes a candidate instead of tagging the final. The candidate carries every usual check, including
+  the 3-day test period on `library-fast` and `MIGRATION.md`'s `v1.0.0` section with its measured
+  cost when a breaking change is present. `colab release cut --json` and `colab release finalize
+  --json` carry `versionDecision: {issue, ruledBy}`; the tag message records
+  `Version decided by: release.first-stable -> decision #N, ruled by …`.
+- **The final is always a person's go.** Every route stops at `candidate-ready` once the candidate
+  is clean and hands over `COLAB_HUMAN=1 colab release finalize --tag v1.0.0-rc.N --answered-by
+  "<your name>"`; `--auto` never finalizes `v1.0.0`. On `deploy-tag` the human bar is as it always
+  was.
+- **Without a live record.** A `0.x` → `v1.0.0` cut refuses (`version`), an audit fails
+  (`release.first-stable #N has no resolvable first stable version — <detail>`, skipped as not
+  checked under `--offline`), and an existing `v1.0.0-rc.N` candidate is left unfinalized: withdrawn
+  candidates are left out of the open set (listed in `skipped`), an unread record refuses the run, and
+  a reopened or deleted decision after `rc.1` stops the cut from computing `v1.0.0` (it refuses or
+  resumes `0.x`) while earlier `0.x` candidates finalize as before. Deleting the line or the key, or
+  `colab decision <N> --reopen`, revokes it.
+- **Spent.** Once a final or any tag at or above `1.0.0` exists, the decision is spent and the
+  computed bump resumes.
+- **Never by an agent.** An agent never records the decision or gives the final go; it may run the
+  cut once the record is live and relays the handoff.
+- **Rollout.** An older CLI rejects the unknown `release.first-stable` key, so the key lands only
+  once the handbook reference carries this change. A library whose publish workflow runs on any
+  `v*` tag could publish `v1.0.0-rc.N` on a hand cut. A repo without `trust-humans` treats
+  write-access accounts as human, the same limit as `final-grant`.
 
 ## The release workflow — a trigger runs it
 
@@ -100,7 +170,7 @@ The rule: [CONVENTIONS.md §6, the release contract](../../CONVENTIONS.md#6-rele
 
 **[Hard — gate: colab release refuses]** **A trigger runs it — not a person, and not a session.** Each repo that tags carries a
 **release workflow** ([*Scheduled drivers*](../../CONVENTIONS.md#scheduled-drivers--provenance-and-autonomy-meet-a-caller-that-is-not-a-person)):
-a green CI run on `main` — and the daily scheduled run (#443) — tries a candidate (`colab release cut --auto`) — on `trunk: main` every
+a green CI run on `main` — and the daily scheduled run (#443) — tries a candidate (`colab release cut --auto`; a green run of any other push workflow in its trigger list does too, so the last to finish cuts, #835) — on `trunk: main` every
 trunk push, on `trunk: dev` the human promotion's push (#429), where the bump reads the promoted
 commits and a `main` head that is not a promotion (a hotfix pushed straight to `main`) cuts
 nothing: the next promotion carries it, or a human cuts it by hand — a daily run
@@ -133,7 +203,8 @@ current-release read skips them.
 `decide`, has a one-commit checkout and a tag list, and no toolchain. It skips the `release`
 job (and with it npm, deploy and the downloads jobs) on three kinds of run: a CI-fired run at a
 sha that CI failed, a CI-fired run at a sha that already carries a release tag (the cut there is a
-no-op, #443), and an hourly run with nothing to retry (#547). The daily run and every dispatch
+no-op, #443), and an hourly run with nothing to retry (#547). A spacing wait's own run (#849)
+runs `decide` and the `wait` job only. The daily run and every dispatch
 always run the full job, because finalize, promotion and the npm and downloads sweeps are the
 CLI's to rule on, and a dry run proves a fix only by running it (#474). `decide` skips only where
 the full job is provably a no-op: a read it cannot make counts as work. It always concludes
@@ -148,7 +219,7 @@ while #678's ruling still holds — **the handbook writes no issue on a forge**.
 
 | Command | On a Forgejo remote |
 |---|---|
-| `colab release cut` (by hand or `--auto`) | the four conditions as on GitHub. CI and the suite are the commit statuses at the sha. A status's `<event>` lets the verifying-runs rule set aside a dispatched or scheduled run, which includes the release workflow itself. Switch markers come from a **read** of the forge's issue list, and workflows from `.forgejo/workflows` when the tree has one. The candidate's pre-release is published through `POST /releases` with the token named by `tokenEnv`. A route that tags finals (`deploy-tag-fast`, `library-fast`) is refused before anything is written, because its announcements and tracking record are tracker writes. |
+| `colab release cut` (by hand or `--auto`) | the four conditions as on GitHub. CI and the suite are the commit statuses at the sha. A status's `<event>` — corrected from the run's real trigger, since a Forgejo nightly's status is labelled `(push)` (#821) — lets the verifying-runs rule set aside a dispatched or scheduled run, which includes the release workflow itself. Switch markers come from a **read** of the forge's issue list, and workflows from `.forgejo/workflows` when the tree has one. The candidate's pre-release is published through `POST /releases` with the token named by `tokenEnv`. A route that tags finals (`deploy-tag-fast`, `library-fast`) is refused before anything is written, because its announcements and tracking record are tracker writes. |
 | `colab release finalize` | **only under the human bar** (`COLAB_HUMAN=1`, `--tag`, `--answered-by`); `--dry` may read without it. `--auto` and an automatic final refuse and say why: they need the tracking issue. No tracking issue is opened, so the test period runs from the candidate's tag. No comment, close or `Released in` announcement is written. An existing record that someone made by hand is still **read**, for its `release-hold` and its dependencies. The trunk window is the statuses of every commit on `main` since the period started. The final's release object is published by the command itself (`--json published`): on a forge no workflow fires on a tag pushed with an Actions token. |
 | `colab promote` | trunk CI is the commit status at the remote trunk tip. |
 | `colab ci-wait --sha`, on a Forgejo runner | the calling workflow's own contexts are dropped, so a run never waits on itself (#425's rule). |
@@ -277,6 +348,21 @@ every gate that does not depend on one:
 - **A minimum spacing between finals.** `release.final-spacing` (default and floor `1h`; longer
   narrows) — a burst of merges deploys at most once per window. Inside it a run is a no-op, and
   the first run after it tags the head, never an older commit.
+  **The release workflow makes that run happen (#849).** When the spacing is the only condition
+  refusing, `release cut --auto --json` names its end (`heldUntil`), and
+  [`templates/release-auto.yml`](../../templates/release-auto.yml) sends itself a
+  `repository_dispatch`: a `wait` job sleeps until then and asks for one more cut of `main`'s head,
+  where CI, spacing, `release-hold` and both grants are read again. A newer wait replaces the older
+  one, so two merges inside one spacing end in one final. A head that is red or still running at
+  that moment is cut by its own CI's completion or the next green merge. A brake beside the spacing
+  starts no wait: after lifting it, start the workflow by hand or wait for the next merge or the
+  daily run. The wait holds a runner; `SPACING_WAIT_MAX_MINUTES: "0"` turns it off. Why:
+  [ADR 849](../../docs/adr/849-wait-out-the-final-spacing.md).
+- **A scheduled run can be hours late, or not run at all.** GitHub starts `schedule` runs late and
+  drops many under load, and promises no upper bound: on one repo an hourly cron started 8 times in
+  about 30 hours, 1 to 6.5 hours apart. So no rule here counts on a schedule to release promptly.
+  The hourly run re-tries only a refused cut (#547) and does **not** cut a head the spacing holds,
+  even when it starts on time; the daily run is the last fallback.
 - **[Hard — gate: colab release cut refuses]** **Deployed in the same run, never by a tag-push workflow.** A tag pushed with `GITHUB_TOKEN`
   starts no `push: tags` run, so a separate deploy-on-tag workflow would never fire for this
   final. [`templates/release-auto.yml`](../../templates/release-auto.yml)'s `deploy` job deploys it
@@ -299,8 +385,12 @@ and its two scripts, on every host the same way:
    stack settled, the commit it deployed, the image its containers run), then
    `release.health-url` reporting `X.Y.Z`. An HTTP 200 from the platform is never the evidence.
 5. A failure after the platform accepted the call rolls back to what ran before (the previous
-   final), checks that, and still fails the run. A manual rollback is the same workflow run with
-   the previous tag. The outcome — `running vX.Y.Z at <time>`, or the failure — is recorded in the
+   final), checks that, and still fails the run. **One exception (#857):** a refusal that leaves
+   the stack in error with its containers untouched sends no rollback — on Portainer a redeploy of
+   a stack in error removes it first, so the rollback would take the healthy version down. The run
+   records that the previous version is still running (read back from the version URL) and fails;
+   the next redeploy of that stack still starts with the removal, so fix the cause first. A manual
+   rollback is the same workflow run with the previous tag. The outcome — `running vX.Y.Z at <time>`, or the failure — is recorded in the
    run summary and on the release issue when one exists.
 
 It is the existing `deploy: tag` shape with an in-repo deploy workflow (`channels: [workflow]`).

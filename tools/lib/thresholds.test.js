@@ -15,7 +15,7 @@ test('#560: a repo that declares nothing gets today\'s values exactly', () => {
   // The defaults are the numbers the sites carried before #560 — pinned so none drifts silently.
   assert.deepStrictEqual(th.DEFAULTS, {
     'hot-file-count': 3, 'dependents-count': 3, 'hold-stale-days': 30, 'smoke-minutes': 3,
-    'claude-md-kb': 40, 'claude-md-line-multiple': 6, 'claude-md-line-floor-bytes': 2048,
+    'claude-md-kb': 8, 'claude-md-line-multiple': 6, 'claude-md-line-floor-bytes': 2048,
     'transitional-days': 180, 'doc-budget-slack': 100,
     // #556: the batch-history keys have NO default — undeclared means "not judged".
     'batch-min-samples': null, 'batch-first-green-pct-min': null, 'batch-eviction-pct-max': null, 'batch-overlap-pct': null,
@@ -38,7 +38,7 @@ test('#560: a declared value overrides its default, and only its own', () => {
   const r = th.parseThresholds(doc);
   assert.strictEqual(r.values['hot-file-count'], 5);
   assert.strictEqual(r.values['hold-stale-days'], 45);
-  assert.strictEqual(r.values['claude-md-kb'], 40);
+  assert.strictEqual(r.values['claude-md-kb'], 8);
   assert.deepStrictEqual(r.declared, { 'hot-file-count': true, 'hold-stale-days': true });
   assert.deepStrictEqual(r.problems, []);
 });
