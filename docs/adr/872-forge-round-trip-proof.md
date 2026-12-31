@@ -15,7 +15,8 @@ Forgejo's model differs in three ways that matter:
   `Has been skipped`, and any token with write permission can post a status. A status alone
   therefore cannot prove a job ran.
 - Forgejo v15.0.6 exposes jobs only as rows at `GET /repos/{o}/{r}/actions/tasks`
-  (`name`, `head_sha`, `run_number`, `status`, `created_at`), newest first, with no
+  (`{ total_count, workflow_runs: [{ name, head_sha, run_number, status, created_at }] }`),
+  newest first, with no
   steps-of-a-run or log route and no API that writes a task row.
 - `CreatePlaceholderTask` can write a task row for the outer job of a reusable-workflow call
   (`uses:` at job level) with no runner behind it, copying the called job's status.
@@ -37,8 +38,8 @@ tracker (#678), so the label and comment are written by a person with forge perm
   prints the label removal first, then the receipt. `--list` and release-version bindings
   (`vX.Y.Z`) refuse on a forge because they depend on `gh` release plumbing; grant a branch.
 - **Condition R reads runner task rows.** Read the runs at the head, raw (unfolded) statuses,
-  and `/actions/tasks` newest-first until a row predates the earliest run's `created`, with a
-  page cap. A task counts only when `head_sha` and `run_number` match a run at this head; per
+  and `/actions/tasks` (`workflow_runs`) newest-first until a row predates the earliest run's
+  `created`, with a page cap. A task counts only when `head_sha` and `run_number` match a run at this head; per
   run/job only the newest task counts (timestamp ties go to the earlier API row). A leg is
   defined by a status pointing at an Actions run at this head; a dispatch run posts no status,
   so its tasks may satisfy a leg but never define one. A reusable `uses:` job is refused by
@@ -62,5 +63,9 @@ tracker (#678), so the label and comment are written by a person with forge perm
   and release-version grants wait for a forge-native release gate.
 - The one intended change on GitHub: a branch that edits `.forgejo/` or `.gitea/` workflows, or
   moves a file out of a workflow folder, now fails R there too.
-- The forge fixtures are built from Forgejo v15.0.6 source inspection only — no live
-  instance was available. They are marked unverified live and tracked on #861.
+- The forge fixture shapes are the Forgejo 15.0.6 replies measured live on #861
+  (2026-12-31): `/actions/tasks` returns `{ total_count, workflow_runs }` (an empty
+  `workflow_runs` list past the end), and the proof rule accepted a true head while
+  refusing a skipped one. `GET /actions/tasks` and the reader are therefore verified
+  live; the `colab migration-grant` command and `colab ship --dry` themselves were not
+  run live there (#861, #873).

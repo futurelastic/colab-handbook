@@ -2,7 +2,8 @@
 /**
  * #872: on a Forgejo remote `colab migration-grant` checks the same local/forge facts and PRINTS
  * the comment body + applying steps, writing nothing to the forge. Fixtures are hand-written from
- * the Forgejo v15.0.6 API/source, not a live run (unverified live; tracked on #861).
+ * the Forgejo 15.0.6 replies measured live on #861 (2026-12-31, task list key `workflow_runs`);
+ * the `colab migration-grant` command and `colab ship --dry` were not run live there.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -66,7 +67,7 @@ function fakeForge(t, {
     }
     if (req.url.startsWith(`${base}/actions/tasks?`)) {
       const page = Number(/[?&]page=(\d+)/.exec(req.url)[1]);
-      return json(200, page === 1 ? tasks : []);
+      return json(200, page === 1 ? { total_count: tasks.length, workflow_runs: tasks } : { total_count: 0, workflow_runs: [] });
     }
     return json(404, {});
   });
