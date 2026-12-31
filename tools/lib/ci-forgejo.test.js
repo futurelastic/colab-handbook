@@ -810,8 +810,8 @@ test('#826 statusCountAt: 0 only for a readable, empty answer; anything unread i
   }
 });
 
-// #872: round-trip proof reads runner task rows, not commit statuses alone. Fixtures are from the
-// Forgejo v15.0.6 source (unverified live; tracked on #861).
+// #872: round-trip proof reads runner task rows, not commit statuses alone. Fixture shapes are the
+// Forgejo 15.0.6 replies measured live on #861 (2026-12-31); the task list key is `workflow_runs`.
 test('#872 roundtripLegFromContext finds the marker past a workflow name holding a slash', () => {
   assert.strictEqual(forgejo.roundtripLegFromContext('CI / unit / Migration round-trip (mysql) (push)', 'Migration round-trip'), 'Migration round-trip (mysql)');
   assert.strictEqual(forgejo.roundtripLegFromContext('CI / Build (push)', 'Migration round-trip'), null);
@@ -847,8 +847,8 @@ test('#872 roundtripRunsAt: a runner success proves a leg; a skipped status, no-
       if (url.includes('/status?')) return statusReply ? statusReply(url) : ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
       if (url.includes('/actions/tasks?')) {
         if (taskReply) return taskReply(url);
-        if (url.includes('page=2&')) return ok([]);
-        return ok(tasks);
+        if (url.includes('page=2&')) return ok({ total_count: 0, workflow_runs: [] });
+        return ok({ total_count: tasks.length, workflow_runs: tasks });
       }
       return { status: 404, body: '{}' };
     }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: api.replace('/repos/acme/app', ''), tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
@@ -867,7 +867,7 @@ test('#872 roundtripRunsAt: a runner success proves a leg; a skipped status, no-
     const reuse = read({ statuses: [status('CI / Migration round-trip (reuse) (push)', 'success')], tasks: [task('Migration round-trip (reuse)')] });
     assert.strictEqual(reuse[0].jobs[0].conclusion, 'unproven');
 
-    assert.strictEqual(read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success')], tasks: [task('Migration round-trip (mysql)')], taskReply: () => ({ status: 200, body: JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ ...task('Migration round-trip (mysql)'), created_at: `2026-12-01T10:${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z` }))) }) }), null);
+    assert.strictEqual(read({ statuses: [status('CI / Migration round-trip (mysql) (push)', 'success')], tasks: [task('Migration round-trip (mysql)')], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 50, workflow_runs: Array.from({ length: 50 }, (_, i) => ({ ...task('Migration round-trip (mysql)'), created_at: `2026-12-01T10:${String(10 + Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}Z` })) }) }) }), null);
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 });
 
@@ -891,8 +891,8 @@ test('#872 roundtripRunsAt refusal matrix: vetoes, pending, status-less failures
       if (url.includes('/status?')) return statusReply ? statusReply(url) : ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
       if (url.includes('/actions/tasks?')) {
         if (taskReply) return taskReply(url);
-        if (url.includes('page=2&')) return ok([]);
-        return ok(tasks);
+        if (url.includes('page=2&')) return ok({ total_count: 0, workflow_runs: [] });
+        return ok({ total_count: tasks.length, workflow_runs: tasks });
       }
       return { status: 404, body: '{}' };
     }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: api.replace('/repos/acme/app', ''), tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
@@ -931,6 +931,9 @@ test('#872 roundtripRunsAt refusal matrix: vetoes, pending, status-less failures
     // unreadable statuses / tasks replies are unread, never swallowed as empty
     assert.strictEqual(read({ statuses: [green], tasks: [task()], statusReply: () => ({ status: 500, body: 'boom' }) }), null);
     assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 404, body: '{}' }) }), null);
+    // a 200 reply with no recognised list key is unread too (fail closed)
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 1, tasks: [task()] }) }) }), null);
+    assert.strictEqual(read({ statuses: [green], tasks: [task()], taskReply: () => ({ status: 200, body: JSON.stringify({ total_count: 1 }) }) }), null);
   } finally { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {} }
 });
 
@@ -955,7 +958,7 @@ const proofEdgeRead = (dir, sha, { runs = [], statuses = [], tasks = [], runsRep
     const ok = (body) => ({ status: 200, body: JSON.stringify(body) });
     if (url.startsWith(`${api}/actions/runs?`)) return runsReply ? runsReply(url) : ok({ total_count: runs.length, workflow_runs: runs });
     if (url.includes('/status?')) return ok(url.includes('page=1&') ? { total_count: statuses.length, statuses } : { total_count: 0, statuses: [] });
-    if (url.includes('/actions/tasks?')) return ok(url.includes('page=2&') ? [] : tasks);
+    if (url.includes('/actions/tasks?')) return ok(url.includes('page=2&') ? { total_count: 0, workflow_runs: [] } : { total_count: tasks.length, workflow_runs: tasks });
     return { status: 404, body: '{}' };
   }, () => forgejo.create(dir, { engine: 'forgejo', host: 'forge.example', owner: 'acme', repo: 'app', api: 'https://forge.example/api/v1', tokenEnv: 'FORGEJO_TOKEN' }).roundtripRunsAt(sha));
 };

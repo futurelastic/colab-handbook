@@ -599,7 +599,8 @@ function create(repoAbs, eng) {
   /**
    * #872: the round-trip runs at a head, proved by runner task rows (never by a status alone).
    * Reads runs at the sha, raw combined statuses (unfolded — a later green run clears nothing here),
-   * and `/actions/tasks` newest-first until a row is older than the earliest run's createdAt. A task
+   * and `/actions/tasks` newest-first (the list inside its `workflow_runs` reply field; any reply
+   * without that list is unread) until a row is older than the earliest run's createdAt. A task
    * is attributed only by head_sha + run_number; per run and job name the newest task wins. A leg
    * exists only when a status names it and points at a run at this head (a dispatch run posts no
    * status, so it can satisfy a leg but never define one). A leg's job block is checked for `uses:`
@@ -661,7 +662,7 @@ function create(repoAbs, eng) {
       if (r.status !== 200) return null;
       let j; try { j = JSON.parse(r.body); } catch (_) { return null; }
       if (j === null && page > 1) { stopped = true; break; }
-      const list = Array.isArray(j) ? j : (j && Array.isArray(j.tasks) ? j.tasks : null);
+      const list = j && typeof j === 'object' && !Array.isArray(j) && Array.isArray(j.workflow_runs) ? j.workflow_runs : null;
       if (!Array.isArray(list)) return null;
       if (!list.length) { stopped = true; break; }
       for (const tk of list) {
