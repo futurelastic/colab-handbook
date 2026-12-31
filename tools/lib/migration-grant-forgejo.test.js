@@ -155,7 +155,7 @@ test('#872 forge revoke prints label removal first and the receipt, writing noth
   assert.strictEqual(r.code, 0, r.stderr);
   assert.match(r.stderr, /step 1: remove the `migration-granted` label/i);
   assert.match(r.stderr, /step 2: post this revoke receipt comment/i);
-  assert.match(r.stdout, /2026-/);
+  assert.match(r.stdout, /20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d/);
   assert.match(r.stderr, /nothing was written to the forge/i);
   assert.ok(srv.seen.length > 0 && srv.seen.every((x) => x.method === 'GET'));
 });
