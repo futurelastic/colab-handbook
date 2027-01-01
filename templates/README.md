@@ -411,6 +411,23 @@ worktree's `.colab/hooks/pre-remove` is the natural place.
 
 ## How to adopt
 
+### Fast CI from day one (#880)
+
+The copy-day defaults; each line says what to do and links the rule.
+
+- **Two lanes from the first copy:** light under 5 minutes on every push, heavy nightly and before a release; what a branch leaves out runs before the release — copy `ci-<stack>-heavy.yml` beside the light one, because without `ci-heavy.yml` the release skips that gate ([Two lanes](#two-lanes--light-on-every-merge-heavy-on-official-builds-and-nightly)).
+- **Browser and e2e jobs behind the `changes` filter:** gate each on its flag and name it in `trunk-only-jobs` ([#808](../tools/docs/ci-lanes.md#path-filters--browser-and-e2e-jobs-follow-what-the-push-touches-808)).
+- **Batch landing on from the start, where `autonomy: auto-trunk` is granted:** declare `ship-batch: 4` (start at 4–6) ([Batch landing](../CONVENTIONS.md#batch-landing--one-combined-run-then-a-fast-forward-373)).
+- **Trunk moving is no reason to merge it into a waiting branch:** merge only on a conflict, a needed landing, or the serial door ([#876](../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+- **Skip work only when its inputs are unchanged since its own last green run, and mark a partial run:** report `selected=true` for what was left out ([#877/#719](../CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719)).
+- **A job waits for another only when it needs its output:** the deliberate exception is the quick checks before the full ones on a branch ([#734](../tools/docs/ci-lanes.md#a-job-waits-only-for-what-it-needs)).
+- **Inside a job, the cheap checks that often fail come first** ([order](../tools/docs/ci-lanes.md#inside-a-job-cheap-and-often-failing-first)).
+- **Cache what every job installs or compiles, from the first job:** package caches are hosted-runner only (#512); build output goes to your own store ([cache](../tools/docs/ci-lanes.md#cache-what-every-job-installs-or-compiles)).
+- **A flaky test gets an issue, not a re-run:** the single re-run for `red:infra` stays ([red:infra / finding](../tools/docs/ci-gate.md#branch-ci--the-candidates-own-run-read-as-a-class-314)).
+- **A static site: copy the page-limits block beside the tests from the start** — each job's rule and the 8-minute target are in [Page limits](#page-limits--a-static-site-opt-in-878).
+- **Tests that plant a fault to prove a checker works run only when the checker changes** ([fault planting](../tools/docs/ci-lanes.md#fault-planting-tests-run-only-when-the-checker-changes)).
+- **Give each job a time budget and shorten the job that ends last:** rank by waiting time then machine time; check setup before tests, keep it small, and simulate a browser only where needed ([timing](../tools/docs/ci-lanes.md#budget-each-jobs-time-and-shorten-the-one-that-ends-last)).
+
 1. **Copy — use `colab template`.** It copies the template *and* stamps it with the
    current handbook version in one act, so the audit can later tell you when the
    source moved on:

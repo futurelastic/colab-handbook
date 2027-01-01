@@ -137,6 +137,9 @@ it, never a substitute. The front-matter `description:` is now a ≤400-byte tri
   assigned; check that before reading logs.
 - **`exposure: released`:** the release rung (§6) is wired in the same pass; the route and the
   disarmed deploy template are proposals, the first final is the operator's.
+- **Day-one CI (#880):** copy both lanes and walk [templates/README *Fast CI from day one*](../../templates/README.md#fast-ci-from-day-one-880)
+  in step 6 — name the heavy template beside the light copy, propose `ship-batch` where
+  `auto-trunk` is granted, and record each line on the Issue as done or not done, with why.
 - **Registration is the step that gets skipped** — run `colab register`.
 - **A `docs/` with 3+ root entries and no index:** offer `templates/docs-README.md` (step 10, #686) —
   an offer the maintainer accepts; it moves no existing file.

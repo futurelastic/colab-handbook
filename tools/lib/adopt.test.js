@@ -14,7 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const {
-  deriveTier, deriveConsequences, detectStack, detectChannelCandidates, remainingSteps, releaseRungSteps, detect,
+  deriveTier, deriveConsequences, detectStack, detectChannelCandidates, remainingSteps, fastCiSteps, releaseRungSteps, detect,
   detectMigrationCandidates, detectUpstreamAgentFiles, renderClaudeShell,
   QUESTIONS, axisMissing, ROW_NAMES, EXPOSURE_RANK, GATE_CLASS, EXIT_CODE,
   exposureShapeVerdict, gateVerdict, writesGateVerdict, provenanceComment, renderDescriptor,
@@ -225,8 +225,50 @@ test('detectChannelCandidates never returns duplicate false candidates and repor
 
 test('remainingSteps returns §9 steps 3-9, unconditionally (commit 1 performs none of them)', () => {
   const steps = remainingSteps();
-  assert.strictEqual(steps.length, 7);
-  assert.deepStrictEqual(steps.map((s) => s.n), [3, 4, 5, 6, 7, 8, 9]);
+  assert.strictEqual(steps.length, 8);
+  assert.deepStrictEqual(steps.map((s) => s.n), [3, 4, 5, 6, 6, 7, 8, 9]);
+});
+
+// --------------------------------------------------------------- fastCiSteps (#880)
+
+test('#880: fastCiSteps names the heavy template when the heavy workflow file is absent', () => {
+  const steps = fastCiSteps({ cfg: {}, workflows: ['ci.yml'] });
+  assert.strictEqual(steps.length, 1);
+  assert.match(steps[0].text, /colab template ci-<stack>-heavy --dest \.github\/workflows\/ci-heavy\.yml/);
+  assert.match(steps[0].text, /Fast CI from day one/);
+  assert.deepStrictEqual(fastCiSteps({ cfg: {}, workflows: ['ci.yml', 'ci-heavy.yml'] }), []);
+});
+
+test('#880: fastCiSteps honours `heavy-workflow:` — the declared file is what it checks for', () => {
+  const cfg = { 'heavy-workflow': 'ci-extra.yml' };
+  const missing = fastCiSteps({ cfg, workflows: ['ci.yml', 'ci-heavy.yml'] });
+  assert.strictEqual(missing.length, 1);
+  assert.match(missing[0].text, /ci-extra\.yml/);
+  assert.deepStrictEqual(fastCiSteps({ cfg, workflows: ['ci.yml', 'ci-extra.yml'] }), []);
+});
+
+test('#880: fastCiSteps proposes ship-batch only when autonomy: auto-trunk is granted and landings are serial', () => {
+  const base = { workflows: ['ci.yml', 'ci-heavy.yml'] };
+  assert.deepStrictEqual(fastCiSteps({ ...base, cfg: {} }), [], 'no auto-trunk grant: no batch line');
+  assert.deepStrictEqual(fastCiSteps({ ...base, cfg: { autonomy: 'manual' } }), []);
+  const granted = fastCiSteps({ ...base, cfg: { autonomy: 'auto-trunk' } });
+  assert.strictEqual(granted.length, 1);
+  assert.match(granted[0].text, /propose `ship-batch: 4`/);
+  assert.deepStrictEqual(fastCiSteps({ ...base, cfg: { autonomy: 'auto-trunk', 'ship-batch': 4 } }), []);
+  assert.deepStrictEqual(fastCiSteps({ ...base, cfg: { autonomy: 'auto-trunk', 'ship-batch': 1 } }).length, 1);
+});
+
+test('#880: detect() carries the fast-CI lines inside step 6, and neither line prints once both are present', () => {
+  const minimal = detect(io({ files: { '.github/project.yml': 'trunk: main\nautonomy: auto-trunk\n' } }));
+  const six = minimal.remaining.filter((s) => s.n === 6).map((s) => s.text);
+  assert.ok(six.some((t) => /no heavy lane detected/.test(t)));
+  assert.ok(six.some((t) => /propose `ship-batch: 4`/.test(t)));
+  const ready = detect(io({
+    files: { '.github/project.yml': 'trunk: main\nautonomy: auto-trunk\nship-batch: 4\n' },
+    dirs: { '.github/workflows': ['ci.yml', 'ci-heavy.yml'] },
+  }));
+  const readySix = ready.remaining.filter((s) => s.n === 6).map((s) => s.text);
+  assert.ok(!readySix.some((t) => /no heavy lane detected|propose `ship-batch: 4`/.test(t)));
 });
 
 test('#449: remainingSteps on a fork — step 5 is the append-only block, never the thin shell', () => {
@@ -346,7 +388,7 @@ test('#492: detect() on a released repo carries the release-rung lines inside st
 
 test('#449: remainingSteps with a migrations scan leads with a step-2 line, in all three shapes', () => {
   const none = remainingSteps({ migrations: { declared: null, candidates: [] } });
-  assert.deepStrictEqual(none.map((s) => s.n), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepStrictEqual(none.map((s) => s.n), [2, 3, 4, 5, 6, 6, 7, 8, 9]);
   assert.match(none[0].text, /none detected/);
   const found = remainingSteps({ migrations: { declared: null, candidates: ['modules/billing/sql/'] } });
   assert.match(found[0].text, /candidate layouts .*modules\/billing\/sql\//);
@@ -385,11 +427,11 @@ test('#449: detect — fork + trackedFiles reach the report; without them the pr
   assert.strictEqual(plain.fork, null);
   assert.strictEqual(plain.migrations, null);
   assert.deepStrictEqual(plain.upstreamAgentFiles, []);
-  assert.deepStrictEqual(plain.remaining.map((s) => s.n), [3, 4, 5, 6, 7, 8, 9]);
+  assert.deepStrictEqual(plain.remaining.map((s) => s.n), [3, 4, 5, 6, 6, 7, 8, 9]);
   const fork = detect(d, { fork: { remote: 'upstream', url: 'u', source: 'upstream-remote' }, trackedFiles: ['modules/a/sql/1.sql'] });
   assert.deepStrictEqual(fork.upstreamAgentFiles, ['.claude/skills/spec-flow']);
   assert.deepStrictEqual(fork.migrations.candidates, ['modules/a/sql/']);
-  assert.deepStrictEqual(fork.remaining.map((s) => s.n), [2, 3, 4, 5, 5, 6, 7, 8, 9]);
+  assert.deepStrictEqual(fork.remaining.map((s) => s.n), [2, 3, 4, 5, 5, 6, 6, 7, 8, 9]);
 });
 
 test('#449: renderClaudeShell with importAgents:false is the block alone — no @AGENTS.md line', () => {

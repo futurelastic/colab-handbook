@@ -162,6 +162,33 @@ test('the filter step is identical in the four callers except for its globs', ()
   for (const n of TEMPLATES.slice(1)) assert.strictEqual(strip(n), strip(TEMPLATES[0]));
 });
 
+test('#880: every light template\'s browser/e2e examples do not wait for the suite, and are declared trunk-only', () => {
+  for (const name of TEMPLATES) {
+    const lines = read(name).split('\n');
+    const at = lines.indexOf('  # browser:');
+    assert.ok(at >= 0, `${name}: browser example missing`);
+    let e2eAt = -1;
+    for (let i = at + 1; i < lines.length; i++) {
+      if (lines[i] === '  # e2e:') { e2eAt = i; break; }
+      if (!/^ {2}#/.test(lines[i])) break;
+    }
+    assert.ok(e2eAt > at, `${name}: e2e example missing`);
+    const uncomment = (from, to) => lines.slice(from, to).map((l) => l.replace(/^ {2}# ?/, '  '));
+    const browser = yaml.parse(`jobs:\n${uncomment(at, e2eAt).join('\n')}`).jobs.browser;
+    assert.strictEqual(browser.needs, 'changes', `${name}: browser example must need only changes`);
+    assert.match(browser.if, /needs\.changes\.outputs\.browser == 'true'/);
+    assert.ok(!/needs\.ci\b/.test(browser.if), `${name}: browser example must not wait on ci`);
+    const e2e = uncomment(e2eAt, e2eAt + 4).join('\n');
+    assert.match(e2e, /^    needs: changes$/m, `${name}: e2e example must need only changes`);
+    assert.match(e2e, /needs\.changes\.outputs\.e2e == 'true'/);
+    assert.ok(!/needs\.ci\b/.test(e2e), `${name}: e2e example must not wait on ci`);
+    const decl = lines.join('\n').match(/^\s+# trunk-only-jobs: (.*)$/m);
+    assert.ok(decl, `${name}: trunk-only-jobs declaration missing`);
+    const names = decl[1].split(',').map((x) => x.trim());
+    assert.ok(names.includes('Browser tests') && names.includes('E2E tests'), `${name}: filtered examples must be named in trunk-only-jobs so the gate reuses a skipped run`);
+  }
+});
+
 test('ci-node: real-browser tests go behind changes; the edge-worker folder and its warning are in the globs (#878)', () => {
   const text = read('ci-node.yml');
   assert.match(text, /# Real-browser tests go in the `browser` job behind `changes` \(below\), never in `full:`[\s\S]*\n      full:/);

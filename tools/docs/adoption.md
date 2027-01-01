@@ -39,7 +39,9 @@ Raising, or a first declaration of `live`/`released`, needs nothing beyond the
 falsifier/shape clearance described above — an agent may run this unattended for
 exactly the direction CONVENTIONS.md [§2](../../CONVENTIONS.md#exposure--what-consumes-a-merge-here)'s
 asymmetry already allows it to propose. `colab adopt` never runs steps 3 onward below;
-it prints them as a to-do list on exit. **The five questions above are asked as forced
+it prints them as a to-do list on exit — step 6 carrying the fast-CI findings: a missing
+heavy workflow file, and a serial `ship-batch` where `autonomy: auto-trunk` is granted
+(#880). **The five questions above are asked as forced
 numbered menus (#283)**, not free text — every option is answerable by its number or
 its literal value — and `exposure` is the only one of the five that carries a skip
 option.

@@ -174,6 +174,45 @@ include an edge-worker folder (`functions/*`), since a worker can change the HTM
 that live beside the worker often check pages, so choose the globs by what a test visits, not by the
 folder it is in (#878).
 
+## Fast CI from day one — the missing rules (#880)
+
+The rules the [day-one checklist](../../templates/README.md#fast-ci-from-day-one-880) links that had no
+page of their own.
+
+### A job waits only for what it needs
+
+A `needs:` entry is for an output or an artifact the job consumes, not for the suite to finish first. The
+one deliberate exception is the light call's staged `full` twin on a non-trunk ref (#734): a superseded
+branch run should spend one quick slot, never a full slot. A filtered browser/e2e job waits on `changes`
+alone, even though a red build may then occupy a browser runner — the path filter keeps that rare.
+
+### Inside a job, cheap and often-failing first
+
+Order the steps so a lint/typecheck/secret-scan failure stops the job before an expensive install or
+build. The templates' `quick:` and `full:` commands are the same idea; put the fastest failure first.
+
+### Cache what every job installs or compiles
+
+A job that installs dependencies or compiles the same output as every other job should restore it from
+the first job's cache instead of repeating the work. The templates' package caches (npm, pip, Composer)
+run on GitHub-hosted runners only — a remote cache measured as a loss on self-hosted runners (#512).
+Compiled output belongs in your own artifact store ([#601](#ci-artifacts--your-own-store-not-the-allowance-601)),
+keyed on the inputs that produced it.
+
+### Fault-planting tests run only when the checker changes
+
+A test that plants a fault to prove a checker rejects it costs the same as the checker and proves
+nothing new on an unrelated change. Run it when the checker (or the fault fixture) changes — not on
+every push; name it so the path filter or a dedicated job can select it.
+
+### Budget each job's time, and shorten the one that ends last
+
+Give every job a `timeout-minutes` budget and notice when its duration grows. Shorten the job that ends
+last, ranked by waiting time first and machine time second — making any other job faster does not shorten
+the run. Check what runs before the tests: keep shared setup small, and use a simulated browser only for
+the tests that need one. Measure queue and work separately
+([Self-hosted runners](#self-hosted-runners--capacity-is-the-agent-count-not-the-machine-355)).
+
 ## CI artifacts — your own store, not the allowance (#601)
 
 The rule: [CONVENTIONS.md, *CI artifacts — your own store, not the allowance (#601)*](../../CONVENTIONS.md#ci-artifacts--your-own-store-not-the-allowance-601).
