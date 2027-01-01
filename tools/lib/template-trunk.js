@@ -65,6 +65,13 @@ function substituteTrunk(text, p) {
   if (out.includes(filterRefs)) swap('path filter refs', filterRefs, `IS_TRUNK: \${{ ${p.refs.map(eq).join(' || ')} }}`);
   const filterTrunk = (v) => `# EDIT: this repo's trunk — the branch a push is compared with. \`colab template\` writes it (#526).\n          TRUNK: ${v}\n`;
   if (out.includes(filterTrunk('dev'))) swap('path filter trunk', filterTrunk('dev'), filterTrunk(p.trunk));
+  // #878: the opt-in page limits twins (ci-node only) name the trunk refs in both conditions.
+  const limitsBranchIf = `if: \${{ !cancelled() && !(${tplEq.join(' || ')}) }}`;
+  if (out.includes(limitsBranchIf)) swap('page limits branch if', limitsBranchIf,
+    `if: \${{ !cancelled() && !(${p.refs.map(eq).join(' || ')}) }}`);
+  const limitsTrunkIf = `if: \${{ !cancelled() && (${tplEq.join(' || ')}) && needs.ci.result == 'success' && needs.ci.outputs.tested != 'true' }}`;
+  if (out.includes(limitsTrunkIf)) swap('page limits trunk if', limitsTrunkIf,
+    `if: \${{ !cancelled() && (${p.refs.map(eq).join(' || ')}) && needs.ci.result == 'success' && needs.ci.outputs.tested != 'true' }}`);
   // ci-laravel's test tier (only present there): the release-gating branch is the trunk on a one-branch repo.
   if (!p.twoBranch && p.trunk !== 'main' && out.includes('[ "$REF" = "refs/heads/main" ] || [ "$trunk" = "main" ]')) {
     out = out.split('[ "$BASE_REF" = "main" ]').join(`[ "$BASE_REF" = "${p.trunk}" ]`);

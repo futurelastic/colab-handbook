@@ -161,3 +161,12 @@ test('the filter step is identical in the four callers except for its globs', ()
   const strip = (n) => step(read(n), 'Compare with trunk').script;
   for (const n of TEMPLATES.slice(1)) assert.strictEqual(strip(n), strip(TEMPLATES[0]));
 });
+
+test('ci-node: real-browser tests go behind changes; the edge-worker folder and its warning are in the globs (#878)', () => {
+  const text = read('ci-node.yml');
+  assert.match(text, /# Real-browser tests go in the `browser` job behind `changes` \(below\), never in `full:`[\s\S]*\n      full:/);
+  assert.match(text, /# An edge worker can change the HTML a page serves/);
+  assert.match(text, /# worker often check pages, so choose globs by what a test visits, not by the folder/);
+  const r = runFilter('ci-node.yml', { diff: 'functions/api.js' });
+  assert.deepStrictEqual(r.outputs, { browser: 'true', e2e: 'true' });
+});
