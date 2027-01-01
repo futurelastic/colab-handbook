@@ -20,7 +20,9 @@ arrive), merge-clean against trunk — land through one command instead of one s
    work (#555).
 1. Run §0 through B1c **per member** as usual — hand-off contract, the already-shipped grep,
    `landed`, B1b's harvest, B1c's grade. **Grading stays per member**; a batch never grades
-   a diff it did not read. A member that fails any of it leaves the batch.
+   a diff it did not read. A member that fails any of it leaves the batch. A member behind
+   trunk is taken as it is: no sync, whatever its class says about the base
+   ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
 2. **Do not run B0's sync or B1a's post-sync re-run per member.** Instead:
    ```sh
    colab ship --batch <b1>,<b2>[,…] --repo <repo>

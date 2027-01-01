@@ -68,6 +68,7 @@ channels--by-what-path-does-code-reach-the-thing-that-runs-it
 boot-recipe--an-entry-point-the-repo-owns-not-a-table-a-consumer-keeps
 4-branches-and-commits
 branch-ci--the-candidates-own-run-read-as-a-class-314
+a-waiting-branch-takes-trunk-in-only-when-it-must-876
 docs-only--no-ci-wait-606
 who-may-touch-a-branch--the-coordinator-never-edits-implementer-work-409
 batch-landing--one-combined-run-then-a-fast-forward-373

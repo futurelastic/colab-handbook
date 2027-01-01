@@ -137,8 +137,12 @@ reading either sees the same spelling. Spell them exactly so, everywhere:
   contain the base's current tip is **`stale-base`**, whatever its runs say: two branches
   each green alone can combine red when neither run saw the other, and a textually clean
   merge re-runs nothing.
-  The next step is mechanical — sync the base in, push, wait on the new run (the same
-  bound), then land; `colab ship` refuses with this verdict, `self-clearing`. A
+  The next step depends on the door. On a repo declaring `ship-batch: <N>` > 1 where a batch
+  takes the branch as it is, it is `colab ship --batch <b>` — no trunk sync
+  ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+  Otherwise — no `ship-batch`, or a class the batch refuses, which the refusal names — it is
+  mechanical: sync the base in, push, wait on the new run (the same bound), then land.
+  `colab ship` refuses with this verdict, `self-clearing`. A
   head with no run at all is not stale (the `none` row above governs it). Skipping the
   re-run because the base's new commits "touch nothing the branch's tests import" is only
   ever allowed on a measurement, never on a guess — and no generic measurement exists today. Why: [ADR 539](../../docs/adr/539-branch-ci-rationale.md).
@@ -588,8 +592,11 @@ tests every setup before trunk moves — whether or not a sibling was ready. Und
 [`integration-profile: gated`](ci-lanes.md#integration-profiles--where-the-heavy-lane-runs-and-what-a-green-trunk-promises-610)
 the heavy lane must also be green at the batch head; a heavy red re-runs or splits like a light one.
 
-1. **Joining.** A member is `green` at its own head ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314),
-   unchanged — or a `none` that cannot arrive), passes every gate its own serial ship would,
+1. **Joining.** A member is `green` at its own head (or a `none` that cannot arrive), and is
+   taken as it is — a member behind trunk needs no sync when the batch takes it
+   ([*Branch CI*](#branch-ci--the-candidates-own-run-read-as-a-class-314);
+   [CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+   It passes every gate its own serial ship would,
    and is an ordinary squash into trunk through the `auto-trunk` grant. Anything special
    ships serially, where its path already is: the docs-only door (judged per branch), a
    migration, a ci-grant or cure, a core-path review, an adopted branch. A branch editing

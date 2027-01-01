@@ -25,6 +25,33 @@ test('the measured incident: green run, base moved, head lacks it — stale-base
   assert.match(r.detail, /^stale-base: .*1 commit\(s\).*Sync main into the branch \(B0\)/);
 });
 
+// --- #876: the stale-base text names the next command, and a batch takes a waiting branch as it is ---
+
+test('#876 without ship-batch (no batch fact) the text is today’s B0 sync', () => {
+  const r = staleBaseVerdict({ ...base, contains: false, behind: 1 });
+  assert.match(r.detail, /Sync main into the branch \(B0\)/);
+  assert.doesNotMatch(r.detail, /colab ship --batch/);
+});
+
+test('#876 a batch that would take the branch: names --batch and gives no merge instruction', () => {
+  const r = staleBaseVerdict({ ...base, contains: false, behind: 1, branch: 'feat/x-1',
+    batch: { eligible: true, why: 'own head CI: green' } });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.verdict, 'stale-base');
+  assert.strictEqual(r.selfClearing, true);
+  assert.match(r.detail, /colab ship --batch feat\/x-1/);
+  assert.doesNotMatch(r.detail, /Sync main into the branch|merge|\(B0\)/i, r.detail);
+});
+
+test('#876 a serial-only branch: today’s B0 instruction plus the class that makes it serial', () => {
+  const r = staleBaseVerdict({ ...base, contains: false, behind: 1, branch: 'feat/x-1',
+    batch: { eligible: false, why: 'it carries migrations (granted or not) — a per-member door, never a batch' } });
+  assert.strictEqual(r.verdict, 'stale-base');
+  assert.match(r.detail, /A batch does not take it \(it carries migrations/);
+  assert.match(r.detail, /Sync main into the branch \(B0\)/);
+  assert.doesNotMatch(r.detail, /colab ship --batch/);
+});
+
 test('staleness does not depend on the run being green — an in-flight run on a stale head is stale too', () => {
   const r = staleBaseVerdict({ ...base, run: { status: 'in_progress', conclusion: null }, contains: false, behind: 3 });
   assert.strictEqual(r.verdict, 'stale-base');

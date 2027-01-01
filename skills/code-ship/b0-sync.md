@@ -1,10 +1,10 @@
-# code-ship · B0 Is there still cargo? Then sync `<base>`
+# code-ship · B0 Is there still cargo? Sync `<base>` in only when it must
 
 Reference for [`code-ship`](SKILL.md) B0. The core holds the step order, its rule and its stop
 condition; this file holds the step's full text — the commands, edge cases and the measurements
 behind them — moved here verbatim (#524).
 
-## B0. Is there still cargo? Then sync `<base>` into the branch
+## B0. Is there still cargo? Sync `<base>` in only when it must
 
 **First, know what you are merging into.** `<base>` is the branch's base: `<trunk>`
 in the ordinary case, or the declared `integration:` line the session was cut from
@@ -121,7 +121,11 @@ coordinator keeps under #409's "never codes" rule (`CONVENTIONS.md`
 sync, regenerate a generated file, resolve a purely mechanical conflict. Nothing else in
 this section writes to the branch.
 
-**Now sync.** Merge conflicts here are almost always **generated files** (codegen
+**Now sync — only when the branch must take `<base>` in.** On a repo declaring `ship-batch` > 1,
+trunk is merged in only when the branch conflicts with trunk, needs something that landed on
+trunk, or must use the serial door — otherwise a batch takes the branch as it is and this step
+is skipped ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+Merge conflicts here are almost always **generated files** (codegen
 locks, duplicate-timestamp migrations, generated route/type files) — they happen when
 a branch regenerated on an old base while `<base>` moved ahead. Cure it in the branch,
 before touching `<base>`. Skip if `<base>` hasn't moved since you branched

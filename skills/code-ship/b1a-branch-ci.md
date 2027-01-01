@@ -104,8 +104,12 @@ every step here runs in the coordinator's own worktree.
   tests also relied on, and trunk went red on the combination. `colab ship` (dry and real)
   now refuses with a `branch run contains current base (#395)` row, class `self-clearing`,
   whenever a branch run exists at the pushed head and that head does not contain
-  `<base>`'s tip. The fix is mechanical and yours: B0 (merge `<base>` in), push, wait on the
-  new run under the same bound, re-run ship. A head with **no** run (workflows
+  `<base>`'s tip. Where a batch takes the branch as it is, the next step is
+  `colab ship --batch <b>` — no merge
+  ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+  Otherwise the fix is mechanical and yours: B0 (merge `<base>` in), push, wait on the
+  new run under the same bound, re-run ship; the refusal names the class that makes the branch
+  serial. A head with **no** run (workflows
   that cannot fire for a branch ref) is not stale — B2a covers it. A batch member is exempt:
   the combined run is its re-read. Skipping the re-run because "the new `<base>` commits
   touch nothing this branch's tests import" is **not** allowed — that cannot be measured

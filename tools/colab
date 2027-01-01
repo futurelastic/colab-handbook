@@ -14276,7 +14276,52 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
     const defs = [headSha, baseTip].map((s) => noChecks.ciDefinitions(git, repoAbs, s));
     forgeCiDefined = defs.some((d) => d === null) ? null : defs.some((d) => d.length > 0);
   }
-  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh), forgeCiDefined }), run, verifiedRun, headSha, headCi };
+  return { ...staleBase.staleBaseVerdict({ headSha, run, baseTip, contains, behind, base, ciReadable: !!(fc || gh), forgeCiDefined }), baseTip, behind, contains, base, run, verifiedRun, headSha, headCi };
+}
+
+/**
+ * #876: on a repository with ship-batch > 1, would a batch take this branch as it is? The answer is
+ * ship-batch.js's own `memberEligibility` applied to the SAME `_batchMember` report `colab ship
+ * --batch` reads — never a second list of serial classes. Null when ship-batch is not enabled (the
+ * stale-base text is today's), else `{ eligible, branch, why }` handed to `staleBaseDetail`.
+ */
+function staleBaseBatchFact(repoAbs, doc, trunk, target, branch, opts) {
+  const cfg = shipBatch.parseShipBatch(doc);
+  if (cfg.n <= 1) return null;
+  if (target !== trunk) return { eligible: false, branch, why: `its base is "${target}", not ${trunk}` };
+  const remote = git.remoteInfo(repoAbs).name || 'origin';
+  // #373 wiring: no workflow firing on a ship-batch/** push means the combined run can never arrive.
+  if (!shipBatch.wiring(workflowsFiringAt(repoAbs, `${remote}/${trunk}`, shipBatch.PROBE_REF)).wired) {
+    return { eligible: false, branch, why: 'no workflow in .github/workflows fires on a push to ship-batch/** — the combined run could never arrive; landing serially instead' };
+  }
+  const rep = shipDryJsonReport({
+    repo: repoAbs, branch, dry: true, json: true,
+    session: opts.session, sessionName: opts.sessionName,
+    ...(opts.handoff ? { handoff: opts.handoff } : {}),
+    ...(opts.refs ? { refs: opts.refs } : {}),
+  });
+  if (rep.error) return { eligible: false, branch, why: rep.error };
+  const report = rep.body;
+  if (report && report.handoff && !report.handoff.ok) return { eligible: false, branch, why: `Refusing --handoff: ${report.handoff.detail}` };
+  const refs = git.branchRefs(repoAbs, branch, remote);
+  if (!refs.remoteSha) return { eligible: false, branch, why: `not on ${remote} — push it first; its CI has never seen it` };
+  const files = branchChangedFiles(repoAbs, `${remote}/${trunk}`, refs.remoteSha);
+  const fc = forgeCi(repoAbs);
+  const ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch, policy: verifyingPolicy(repoAbs, branch) })
+    : git.ghRunForSha(repoAbs, branch, undefined, undefined, { verifying: verifyingPolicy(repoAbs, branch) }),
+  workflowsFiringAt(repoAbs, refs.remoteSha, branch).length > 0);
+  const el = shipBatch.memberEligibility(report, ciClass, {
+    trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')),
+  });
+  return { eligible: !!el.ok, branch, why: el.why };
+}
+
+/** #876: re-word a `stale-base` result with the batch fact, keeping verdict, class and ok untouched. */
+function applyStaleBaseBatch(repoAbs, doc, trunk, target, branch, opts, result) {
+  if (!result || result.verdict !== 'stale-base' || opts._batchMember) return result;
+  const batch = staleBaseBatchFact(repoAbs, doc, trunk, target, branch, opts);
+  if (!batch) return result;
+  return { ...result, detail: staleBase.staleBaseDetail({ ...result, branch, batch }) };
 }
 
 /** #682: the branch-head CI row's name (forge; on GitHub a finished-red head only, #691) — one spelling for the JSON and the prose table. */
@@ -15328,7 +15373,7 @@ function cmdShipDryJson(opts) {
   // #395: after the sync row — its fetch is what makes the base's tip current. A --batch member
   // read is exempt: the batch grades the COMBINED head (trunk + every member), which is exactly the
   // re-run this row demands of a serial land, so a member behind trunk is the ordinary case there.
-  const staleJson = shipStaleBaseCheck(repoAbs, gh, target, sess.branch);
+  const staleJson = applyStaleBaseBatch(repoAbs, doc, trunk, target, sess.branch, opts, shipStaleBaseCheck(repoAbs, gh, target, sess.branch));
   // #606: a docs-only branch needs no CI of its own — its row replaces the stale-base one, and the
   // secret check stands in for the suite's secret scan. Same producers as the prose path.
   const docsCiJson = shipDocsOnlyCi(repoAbs, doc, target, sess.branch);
@@ -16725,7 +16770,7 @@ function cmdShip(argv) {
 
   // #395: the branch's run must have been measured on a head that contains the base's CURRENT tip —
   // B0 below syncs locally and never re-runs CI, so this is the only place a stale verdict is caught.
-  const staleResult = shipStaleBaseCheck(repoAbs, gh, target, sess.branch);
+  const staleResult = applyStaleBaseBatch(repoAbs, doc, trunk, target, sess.branch, opts, shipStaleBaseCheck(repoAbs, gh, target, sess.branch));
   // #606: a docs-only branch needs no CI of its own — this row replaces the stale-base one (a red
   // run that exists still refuses), and the secret check stands in for the suite's secret scan.
   const docsCi = shipDocsOnlyCi(repoAbs, doc, target, sess.branch);

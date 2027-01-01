@@ -926,6 +926,17 @@ A branch lands only on its own green CI result, read at its own head commit — 
 classes, the bounded wait, the one re-run) is the CLI's:
 [`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#branch-ci--the-candidates-own-run-read-as-a-class-314).
 
+### A waiting branch takes trunk in only when it must (#876)
+
+**Trunk moving is not a reason to merge it into a waiting branch.** On a repo declaring
+`ship-batch: <N>` > 1, trunk is merged in only when the branch **conflicts** with trunk
+(once, when it is otherwise ready to land — not again while it waits on other work), it
+**needs** something that landed on trunk (including a fix for a red it inherited), or it must
+use the **serial door** (a class the batch refuses, or a batch of one that was declined —
+once, when it is first in line). Without `ship-batch`, nothing here changes: the serial door
+and #395 stay as they are. What a `stale-base` refusal says next:
+[`tools/docs/ci-gate.md`](tools/docs/ci-gate.md#branch-ci--the-candidates-own-run-read-as-a-class-314).
+
 ### Docs-only — no CI wait (#606)
 
 A change that touches only documentation does not wait for CI — an exception to
@@ -940,7 +951,8 @@ an implementer's work. Why: [ADR 539](docs/adr/539-who-may-touch-and-batch-landi
 
 **What stays the coordinator's — git mechanics, not new code.** Three are owner-ruled:
 
-1. **Sync** the base into a branch that has fallen behind it (`code-ship` B0).
+1. **Sync** the base into a branch that has fallen behind it (`code-ship` B0) — only when the
+   branch must take trunk in (*A waiting branch*, above); where a batch takes it, none is needed.
 2. **Regenerate a generated file** after taking one side of a conflict on it — the
    `generated:` globs and the built-in lockfiles, through the `pre-ship` hook.
 3. **Resolve a purely mechanical conflict** — one whose resolution keeps both sides' hunks

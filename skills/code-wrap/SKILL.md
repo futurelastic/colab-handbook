@@ -313,6 +313,10 @@ Full text: [a5-reading-the-class.md](a5-reading-the-class.md).
 **Do not merge. Do not open a PR. Do not push trunk.** Wait for an explicit human
 go-ahead ("OK, merge it") before anything in `code-ship` runs — clicking Start was not one.
 
+**Trunk moving is not a reason to merge it in:** on a `ship-batch` repo a batch takes a behind
+branch as it is; merge trunk into the branch only on a conflict, a need, or the serial door
+([`CONVENTIONS.md` §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+
 The seam between the two phases is where things get lost, so Phase A ends on an explicit checklist
 this skill **asserts** and [`code-ship`](../code-ship/SKILL.md) **verifies** independently, from
 git and GitHub, never by trusting this session's word for it:

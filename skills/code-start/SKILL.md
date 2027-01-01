@@ -587,7 +587,11 @@ git push origin --force-with-lease=refs/heads/claim/$N: "$(git commit-tree --no-
 **Cut from a freshly fetched `origin/<trunk>`, never from local trunk (#349).** Local trunk
 is a mirror that only fast-forwards, and nothing on a machine among several guarantees it was
 pulled; `origin/<trunk>` right after a fetch is the one ref that is. Staleness then costs rebase
-size at ship, never correctness. **Evidence:** the `branch: … (base origin/<base> @ <sha>)` line
+size at ship, never correctness. **Trunk moving later is not a reason to merge it in:** on a
+`ship-batch` repo a batch takes a behind branch as it is; merge trunk into the branch only on a
+conflict, a need, or the serial door
+([`CONVENTIONS.md` §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+**Evidence:** the `branch: … (base origin/<base> @ <sha>)` line
 `colab worktree new` prints — it fetches first and **refuses** rather than cut when the fetch
 fails (nothing is created), so that sha is origin's tip at the moment of the cut. On the
 plain-git fallback, compare against `git ls-remote origin <trunk>` yourself.
