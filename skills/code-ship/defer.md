@@ -30,8 +30,9 @@ inventing a stop condition.
   Why: [ADR 536](../../docs/adr/536-code-ship-defer-rationale.md).
   Land
   the first, record the order on both issues, then take the second through B0 against the
-  new `<base>`. A conflict *there* is B0's ordinary conflict path, not a reason to have
-  asked first.
+  new `<base>` — with a sync only when it must take trunk in; a batch takes it as it is
+  ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+  A conflict *there* is B0's ordinary conflict path, not a reason to have asked first.
 - **The blast radius is never just this one branch.** A finish-before-start gate reads a
   session holding an unfinished worktree as a reason to refuse *new* starts across the
   whole repo — one wrongly deferred branch can make a large share of a ready backlog

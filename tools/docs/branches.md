@@ -184,8 +184,10 @@ The rules: [CONVENTIONS.md §4, the landing contract](../../CONVENTIONS.md#4-bra
   and asks no grant of it (#726) — the other carried issues still need theirs, and a set left with none
   refuses. Closed after the hand-off is no
   exemption, and `--refs` never waives an open issue's claim or a migration grant. A
-  handed-off branch that fell behind its base is synced by the lander as usual, and the hand-off
-  still holds (#579): commits after the handed-off sha are accepted only when each is a pure
+  handed-off branch that fell behind its base is synced by the lander only when it must take
+  trunk in — a batch takes a behind branch as it is
+  ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)) —
+  and the hand-off still holds (#579): commits after the handed-off sha are accepted only when each is a pure
   base-sync merge — second parent already on the base, tree equal to git's own clean merge. Any
   other movement still needs a new hand-off. The hand-off comment is the last word on its head —
   edited or re-posted, never followed by a plain comment (#586): [`code-wrap`, *Hand off*](../../skills/code-wrap/SKILL.md#post-the-hand-off-comment--the-last-word-on-its-head-586).

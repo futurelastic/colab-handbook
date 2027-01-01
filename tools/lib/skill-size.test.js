@@ -39,7 +39,13 @@ const DESCRIPTION_MAX_BYTES = 400; // #799 — the front-matter trigger summary,
 const POLICY_WITHIN = 15; // lines after the frontmatter's closing `---`
 
 // skill name -> { lines, bytes, reason }. Empty is the goal; every entry says why.
-const OVERRIDES = {};
+const OVERRIDES = {
+  // #876: each core gains the one line the issue asks for — an implementer never merges trunk
+  // into a waiting branch just because trunk moved (CONVENTIONS.md §4, *A waiting branch*).
+  // Both skills sit exactly at their line limit; the line is procedure, not compressible splice.
+  "code-start": { lines: 704, reason: "#876: one line on taking trunk in only when a branch must" },
+  "code-wrap": { lines: 404, reason: "#876: one line on taking trunk in only when a branch must" },
+};
 
 const skills = fs.readdirSync(SKILLS, { withFileTypes: true })
   .filter((d) => d.isDirectory() && fs.existsSync(path.join(SKILLS, d.name, 'SKILL.md')))

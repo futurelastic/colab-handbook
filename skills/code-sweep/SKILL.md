@@ -36,8 +36,9 @@ to differ, the reference file holds the full rule.
 
 ## Principle — sequential, and most candidates do not need a ship
 
-**One at a time.** Every merge moves trunk, so the next candidate must sync against
-the *new* trunk (code-ship B0). Batching merges "to save time" produces exactly the
+**One at a time.** Every merge moves trunk, so the next candidate must be graded against
+the *new* trunk — a batch does that as it is, and only the serial door syncs (code-ship B0;
+`CONVENTIONS.md` §4, *A waiting branch*). Batching merges "to save time" produces exactly the
 generated-file conflicts B0 exists to prevent.
 The one exception is a batch that is **tested before it becomes trunk**: where
 `.github/project.yml` declares `ship-batch`, `colab ship --batch` lands up to N ready
@@ -213,15 +214,16 @@ For each candidate, in the order 4.0 set:
    `exposure` demands ([§7, *CI*](../../CONVENTIONS.md#ci--what-it-is-follows-the-units-shape-how-much-follows-exposure)).
    A `place-claim` or `landed trunk-direct` candidate never merges through here at
    all, so this step has nothing to re-check for those.
-2. Run **code-ship** for that candidate: B0 sync against the *current* trunk, harvest,
-   grade, merge, evidence, release, teardown. **Never run code-wrap here** — a candidate
+2. Run **code-ship** for that candidate: B0 sync against the *current* trunk only when it must
+   take trunk in (a batch takes a behind branch as it is — `CONVENTIONS.md` §4, *A waiting
+   branch*), harvest, grade, merge, evidence, release, teardown. **Never run code-wrap here** — a candidate
    reaches §4 only because §3 verified its hand-off, and one that does not verify was
    sent back instead (#409). An `orphan-shippable` candidate has no worktree; it goes
    straight to code-ship with `--branch <br>`, and code-ship's §0 is where a wrap that
    did not in fact happen gets caught. Re-run the dry run first if trunk moved since
    §3 sorted it.
-3. **Then** move to the next — and re-sort (§4.0) first. Trunk has moved: the next B0
-   must see that, a candidate that was merge-clean may not be any more, and one that was
+3. **Then** move to the next — and re-sort (§4.0) first. Trunk has moved: the next
+   candidate's B0 read must see that, a candidate that was merge-clean may not be any more, and one that was
    waiting on CI may have gone green in the meantime.
 
 When the list runs out, the run is not over: [§5.1](#51-re-derive-once-more-before-you-stop-329)

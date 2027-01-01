@@ -578,7 +578,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C2x.docs.15 | default |  | A zero-commit evidence-close has an empty diff and still needs `auto-trunk` or a human. | A zero-commit evidence-close has an empty diff, so it still needs `auto-trunk` or a human. | tools/docs/autonomy.md | #345 |
 | C2x.docs.16 | hard | tools/colab::function shipAutonomyGate | The docs-only exception relaxes the autonomy gate and only that gate; every other precondition is unchanged. | It relaxes the autonomy gate, and only that gate. | tools/docs/autonomy.md | #345 |
 | C2x.docs.17 | default |  | The autonomy row reads `docs-only (N files) — autonomy exception`; `--dry --json` adds `autonomyGate: { via, docsOnly }`. | reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. | tools/docs/autonomy.md | #345 |
-| C2x.docs.18 | default |  | A branch is measured again after B0 sync, before the squash. | A branch is measured again after B0 sync, before the squash | tools/docs/autonomy.md | #345 |
+| C2x.docs.18 | default |  | A branch is measured again after any B0 sync (a batch posts a behind branch with no sync), before the squash. | A branch is measured again after any B0 sync | tools/docs/autonomy.md | #345 #876 |
 | C2x.docs.19 | hard | tools/colab::NEVER tags, NEVER promotes ; templates/pre-push-guard::COLAB_PROMOTE | The docs-only exception grants nothing past the trunk merge; promotion and deploys stay human and a tag never comes from `colab ship`. | nothing past the trunk merge — promotion and deploys stay human | tools/docs/autonomy.md | #345 |
 | C2x.docs.20 | default |  | Nothing widens the docs-only allowlist: no field, flag or environment variable; widening is a handbook change. | No `project.yml` field, flag or environment variable can add | tools/docs/autonomy.md | #345 |
 
@@ -895,7 +895,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C4.bci.15 | default |  | A `red:infra` run is re-run once; an identical second failure goes to the ops lane, never merged past and never sent back. | an identical failure twice is the runner, not the branch — hand it to the ops lane. | tools/docs/ci-gate.md | — |
 | C4.bci.16 | default |  | A `red:finding` goes back to an implementer session as a class send-back, never merged past and never re-run. | back to an implementer session, **as a class** | tools/docs/ci-gate.md | — |
 | C4.bci.17 | hard | tools/colab::branch run contains current base (#395) | `colab ship` refuses a branch whose run head does not contain the base's current tip (`stale-base`). | A class read at a head that does not contain the base's current tip is | tools/docs/ci-gate.md | #395 |
-| C4.bci.18 | default |  | A stale-base class is cleared by syncing the base in, pushing and waiting on the new run (the same bound), then landing. | The next step is mechanical — sync the base in, push, wait on the new run | tools/docs/ci-gate.md | #395 |
+| C4.bci.18 | default |  | A stale-base class is cleared by syncing the base in, pushing and waiting on the new run (the same bound), then landing — except where a batch takes the branch as it is: then run `colab ship --batch` with no sync. | it is mechanical: sync the base in, push, wait on the new run (the same bound) | tools/docs/ci-gate.md | #395 #876 |
 | C4.bci.43 | hard | tools/colab::githubBranchHeadRedVerdict | On GitHub, `colab ship` refuses a branch whose head's run finished red (completed, not success, cancelled or skipped), human-gated. | run finished red refuses (#691) | tools/docs/ci-gate.md | #691 |
 | C4.bci.44 | hard | tools/colab::expectedWorkflowsAt ; tools/lib/stale-base.js::has no run of | `colab ship` and `colab ci-wait --sha --branch` hold a branch head where a workflow whose definition fires on that branch's push has no run: the runs that exist never stand in for it (pending; ci-wait ends NO_RUN). | The runs that exist never stand in for one that is missing (#723). | tools/docs/ci-gate.md | #723 |
 | C4.bci.19 | default |  | Skipping the re-run on a stale base is allowed only on a measurement, never on a guess. | ever allowed on a measurement, never on a guess | tools/docs/ci-gate.md | #395 |
@@ -943,7 +943,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | id | class | gate | rule | key | dest | source |
 |---|---|---|---|---|---|---|
 | C4.touch.01 | default |  | The coordinator (ship or sweep session) never edits, commits, wraps or gates an implementer's work. | never edits, commits, wraps or gates | CONVENTIONS.md | #409 |
-| C4.touch.02 | default |  | The coordinator syncs the base into a branch that has fallen behind it (`code-ship` B0). | Sync the base into a branch that has fallen behind it | CONVENTIONS.md | #409 |
+| C4.touch.02 | default |  | The coordinator syncs the base into a branch that has fallen behind it (`code-ship` B0), only when the branch must take trunk in — where a batch takes it, none is needed. | Sync the base into a branch that has fallen behind it | CONVENTIONS.md | #409 #876 |
 | C4.touch.03 | default |  | The coordinator regenerates a generated file after taking one side of a conflict on it. | Regenerate a generated file after taking one side | CONVENTIONS.md | #409 |
 | C4.touch.04 | default |  | The coordinator resolves a purely mechanical conflict only (keeps both sides' hunks, adds no line, picks no winner). | Resolve a purely mechanical conflict | CONVENTIONS.md | #409 |
 | C4.touch.05 | default |  | The coordinator may also push a wrapped head unchanged, re-run an infra-class red once, cure-merge, open the red-trunk-fix PR and re-take a released claim. | push a wrapped head unchanged, re-run an | CONVENTIONS.md | #409 |
@@ -979,6 +979,12 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 | C4.batch.23 | default |  | A parent that is red, gone or rebuilt, or a trunk moved any other way, deletes the chained child (its run cancelled) and declines it. | deletes the child (its run cancelled) and declines it | tools/docs/ci-gate.md | #605 |
 | C4.batch.24 | default |  | Every batch of a chain rooted at trunk's tip holds the lane, as one batch does. | trunk's tip holds the lane, as one batch does | tools/docs/ci-gate.md | #605 |
 | C4.batch.25 | default |  | A tested batch is kept (merged `--no-ff`, not rebuilt) when trunk moved past its base but gained only docs-only paths, its combined run is green, and it merges onto the new tip leaving a tree differing only in those docs paths; an in-flight run keeps it waiting, a kept root's chained child waits on it and then lands the same way, and any failed git read, non-doc path or conflict rebuilds. | When trunk's tip moved since the batch's base but every path it gained is docs-only | tools/docs/ci-gate.md | #830 |
+
+### A waiting branch takes trunk in only when it must (#876)
+
+| id | class | gate | rule | key | dest | source |
+|---|---|---|---|---|---|---|
+| C4.wait.01 | default |  | On a repo with `ship-batch` > 1, trunk is merged into a waiting branch only when it conflicts with trunk, needs something that landed on trunk, or must use the serial door; trunk moving alone is not a reason. | Trunk moving is not a reason to merge it into a waiting branch. | CONVENTIONS.md | #876 |
 
 ### Is a shipped half actually shippable? — the mechanical gate is not the judgement call (#263)
 

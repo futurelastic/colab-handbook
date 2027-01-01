@@ -97,13 +97,16 @@ order of same-file siblings is mechanical, never a human gate. A recorded defer 
 precondition, what clears it, and a re-measure trigger; a landed gate fix re-measures every park.
 Full text: [defer.md](defer.md).
 
-## B0. Is there still cargo? Then sync `<base>` into the branch
+## B0. Is there still cargo? Sync `<base>` in only when it must
 
 **Rule:** know `<base>` (trunk, or the recorded `integration:` line). Grep `<base>` for
 `close[sd]?|fix(e[sd])?|resolve[sd]? #N` per carried issue — shipped already ⇒ no grade, no
 merge, go to B2b–B4. `colab landed --worktree <name>`: `cargo`/`unknown` ⇒ continue;
 `landed` ⇒ B2b–B4; zero commits ⇒ `colab ship` evidence-close; a trunk-direct unit ⇒
-`colab ship --direct`. Then `git merge origin/<base>`, check `git diff --name-only
+`colab ship --direct`. **Trunk moving is not a reason to merge it in:** on a `ship-batch` repo
+trunk is merged in only on a conflict, a need, or the serial door — otherwise a batch takes
+the branch as it is ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+When it must take `<base>` in: `git merge origin/<base>`, check `git diff --name-only
 --diff-filter=U`: generated file ⇒ trunk's side and regen; purely mechanical (a retired shared
 file ⇒ trunk's side; an append-only ledger ⇒ the union) ⇒ resolve; needs judgement ⇒ `git merge
 --abort` and send back. Merge only `<base>`, never a sibling's branch.
@@ -115,7 +118,9 @@ Full text: [b0-sync.md](b0-sync.md).
 ### Batch landing — several ready candidates, one combined run (#373)
 
 **Rule:** only where `project.yml` declares `ship-batch: <N>` > 1. Each member passes §0–B1c on
-its own; then `colab ship --batch <b1>[,<b2>,…]` replaces B0's sync and B1a's post-sync re-run —
+its own, except B0's sync: a member behind trunk is not synced — the batch takes it as it is
+([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
+Then `colab ship --batch <b1>[,<b2>,…]` replaces B0's sync and B1a's post-sync re-run —
 a lone ready candidate too: a batch of one is valid (#562).
 Exit `3` paused (bounded wait, same command again) · `0` landed (go to B2b) · `4` declined,
 ship serially. A red trunk declines a batch outright.
@@ -147,7 +152,8 @@ Read when `<base>` is red: [b1-red-trunk.md](b1-red-trunk.md).
 `colab ci-wait --sha "$BHEAD" --branch <branch>` (deadline = the repo's measured CI bound, #559), then defer; `none` that cannot
 arrive ⇒ proceed, and B2a reads trunk after the merge; `red:infra` ⇒ one re-run, twice ⇒ ops
 lane; `red:finding` ⇒ send back. `colab ci-wait` is the only way to wait for CI. A green class
-on a head lacking `<base>`'s tip is `stale-base`: sync, push, re-read.
+on a head lacking `<base>`'s tip is `stale-base`: `colab ship --batch <b>` where a batch takes
+it as it is, else sync, push, re-read.
 **Stop:** `ci-wait` exit 4 (`RATE_LIMITED`) stops the pass; a capped wait ends this
 candidate's turn as a defer.
 Full text, with the exit-code table and the infra-vs-finding test: [b1a-branch-ci.md](b1a-branch-ci.md).

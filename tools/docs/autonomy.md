@@ -31,7 +31,9 @@ reads `docs-only (N files) — autonomy exception` in place of `auto-trunk`. `--
 `autonomyGate: { via, docsOnly }`, with `via` one of `"auto-trunk"`, `"docs-only"`, `"tuning"`
 (the tuning-only class, below), `"human"` (the human door, below) or `null`.
 A refusal keeps the existing message and adds one line naming why the change is not docs-only.
-A branch is measured **again after B0 sync**, before the squash, so a `pre-ship` hook that
+A branch is measured **again after any B0 sync** — on a `ship-batch` repo a batch takes a behind
+branch as it is, with no sync ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)) —
+before the squash, so a `pre-ship` hook that
 regenerated a file cannot carry code in behind the first verdict. The pre-push guard needs no
 change: the push still carries `COLAB_SHIP=1` because ship ran its own preconditions. It grants
 nothing past the trunk merge — promotion and deploys stay human, and a tag follows
@@ -52,7 +54,8 @@ widens the second — content images an adopter declares — and never this exce
   on fresh trunk as `chore/tune-<key>`, touching no checkout. The evidence is the commit body.
 - **`colab ship` computes the class from the diff**, never asserted, and like docs-only it opens the
   autonomy gate without `auto-trunk`. It needs no issue and no `Closes #N`. Every other precondition
-  still applies (trunk CI, branch CI class, conflicts), and it is re-measured after B0 sync.
+  still applies (trunk CI, branch CI class, conflicts), and it is re-measured before the squash,
+  after any B0 sync.
 
 ## Human door — what it changes, and what it does not
 

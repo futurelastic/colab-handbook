@@ -2126,3 +2126,63 @@ test('#875: --onto refuses a parent batch that edits .github/workflows/**', () =
   assert.match(r.err, /build on main instead \(drop --onto\)/);
   assert.deepStrictEqual(fx.batchRefs(), [P], 'nothing pushed');
 });
+
+// --- #876: a waiting branch is not told to merge trunk in when a batch would take it ------------
+
+const staleRow = (body) => body.checks.find((c) => /branch run contains current base/.test(c.name));
+const moveTrunk = (fx) => {
+  fs.writeFileSync(path.join(fx.work, 'landed-elsewhere.txt'), 'x\n');
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', 'feat: another branch landed');
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+};
+
+test('#876: ship-batch: 3 — a green branch behind trunk is told to run --batch, never to merge', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11');
+  moveTrunk(fx);
+
+  const r = colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const s = staleRow(body);
+  assert.ok(s, JSON.stringify(body.checks.map((c) => c.name)));
+  assert.strictEqual(s.ok, false);
+  assert.strictEqual(s.verdict, 'stale-base');
+  assert.strictEqual(s.class, 'self-clearing', 'verdict and class are unchanged');
+  assert.match(s.detail, /colab ship --batch fix\/a-11/);
+  assert.doesNotMatch(s.detail, /Sync main into the branch|merge main|\(B0\)/i, s.detail);
+  assert.match(s.detail, /1 commit\(s\) now on main/);
+  assert.strictEqual(body.ok, false);
+
+  // The prose path (and the real ship that reads it) carries the same instruction.
+  const p = colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work, '--dry']);
+  assert.match(p.out, /colab ship --batch fix\/a-11/);
+});
+
+test('#876: a serial-only branch keeps today\'s B0 instruction and names the class', () => {
+  const fx = fixture();
+  member(fx, 'fix/red-12');
+  moveTrunk(fx);
+  fx.setStatus('fix/red-12', 'completed failure 1');
+
+  const r = colab(fx, ['ship', '--branch', 'fix/red-12', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const s = staleRow(body);
+  assert.strictEqual(s.verdict, 'stale-base');
+  assert.match(s.detail, /Sync main into the branch \(B0\)/);
+  assert.match(s.detail, /A batch does not take it \(.+\)/);
+  assert.doesNotMatch(s.detail, /colab ship --batch fix\/red-12/);
+});
+
+test('#876: a real serial ship of a head without trunk\'s tip still refuses (#395 is not weakened)', () => {
+  const fx = fixture();
+  member(fx, 'fix/a-11');
+  moveTrunk(fx);
+  const T = fx.originSha('main');
+
+  const r = colab(fx, ['ship', '--branch', 'fix/a-11', '--repo', fx.work]);
+  assert.notStrictEqual(r.code, 0, r.out + r.err);
+  assert.strictEqual(fx.originSha('main'), T, 'nothing pushed to trunk');
+  // It still names the command that would land it through a batch.
+  assert.match(r.out + r.err, /colab ship --batch fix\/a-11/);
+});
