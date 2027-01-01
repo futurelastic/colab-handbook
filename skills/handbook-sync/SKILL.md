@@ -133,13 +133,10 @@ it, never a substitute. The front-matter `description:` is now a ≤400-byte tri
 - **Partial adoption is normal** — probe each §9 step and resume; leave existing branches alone.
 - **Runner preflight:** a private repo under a personal account needs a registered, online
   self-hosted runner before `colab template` stamps `ubuntu-latest`; if none, stop and ask.
-- **Red CI after adoption:** `steps: 0` + empty `runner_name` + seconds-long run = no runner was
-  assigned; check that before reading logs.
+- **Red CI after adoption:** `steps: 0` + empty `runner_name` + seconds-long run = no runner was assigned; check that before reading logs.
 - **`exposure: released`:** the release rung (§6) is wired in the same pass; the route and the
   disarmed deploy template are proposals, the first final is the operator's.
-- **Day-one CI (#880):** copy both lanes and walk [templates/README *Fast CI from day one*](../../templates/README.md#fast-ci-from-day-one-880)
-  in step 6 — name the heavy template beside the light copy, propose `ship-batch` where
-  `auto-trunk` is granted, and record each line on the Issue as done or not done, with why.
+- **Day-one CI (#880):** in step 6, copy both lanes, walk [templates/README *Fast CI from day one*](../../templates/README.md#fast-ci-from-day-one-880), propose `ship-batch` under `auto-trunk`, and record each checklist line done or why not on the Issue.
 - **Registration is the step that gets skipped** — run `colab register`.
 - **A `docs/` with 3+ root entries and no index:** offer `templates/docs-README.md` (step 10, #686) —
   an offer the maintainer accepts; it moves no existing file.
