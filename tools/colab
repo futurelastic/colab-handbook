@@ -18101,6 +18101,24 @@ function cmdShipBatch(opts) {
   // #801: judge the same run set ci-wait does (#503) — a workflow outside ship-gate-workflows or a
   // non-verifying trigger is set aside, and the #567 lost-push rescue counts for the ref's own branch.
   const batchRead = (ref) => ({ verifying: verifyingPolicy(repoAbs, ref) });
+  // #875: did a range touch .github/workflows/**? null when the diff could not be read (fail open
+  // only where the caller asks — the batch member eligibility treats an unreadable range as 'no').
+  const editsWorkflowsInDiff = (from, to) => {
+    const d = git.git(['diff', '--name-only', `${from}..${to}`], repoAbs);
+    if (!d.ok) return null;
+    return d.stdout.split('\n').filter(Boolean).some((f) => f.startsWith('.github/workflows/'));
+  };
+  // #875: workflow definitions that fire on a ship-batch/** push at `sha` AND were added by the edit
+  // (files in `addedFiles`) — the ones expected to have run before the batch is green. The policy
+  // (#503), branch filter and unreadable tree are expectedWorkflowsAs' call: an ignored workflow or
+  // one not read never invents a hold.
+  const addedExpectedAt = (sha, addedFiles) => {
+    if (!addedFiles || !addedFiles.length) return [];
+    const exp = expectedWorkflowsAt(repoAbs, sha, shipBatch.PROBE_REF);
+    if (!exp || !Array.isArray(exp.expected)) return [];
+    const added = new Set(addedFiles.map((f) => `.github/workflows/${f}`));
+    return exp.expected.filter((e) => added.has(e.path));
+  };
   const trunk = resolveTrunk(repoAbs, doc);
   if (!trunk) throw new UserError('Could not determine trunk branch (set project.yml trunk:)');
   // #591: a member built on another machine names its hand-off inline — `<branch>@<hand-off-ref>` (#740);
@@ -18119,7 +18137,7 @@ function cmdShipBatch(opts) {
   const serial = (why, list = members) => {
     J.step = J.step && J.step !== 'build' ? J.step : 'serial';
     J.reason = why;
-    if (!J.members || !J.members.length) J.members = list.map((b) => ({ branch: b, sha: null, eligible: null, inBatch: false, why }));
+    if (!J.members || !J.members.length) J.members = list.map((b) => ({ branch: b, sha: null, eligible: null, inBatch: false, aloneOnly: false, why }));
     print(`✗ ship-batch: ${why}`);
     print(shipBatch.serialLine(list, serialRefs));
     return 4;
@@ -18454,6 +18472,16 @@ function cmdShipBatch(opts) {
       if (!child && pc.depth >= shipBatch.MAX_CHAIN_DEPTH) {
         throw new UserError(`--onto ${want}: it is already ${pc.depth} deep from ${trunk}'s tip — a chain is at most ${shipBatch.MAX_CHAIN_DEPTH} batches (#605); wait for its root to land`);
       }
+      // #875: a workflow-editing batch is never a chain parent — a child built on its head would be
+      // graded by the edited workflows before they reach trunk. Refuse rather than build it.
+      if (!git.git(['cat-file', '-e', `${p.sha}^{commit}`], repoAbs).ok) git.git(['fetch', '-q', remote, `refs/heads/${want}`], repoAbs);
+      const pEdit = editsWorkflowsInDiff(trunkNow, p.sha);
+      if (pEdit === null) {
+        throw new UserError(`--onto ${want}: could not read its diff to tell whether it edits .github/workflows/** — build on ${trunk} instead (drop --onto) (#875)`);
+      }
+      if (pEdit) {
+        throw new UserError(`--onto ${want}: it edits .github/workflows/** — a child batch built on it would be graded by workflows that have not reached ${trunk}; build on ${trunk} instead (drop --onto) (#875)`);
+      }
       base = p.sha;
       // #830: a kept parent is not rooted (trunk moved past it), but the chain is intact — its run
       // stands, and the child waits on it (never declined/deleted) exactly as it would for a rooted one.
@@ -18523,7 +18551,31 @@ function cmdShipBatch(opts) {
       }
     }
   }
-  let verdict = existing && existing.matches ? shipBatch.combinedVerdict(batchRunsAt(repoAbs, existing.ref, existing.sha), batchRead(existing.ref)) : null;
+  // #875: a staged batch that edits .github/workflows/** is re-checked here: the same workflow files
+  // must fire on a ship-batch/** push at its head as at trunk's tip (an edit that removes a check is
+  // declined before it lands), and a workflow only the edit adds must have a run of its own.
+  const stagedEdit = existing && existing.matches ? editsWorkflowsInDiff(base, existing.sha) === true : false;
+  let stagedGate = null;
+  if (stagedEdit) {
+    stagedGate = shipBatch.workflowEditGate({
+      trunkFires: workflowsFiringAt(repoAbs, trunkNow, shipBatch.PROBE_REF),
+      headFires: workflowsFiringAt(repoAbs, existing.sha, shipBatch.PROBE_REF),
+    });
+    if (!stagedGate.ok) {
+      const why = `the workflow edit removes ${stagedGate.missing.join(', ')} from a push to ship-batch/** (it fires at ${trunk}'s tip ${shortSha(trunkNow)}) — a check would be lost; nothing landed (#875)`;
+      print(`✗ ship-batch: ${why}`);
+      J.step = 'serial'; J.reason = why;
+      deleteRef(existing.ref, existing.sha);
+      if (existing) J.members = existing.members.map((m) => ({ branch: m.branch, sha: m.sha, eligible: true, inBatch: false, aloneOnly: false, why }));
+      print(shipBatch.serialLine(existing.members.map((m) => m.branch), serialRefs));
+      return 4;
+    }
+  }
+  const expectedAdded = stagedEdit && stagedGate ? addedExpectedAt(existing.sha, stagedGate.added) : [];
+  let verdict = existing && existing.matches
+    ? shipBatch.combinedVerdict(batchRunsAt(repoAbs, existing.ref, existing.sha),
+      { ...batchRead(existing.ref), ...(expectedAdded.length ? { expected: expectedAdded } : {}) })
+    : null;
   // #610: integration-profile: gated — a wave lands only on a green heavy run at its head too. The
   // heavy verdict joins the combined one (integration-profile.js waveVerdict), so a heavy red takes
   // the same re-run / split path a light red does, and the split walks toward the culprit.
