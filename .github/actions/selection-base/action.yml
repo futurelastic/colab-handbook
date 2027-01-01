@@ -1,0 +1,49 @@
+# selection-base (#886) — the commit a path selection compares with, computed once per job.
+#
+# Reads the repository's own workflow runs through `gh api` and prints its findings as outputs and
+# in the step summary. Every unreadable or unknown case returns `kind: all` (run everything); the
+# step always succeeds, so a refusal can only make a run larger, never fail it.
+name: selection-base
+description: Find the newest green commit to compare a path selection with, or the merge base with trunk, or run everything.
+inputs:
+  jobs:
+    description: >-
+      Newline-separated job names that must each have concluded `success` for a commit to be green
+      (names contain commas, so one per line). Every shard of a job is listed.
+    required: false
+    default: ''
+  run-all:
+    description: '`true` forces a full run (`kind: all`) — pass it on trunk refs and batch landings.'
+    required: false
+    default: 'false'
+  selector-paths:
+    description: >-
+      Whitespace-separated `case` globs (`*` matches `/`) naming the files that define the selector;
+      a change touching one invalidates a green base.
+    required: false
+    default: ''
+outputs:
+  kind:
+    description: '`green`, `merge-base` or `all`.'
+    value: ${{ steps.base.outputs.kind }}
+  base:
+    description: The commit to compare with — empty for `all`.
+    value: ${{ steps.base.outputs.base }}
+  files-path:
+    description: A file under `$RUNNER_TEMP` holding the changed paths since `base`, one per line — empty for `all`.
+    value: ${{ steps.base.outputs.files-path }}
+  reason:
+    description: One line saying which kind was chosen and why.
+    value: ${{ steps.base.outputs.reason }}
+runs:
+  using: composite
+  steps:
+    - name: Find the selection base
+      id: base
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        COLAB_BASE_JOBS: ${{ inputs.jobs }}
+        COLAB_BASE_RUN_ALL: ${{ inputs.run-all }}
+        COLAB_BASE_SELECTOR_PATHS: ${{ inputs.selector-paths }}
+      run: bash "$GITHUB_ACTION_PATH/base.sh"

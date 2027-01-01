@@ -20,6 +20,7 @@ sh -n install.sh
 for f in .githooks/install.sh templates/pre-commit-identity templates/pre-commit-dispatch templates/pre-commit-instruction-files \
          .githooks/pre-commit .githooks/pre-commit.d/* templates/dev-setup/*/*; do sh -n "$f"; done
 bash -n .github/actions/artifact-store/lib/artifact-store.sh
+bash -n .github/actions/selection-base/base.sh
 bash .github/actions/artifact-store/test/roundtrip.sh     # hermetic, through the fake client (#601)
 bash -n .github/actions/artifact-store/test/garage.sh
 # object/ runs under Windows PowerShell 5.1, which reads a .ps1 with no BOM in the ANSI code page:

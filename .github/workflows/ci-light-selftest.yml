@@ -30,8 +30,11 @@ jobs:
       trunk-branches: '["main"]'
       toolchain: node
       install: "" # no dependencies here
+      # #886: selector-paths makes the reusable workflow compute a selection base (the inline copy
+      # runs live). The report keeps the suite job unmarked, as staging-proof expects.
+      selector-paths: tools/lib/template-trunk.js
       quick: node --check tools/colab && node tools/colab --help >/dev/null
-      full: node --test tools/lib/template-trunk.test.js
+      full: node --test tools/lib/template-trunk.test.js && echo selected=false >> "$GITHUB_OUTPUT"
 
   # #734: the staged start, proven on THIS run's own jobs. On a branch push the full job that ran must have
   # started at or after `quick` completed — so a cancel landing during `quick` precedes every full start, and
@@ -84,3 +87,65 @@ jobs:
           fi
           echo "Staged: quick completed $qdone, full started $fstart — a cancel during quick starts no full job (#734)."
           echo "Staged start: quick completed \`$qdone\`, full started \`$fstart\` (#734)." >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  # #886: exercise the selection-base action live on every run of this workflow. On trunk (and on a
+  # dispatch, where there is no push history to prove) it must run everything; on a branch push it
+  # must reach green or merge-base, or all only with a reason that names a full-run cause.
+  selection-base-proof:
+    name: Selection base proof
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - name: Compute this job's selection base
+        id: base
+        uses: ./.github/actions/selection-base
+        with:
+          jobs: Selection base proof
+      - name: The base is all on trunk, green or merge-base on a branch
+        env:
+          KIND: ${{ steps.base.outputs.kind }}
+          REASON: ${{ steps.base.outputs.reason }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -uo pipefail
+          if [ "$REF" = refs/heads/main ]; then
+            if [ "$KIND" != all ]; then
+              echo "::error::Expected kind=all on trunk, got '$KIND' ($REASON)."
+              exit 1
+            fi
+            echo "Trunk: selection base kind=all — $REASON"
+            exit 0
+          fi
+          if [ "$EVENT" != push ]; then
+            echo "Event $EVENT: selection base kind=$KIND — $REASON"
+            exit 0
+          fi
+          case "$KIND" in
+            green|merge-base)
+              echo "Branch: selection base kind=$KIND — $REASON"
+              ;;
+            all)
+              # A branch push may run everything only when the script names a full-run cause:
+              # an unreadable API answer, a missing trunk, an empty or 300-path diff, and so on.
+              case "$REASON" in
+                *"could not"*|*"no readable"*|*"no merge base"*|*"declares no trunk"*|*"no files"*|*"300"*|*"not a commit"*|*"not installed"*|*"not set"*|*"not a branch"*)
+                  echo "Branch: selection base kind=all — $REASON"
+                  ;;
+                *)
+                  echo "::error::Expected kind=green or merge-base on a branch push, got kind=all for an unnamed cause: $REASON"
+                  exit 1
+                  ;;
+              esac
+              ;;
+            *)
+              echo "::error::Unexpected selection base kind '$KIND' — $REASON."
+              exit 1
+              ;;
+          esac

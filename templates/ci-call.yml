@@ -100,23 +100,37 @@ jobs:
   changes:
     name: Which browser jobs does this push touch?
     runs-on: ubuntu-latest # EDIT: self-hosted → the quick class (CONVENTIONS.md §7, "Runner classes").
-    timeout-minutes: 5 # one compare call; a hung one must not hold the slot.
+    timeout-minutes: 5 # two base lookups + a local match; a hung one must not hold the slot.
     permissions:
+      actions: read
       contents: read
+    env:
+      # EDIT: the same refs as `concurrency` above — `colab template` writes both (#526).
+      IS_TRUNK: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
     outputs:
       browser: ${{ steps.filter.outputs.browser }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
-      - name: Compare with trunk
+      # #886: each heavy class compares with the newest commit where that class last passed
+      # (a green base), else the merge base with trunk; IS_TRUNK makes the action return `all`.
+      # EDIT: `jobs:` must name the adopter's job for the class — every shard listed, one per line
+      # when there are several. A name that matches nothing falls back to the merge base.
+      - name: Browser tests selection base
+        id: browser-base
+        uses: futurelastic/colab-handbook/.github/actions/selection-base@HANDBOOK_TAG
+        with:
+          jobs: Browser tests
+          run-all: ${{ env.IS_TRUNK }}
+      - name: E2E tests selection base
+        id: e2e-base
+        uses: futurelastic/colab-handbook/.github/actions/selection-base@HANDBOOK_TAG
+        with:
+          jobs: E2E tests
+          run-all: ${{ env.IS_TRUNK }}
+      - name: Filter paths against the selection base
         id: filter
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-          # EDIT: the same refs as `concurrency` above — `colab template` writes both (#526).
-          IS_TRUNK: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
-          # EDIT: this repo's trunk — the branch a push is compared with. `colab template` writes it (#526).
-          TRUNK: dev
+          # #886: the action selected the files; these globs only match them.
           # EDIT: globs per class, whitespace-separated. Browser = a change a browser test can see.
           BROWSER_PATHS: |
             .github/workflows/ci.yml
@@ -157,42 +171,55 @@ jobs:
             pyproject.toml
             composer.json
             composer.lock
+          BROWSER_KIND: ${{ steps.browser-base.outputs.kind }}
+          BROWSER_FILES: ${{ steps.browser-base.outputs.files-path }}
+          E2E_KIND: ${{ steps.e2e-base.outputs.kind }}
+          E2E_FILES: ${{ steps.e2e-base.outputs.files-path }}
         run: |
           set -uo pipefail
-          all() {
-            printf 'browser=true\ne2e=true\n' >> "$GITHUB_OUTPUT"
-            echo "::notice title=path-filter::$1 — every browser/e2e job runs"
-            echo "Path filter: $1 — every browser/e2e job runs." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          }
-          [ "$IS_TRUNK" != true ] || all "trunk ref"
-          # Added, modified, renamed (both names) and removed files since the merge base with trunk.
-          # The compare API returns at most 300 files, all on page 1 (`--paginate` would page the COMMITS, not
-          # the files), and cuts a longer diff without an error — so 300 paths or more is "cannot be read in
-          # full". `per_page=1` keeps the commit list, which this step does not read, to one entry.
-          if ! files="$(gh api "repos/$REPO/compare/$TRUNK...$SHA?per_page=1" \
-                          --jq '.files[] | .filename, (.previous_filename // empty)' 2>/dev/null)"; then
-            all "the diff against $TRUNK could not be read"
-          fi
-          [ "$(printf '%s\n' "$files" | grep -c .)" -lt 300 ] || all "the diff has 300 paths or more, more than the compare API returns"
-          matches() {
-            local f p
+          # #886: match one class's globs against the list selection-base wrote. kind=all means
+          # every job of the class runs (trunk refs); an unknown kind or an unreadable list is that
+          # flag true too — every unreadable case runs more tests, never fewer.
+          class_flag=false
+          match_class() { # <label> <kind> <files-path> <globs>
+            local label="$1" kind="$2" file="$3" globs="$4" f p
+            class_flag=false
+            case "$kind" in
+              all)
+                class_flag=true
+                return
+                ;;
+              green|merge-base)
+                if [ -z "$file" ] || [ ! -r "$file" ]; then
+                  echo "::notice title=path-filter::$label: the changed-file list could not be read — every $label job runs"
+                  echo "Path filter: $label changed-file list could not be read — every $label job runs." >> "$GITHUB_STEP_SUMMARY"
+                  class_flag=true
+                  return
+                fi
+                ;;
+              *)
+                echo "::notice title=path-filter::$label: selection base kind '${kind:-empty}' cannot select — every $label job runs"
+                echo "Path filter: $label selection base kind '${kind:-empty}' cannot select — every $label job runs." >> "$GITHUB_STEP_SUMMARY"
+                class_flag=true
+                return
+                ;;
+            esac
             set -f # a glob in the list is a pattern for `case`, never expanded against the runner's files
             while IFS= read -r f; do
               [ -n "$f" ] || continue
-              for p in $1; do
+              for p in $globs; do
                 # shellcheck disable=SC2254
-                case "$f" in $p) set +f; return 0 ;; esac
+                case "$f" in $p) set +f; class_flag=true; return ;; esac
               done
-            done <<< "$files"
+            done < "$file"
             set +f
-            return 1
           }
-          matches "$BROWSER_PATHS" && browser=true || browser=false
-          matches "$E2E_PATHS" && e2e=true || e2e=false
+          match_class browser "$BROWSER_KIND" "$BROWSER_FILES" "$BROWSER_PATHS"
+          browser="$class_flag"
+          match_class e2e "$E2E_KIND" "$E2E_FILES" "$E2E_PATHS"
+          e2e="$class_flag"
           printf 'browser=%s\ne2e=%s\n' "$browser" "$e2e" >> "$GITHUB_OUTPUT"
-          echo "Path filter vs $TRUNK: browser=$browser e2e=$e2e ($(printf '%s\n' "$files" | grep -c .) paths)." >> "$GITHUB_STEP_SUMMARY"
-
+          echo "Path filter: browser=$browser e2e=$e2e (selection bases: browser=${BROWSER_KIND:-empty}, e2e=${E2E_KIND:-empty})." >> "$GITHUB_STEP_SUMMARY"
   # A browser / e2e job of your own, filtered. Ungated on purpose: it runs where its flag is set —
   # always on a trunk ref — and uses nothing from the build, so it needs `changes` alone, never
   # `ci`: a red build may occupy a browser runner, but the path filter keeps that rare. Name each
