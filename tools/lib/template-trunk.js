@@ -112,25 +112,50 @@ function pinHandbookTag(text, version) {
 }
 
 /**
+ * #886: every handbook path a template body names at `@HANDBOOK_TAG`, in order, on non-comment lines.
+ * An action directory has no extension and is checked as `<dir>/action.yml`.
+ */
+function handbookPaths(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    if (/^\s*#/.test(line)) continue;
+    const re = /futurelastic\/colab-handbook\/([^\s@"'#]+)@HANDBOOK_TAG/g;
+    let m;
+    while ((m = re.exec(line))) {
+      const p = m[1];
+      const need = /\.[^./]+$/.test(p) ? p : `${p}/action.yml`;
+      if (!out.includes(need)) out.push(need);
+    }
+  }
+  return out;
+}
+
+/**
  * #724: the template body a copy stamped `version` gets. A ci-light caller pinned at a release that does
- * not carry .github/workflows/ci-light.yml cannot run — and `version` is the latest FINAL (#334), which can
- * trail the working tree that holds the caller (a candidate carries ci-light.yml, the final not yet). Then
- * the copy is that release's OWN template, so "copied from X" and "runs at X" stay one fact; once a release
- * carries the reusable workflow, the same command writes the caller and `colab update` moves a pristine
- * copy onto it.
+ * not carry everything it names cannot run — and `version` is the latest FINAL (#334), which can trail
+ * the working tree that holds the caller. Then the copy is that release's OWN template if the release
+ * carries everything that template names (it may be a caller itself), so "copied from X" and "runs at X"
+ * stay one fact; once a release carries every path, the same command writes the working template and
+ * `colab update` moves a pristine copy onto it.
  *
  * opts: { raw: the working tree's template, rel: its path under templates/, version, hasGit,
  *         carries(version, path) -> bool, show(version, path) -> text | null }.
- * Returns { body, fallback?: <version>, unrunnable?: <version> } — unrunnable when that release has no
- * such template (templates/ci-call.yml before #721) or its own is also a caller.
+ * Returns { body, fallback?: <version>, unrunnable?: <version>, missing?: [path] } — missing names
+ * the paths the release does not carry. Non-caller templates keep the early return: out of scope.
  */
 function templateBodyAt({ raw, rel, version, hasGit, carries, show }) {
-  const { isCiLightCaller, REUSABLE_PATH } = require('./gate-drift');
+  const { isCiLightCaller } = require('./gate-drift');
   if (!isCiLightCaller(raw) || !version || version === 'v0' || !hasGit) return { body: raw };
-  if (carries(version, REUSABLE_PATH)) return { body: raw };
+  const rawMissing = handbookPaths(raw).filter((p) => !carries(version, p));
+  if (!rawMissing.length) return { body: raw };
   const old = show(version, `templates/${rel}`);
-  if (old && !isCiLightCaller(old)) return { body: old, fallback: version };
-  return { body: raw, unrunnable: version };
+  if (old) {
+    // #886: the release's own template may also be a caller — recompute its own need, never return early.
+    const oldMissing = handbookPaths(old).filter((p) => !carries(version, p));
+    if (!oldMissing.length) return { body: old, fallback: version, missing: rawMissing };
+    return { body: raw, unrunnable: version, missing: [...new Set([...rawMissing, ...oldMissing])] };
+  }
+  return { body: raw, unrunnable: version, missing: rawMissing };
 }
 
-module.exports = { TEMPLATE_REFS, HANDBOOK_TAG, protectedRefs, substituteTrunk, renderForRepo, pinHandbookTag, templateBodyAt };
+module.exports = { TEMPLATE_REFS, HANDBOOK_TAG, protectedRefs, substituteTrunk, renderForRepo, pinHandbookTag, handbookPaths, templateBodyAt };

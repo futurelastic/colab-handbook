@@ -208,28 +208,48 @@ test('ci-call: trunk-branches rewritten instead of a guard if:, nothing missed; 
   assert.strictEqual(tt.renderForRepo('ci-call', body, null), body);
 });
 
-// #724: the release window. A copy is stamped with the latest FINAL, which can trail the working tree's
-// caller; until a final carries ci-light.yml the copy is that release's own template, never a dead pin.
-test('templateBodyAt: a caller pinned at a release without ci-light.yml is that release\'s own template (#724)', () => {
+// #724, #886: the release window. A copy is stamped with the latest FINAL, which can trail the working
+// tree's caller; until a release carries every handbook path the caller names, the copy is that
+// release's own template when that template too is runnable — otherwise nothing runnable is written.
+test('templateBodyAt: a caller pinned at a release without its paths is that release\'s own template (#724, #886)', () => {
   const caller = read('ci-node.yml');
-  const full = '# CI (Node) — TEMPLATE. Copy me into your repo at .github/workflows/ci.yml.\njobs:\n  dedupe:\n';
+  const need = tt.handbookPaths(caller);
+  assert.deepStrictEqual(need, ['.github/workflows/ci-light.yml', '.github/actions/selection-base/action.yml']);
+  assert.deepStrictEqual(tt.handbookPaths([
+    '# uses: futurelastic/colab-handbook/.github/workflows/ignored.yml@HANDBOOK_TAG',
+    'uses: futurelastic/colab-handbook/.github/actions/a@HANDBOOK_TAG',
+    'uses: futurelastic/colab-handbook/.github/actions/a@HANDBOOK_TAG',
+    'uses: futurelastic/colab-handbook/.github/workflows/w.yml@HANDBOOK_TAG',
+  ].join('\n')), ['.github/actions/a/action.yml', '.github/workflows/w.yml']);
+  const oldFull = '# CI (Node) — TEMPLATE. Copy me into your repo at .github/workflows/ci.yml.\njobs:\n  dedupe:\n';
+  const ciLight = 'uses: futurelastic/colab-handbook/.github/workflows/ci-light.yml@HANDBOOK_TAG\n';
+  const oldCaller = '# CI (Node) — TEMPLATE. Copy me.\njobs:\n  ci:\n    ' + ciLight;
   const shown = [];
-  const git = (carriesIt, old) => ({
+  const git = (carried, old) => ({
     hasGit: true,
-    carries: (v, p) => { assert.strictEqual(p, '.github/workflows/ci-light.yml'); return carriesIt; },
+    carries: (v, p) => { assert.equal(v, 'v1.32.0'); return carried.includes(p); },
     show: (v, p) => { shown.push(`${v}:${p}`); return old; },
   });
-  // The release carries the reusable workflow: the caller, as is.
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.21.0', ...git(true, full) }), { body: caller });
-  // It does not: that release's own full copy — "copied from X" and "runs at X" stay one fact.
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.20.3', ...git(false, full) }), { body: full, fallback: 'v1.20.3' });
-  assert.deepStrictEqual(shown, ['v1.20.3:templates/ci-node.yml']);
-  // No such template at that release (ci-call before #721), or it is a caller too: nothing runnable to write.
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-call.yml', version: 'v1.20.3', ...git(false, null) }), { body: caller, unrunnable: 'v1.20.3' });
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.20.3', ...git(false, caller) }), { body: caller, unrunnable: 'v1.20.3' });
+  // The release carries every path the caller names: the caller, as is.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...git(need, oldFull) }), { body: caller });
+  // It lacks the action: that release's own full copy — "copied from X" and "runs at X" stay one fact.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...git(['.github/workflows/ci-light.yml'], oldFull) }),
+    { body: oldFull, fallback: 'v1.32.0', missing: ['.github/actions/selection-base/action.yml'] });
+  // The release's own template may be a caller too: recompute its need; it carries only ci-light.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...git(['.github/workflows/ci-light.yml'], oldCaller) }),
+    { body: oldCaller, fallback: 'v1.32.0', missing: ['.github/actions/selection-base/action.yml'] });
+  assert.deepStrictEqual(shown, ['v1.32.0:templates/ci-node.yml', 'v1.32.0:templates/ci-node.yml']);
+  // No such template at that release: nothing runnable to write, naming every missing path.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-call.yml', version: 'v1.32.0', ...git([], null) }),
+    { body: caller, unrunnable: 'v1.32.0', missing: ['.github/workflows/ci-light.yml', '.github/actions/selection-base/action.yml'] });
+  // Its own template names paths the release also lacks: still unrunnable, naming them.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...git([], oldCaller) }),
+    { body: caller, unrunnable: 'v1.32.0', missing: ['.github/workflows/ci-light.yml', '.github/actions/selection-base/action.yml'] });
+  // A release with no action but ci-light: old full template (no tag token) is runnable.
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...git(['.github/workflows/ci-light.yml'], oldFull) }).body, oldFull);
   // Not a caller, an untagged handbook, or no git (a registry install ships its own release): untouched.
   const never = { hasGit: true, carries: () => assert.fail('asked git'), show: () => assert.fail('asked git') };
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: full, rel: 'ci-node-heavy.yml', version: 'v1.20.3', ...never }), { body: full });
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: oldFull, rel: 'ci-node-heavy.yml', version: 'v1.32.0', ...never }), { body: oldFull });
   assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v0', ...never }), { body: caller });
-  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.20.3', ...never, hasGit: false }), { body: caller });
+  assert.deepStrictEqual(tt.templateBodyAt({ raw: caller, rel: 'ci-node.yml', version: 'v1.32.0', ...never, hasGit: false }), { body: caller });
 });

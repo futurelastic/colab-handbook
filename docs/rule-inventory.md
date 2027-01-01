@@ -2332,6 +2332,7 @@ Each entry lists the rule text of a unit whose rationale clause moved out (the u
 | C7.verdict.04 | default |  | A scheduled run skips a sha its workflow already passed; a dispatched gate is dispatched once per sha. | A scheduled run skips a sha its workflow already passed | CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719 | #719 |
 | C7.verdict.05 | default |  | A trunk-only job never stops a tree verdict from being reused: a workflow of its own, or ungated and on the guard's trunk-only list. | never stops a tree verdict from being reused | CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719 | #719 |
 | C7.verdict.06 | default |  | TRUNK_ONLY_JOBS names jobs outside the gate only; a suite job or any gated job is never listed, and empty keeps #511 unchanged. | names jobs outside the gate only | tools/docs/ci-lanes.md#one-verdict-per-tree--quick-on-branches-full-once-719 | #717 |
+| C7.verdict.07 | default |  | A branch comparison uses the last commit where the same job passed only when provably safe; otherwise the merge base with trunk, and everything when even that is unreadable or meaningless. | A branch comparison uses the last commit where the same job passed | CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719 | #886 |
 
 ### CI — what it is follows the unit's shape, how much follows exposure
 

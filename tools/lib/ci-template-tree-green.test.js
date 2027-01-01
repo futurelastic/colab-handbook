@@ -648,12 +648,12 @@ test('ci-light: real Quick/Full scripts report selected tests and the gate reads
   const { run, cleanup } = makeRunner(guardScript(jobsOf(text).dedupe));
   try {
     const scripts = { quick: stepRun(text, 'quick', 'Quick'), full: stepRun(text, 'full', 'Full') };
-    const runStep = (script, input) => {
+    const runStep = (script, input, extra = {}) => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mark-'));
       const out = path.join(dir, 'out');
       fs.writeFileSync(out, '');
       const r = spawnSync('/bin/bash', ['-eo', 'pipefail', '-c', script], {
-        env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, [script === scripts.quick ? 'QUICK' : 'FULL']: input },
+        env: { PATH: process.env.PATH, GITHUB_OUTPUT: out, [script === scripts.quick ? 'QUICK' : 'FULL']: input, ...extra },
         encoding: 'utf8',
       });
       assert.strictEqual(r.status, 0, r.stderr);
@@ -669,6 +669,10 @@ test('ci-light: real Quick/Full scripts report selected tests and the gate reads
     assert.strictEqual(runStep(scripts.full, "printf '%s\\n' 'selected=false' 'selected=true' >> \"$GITHUB_OUTPUT\""), 'tests');
     assert.strictEqual(runStep(scripts.full, "printf '%s\\n' 'selected=true' 'selected=false' >> \"$GITHUB_OUTPUT\""), 'tests');
     assert.strictEqual(runStep(scripts.full, ''), 'full');
+    // #886: a base handed over and no report marks selected tests; no base and no report stays full.
+    assert.strictEqual(runStep(scripts.full, 'true', { COLAB_SELECT_BASE: 'abc123', COLAB_SELECT_FILES: '/tmp/files' }), 'tests');
+    assert.strictEqual(runStep(scripts.full, report('selected=false'), { COLAB_SELECT_BASE: 'abc123', COLAB_SELECT_FILES: '/tmp/files' }), 'full');
+    assert.strictEqual(runStep(scripts.full, 'true', { COLAB_SELECT_BASE: '', COLAB_SELECT_FILES: '' }), 'full');
     // A full: report from the real script is unpaid without a heavy lane, paid with one.
     const green = runObj(77, 'feat/x-1', 'bbb222', 'T1');
     const fullReq = [{ name: GUARD, conclusion: 'skipped' }, { name: 'Full (test, build)', conclusion: 'success', steps: SELECTED }];

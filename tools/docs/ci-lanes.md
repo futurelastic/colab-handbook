@@ -95,7 +95,7 @@ Why each shape, and why only `gated` changes ship: [ADR 610](../../docs/adr/610-
 
 The rule: [CONVENTIONS.md, *One verdict per tree — quick on branches, full once (#719)*](../../CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719).
 
-Where each of the five rules is kept today (rule 5 has two halves):
+Where each of the seven rules is kept today (rule 5 has two halves):
 
 | Rule | Kept by | Reads as |
 |---|---|---|
@@ -106,6 +106,7 @@ Where each of the five rules is kept today (rule 5 has two halves):
 | 5a. A superseded run costs one quick slot: on a non-trunk ref (the refs `concurrency` cancels) heavy jobs start only after quick succeeded; a trunk run is never cancelled, never delayed | the reusable `ci-light.yml`: the full command as twins of one name — `full` (trunk ref, beside `quick`) and `full-staged` (any other ref, `needs: [dedupe, quick]`, only on quick's success); a hand-written copy stages its own heavy jobs the same way ([templates README](../../templates/README.md#the-reusable-light-lane--calling-instead-of-copying-721)) | `Staged start proof` in the handbook's self-test |
 | 5b. A mid-session backup push starts no run; the hand-off push always does | the session: `git push origin HEAD:refs/backup/<branch>` mid-session — outside `refs/heads`, so no push workflow fires (the claim ref's mechanism, #550); [`code-wrap`](../../skills/code-wrap/SKILL.md) A5's push to the branch runs CI and deletes the backup ref | — |
 | 6. A run that selected only part of its work says so; a selected run is never taken for the full run trunk is owed except where a working heavy lane pays for it (#877) | the mark steps `colab: selected checks` (never cited) and `colab: selected tests` (cited on trunk and `ship-batch/**` only under a heavy lane: profile absent/`qualify`/`release-heavy`, heavy workflow at that sha, newest scheduled run under 4 days old, not `live` without `deploy: tag`); a created trunk ref runs the suite | `tree-already-green … selected` notice (`ci-gate.md`) |
+| 7. A branch selection compares with the last commit where the same job passed only when provably safe; otherwise the merge base with trunk, and every path when even that is unreadable or meaningless (#886) | `.github/actions/selection-base` (its script embedded byte-identically in `ci-light.yml`) and the four light caller templates' `changes` job: newest push run where every named job passed, no copied job, merge base with trunk unchanged, and no change since touching `.github/`, the selector paths or a toolchain/lockfile; else merge base; unreadable or unknown → everything | `kind`, `base` and why in the step summary; the filter's `::notice` when it falls open |
 
 - **Called, the guard reads the same runs a copy did** (#721): a called workflow's `github` context is the
   caller's, so the run id and the workflow id are the caller's. Its jobs are listed as `<caller job> / <job>`,
@@ -161,12 +162,15 @@ doubt) and fails the `lanes` job, so a silent miss is never taken for "nothing r
 
 ## Path filters — browser and e2e jobs follow what the push touches (#808)
 
-The light caller templates carry a `changes` job beside the call. On a branch push it lists the files
-changed since the merge base with trunk and sets `browser` and `e2e` from per-class globs (`EDIT:`). On a
-trunk ref both are `true`; so they are when the diff cannot be read or comes back with 300 paths or more — the compare API returns at most 300 files and cuts a longer diff silently (fail open). A
-job gated on a flag is *skipped*, not failed: `changes` never skips, so a run is never wholly skipped
-(which ship reads as not-green), and the skipped job is named in `trunk-only-jobs` so the dedupe gate
-reuses the branch's verdict (#511) while the job itself runs on the trunk push.
+The light caller templates carry a `changes` job beside the call. On a branch push each class's job
+takes its selection base from the shared `.github/actions/selection-base` step (rule 7 above): the newest
+commit on the branch where that same job passed, when that is provably safe, otherwise the merge base
+with trunk. It lists the files changed since that base and sets `browser` and `e2e` from per-class globs
+(`EDIT:`). On a trunk ref both are `true`; so they are on any unreadable, unknown or unsafe base, or a
+diff of 300 paths or more — the compare API returns at most 300 files and cuts a longer diff silently
+(fail open). A job gated on a flag is *skipped*, not failed: `changes` never skips, so a run is never
+wholly skipped (which ship reads as not-green), and the skipped job is named in `trunk-only-jobs` so the
+dedupe gate reuses the branch's verdict (#511) while the job itself runs on the trunk push.
 
 Real-browser tests belong in the `browser` job behind `changes`, never in `full:` — they cost minutes on
 every push, and the filter keeps them off pushes that cannot move a page. `ci-node.yml`'s example paths

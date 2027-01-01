@@ -108,6 +108,43 @@ test('every job that reads jobs.full by id also reads full-staged (#734)', () =>
   assert.doesNotMatch(LIGHT, /needs\.full\./, 'no job may depend on one twin by id');
 });
 
+test('the inline SELECTION_BASE_SH is byte-identical to the action script; base steps are opt-in (#886)', () => {
+  const at = LIGHT.split(/\r?\n/).findIndex((l) => /^  SELECTION_BASE_SH: \|$/.test(l));
+  assert.notStrictEqual(at, -1, 'no SELECTION_BASE_SH env block');
+  const lines = LIGHT.split(/\r?\n/);
+  const out = [];
+  for (let i = at + 1; i < lines.length; i++) {
+    if (lines[i].trim() !== '' && lines[i].match(/^ */)[0].length <= 2) break;
+    out.push(lines[i].slice(4));
+  }
+  while (out.length && out[out.length - 1] === '') out.pop();
+  assert.strictEqual(out.join('\n') + '\n', read('.github/actions/selection-base/base.sh'));
+});
+
+test('without selector-paths no base step runs and checkout stays shallow; Quick never gets the variables (#886)', () => {
+  for (const id of ['full', 'full-staged']) {
+    const b = jobs[id];
+    const baseAt = b.findIndex((l) => /^      - name: Find the selection base$/.test(l));
+    assert.notStrictEqual(baseAt, -1, `${id}: no base step`);
+    const step = [];
+    let ind = 0;
+    for (let i = baseAt + 1; i < b.length; i++) {
+      if (/^      - name:/.test(b[i]) || /^      #/.test(b[i])) break;
+      step.push(b[i]);
+    }
+    const stepText = step.join('\n');
+    assert.match(stepText, /^        if: inputs\.selector-paths != ''$/m, `${id}: base step not opt-in`);
+    assert.match(stepText, /id: base$/m);
+    assert.match(stepText, /COLAB_BASE_RUN_ALL:.*contains\(fromJSON\(inputs\.trunk-branches\), github\.ref_name\).*startsWith\(github\.ref_name, 'ship-batch\/'\)/s);
+    assert.match(stepText, /COLAB_BASE_SELECTOR_PATHS: \$\{\{ inputs\.selector-paths \}\}/);
+    assert.match(stepText, /COLAB_BASE_JOBS="\$JOBS" bash -c "\$SELECTION_BASE_SH"/);
+    assert.ok(b.some((l) => /fetch-depth: \$\{\{ inputs\.selector-paths != '' && '0' \|\| '1' \}\}$/.test(l)), `${id}: checkout not depth-by-selector`);
+  }
+  assert.match(jobs.full.join('\n'), /COLAB_SELECT_BASE: \$\{\{ steps\.base\.outputs\.base \}\}/);
+  assert.match(jobs.full.join('\n'), /COLAB_SELECT_FILES: \$\{\{ steps\.base\.outputs\.files-path \}\}/);
+  assert.doesNotMatch(jobs.quick.join('\n'), /COLAB_SELECT_(BASE|FILES)/, 'Quick must never get selection variables');
+});
+
 // The live proof in the self-test (#734): a job reading its own run's jobs. Its jq is run here against
 // fixtures, so the proof cannot pass vacuously.
 const proof = jobsOf(SELFTEST)['staging-proof'];

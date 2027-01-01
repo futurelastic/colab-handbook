@@ -11359,16 +11359,24 @@ function cmdTemplate(argv) {
   }
   // #721: the reusable-workflow caller calls the handbook version this copy is stamped with.
   if (ext === 'yml') {
+    const beforePin = body;
     const pin = require('./lib/template-trunk').pinHandbookTag(body, version);
     body = pin.text;
     if (pin.pinned) trunkNotes.push(`  pin: calls the reusable workflow at ${pin.pinned} — the version this copy is stamped with.`);
     if (pin.pinned && stamp.handbookInfo(root).hasGit) {
-      const cr = spawnSync('git', ['-C', root, 'cat-file', '-e', `${pin.pinned}:.github/workflows/ci-light.yml`], { stdio: 'ignore' });
-      if (!cr.error && cr.status !== 0) trunkNotes.push(`  ⚠ pin: ${pin.pinned} does not carry .github/workflows/ci-light.yml — this copy cannot run until it calls a release that does; set the tag by hand.`);
+      const tt = require('./lib/template-trunk');
+      const missing = tt.handbookPaths(beforePin).filter((p) => {
+        const cr = spawnSync('git', ['-C', root, 'cat-file', '-e', `${pin.pinned}:${p}`], { stdio: 'ignore' });
+        return !cr.error && cr.status !== 0;
+      });
+      if (missing.length) trunkNotes.push(`  ⚠ pin: ${pin.pinned} does not carry ${missing.join(', ')} — this copy cannot run until it calls a release that does; set the tag by hand.`);
     }
-    if (pin.unpinned) trunkNotes.push('  ⚠ pin: the handbook has no tag, so `@HANDBOOK_TAG` is left in place — set it to a release tag that carries .github/workflows/ci-light.yml.');
+    if (pin.unpinned) {
+      const need = require('./lib/template-trunk').handbookPaths(beforePin);
+      trunkNotes.push(`  ⚠ pin: the handbook has no tag, so \`@HANDBOOK_TAG\` is left in place — set it to a release tag that carries ${need.join(', ')}.`);
+    }
   }
-  if (at.fallback) trunkNotes.push(`  pin: ${at.fallback} (the release this copy is stamped with) does not carry .github/workflows/ci-light.yml yet, so this is ${at.fallback}'s own ${path.basename(srcFile)} — a full copy that runs today. Once a release carries the reusable workflow, \`colab update --apply\` moves a pristine copy onto the caller.`);
+  if (at.fallback) trunkNotes.push(`  pin: ${at.fallback} (the release this copy is stamped with) does not carry ${(at.missing || []).join(', ')} yet, so this is ${at.fallback}'s own ${path.basename(srcFile)} — a complete copy that runs today. Once a release carries ${(at.missing || []).join(', ')}, \`colab update --apply\` moves a pristine copy onto the caller.`);
   // #625: the round-trip job written live, at copy — the commit that creates the workflows.
   const roundtripNotes = [];
   if (opts.roundtrip && roundtrip.ALWAYS_ON.has(stem)) {
@@ -11525,8 +11533,9 @@ function inspectRepo(entry, ctx) {
       if (c.state === 'behind' && c.from === ctx.hb.version) {
         const src = path.join(ctx.templatesDir, `${st.name}.yml`);
         const raw = fs.existsSync(src) ? fs.readFileSync(src, 'utf8') : null;
-        if (raw && templateBodyAt(ctx.handbookRoot, `${st.name}.yml`, raw, ctx.hb.version).fallback) {
-          Object.assign(c, { state: 'current', reason: `stamped at the current handbook version; the caller form waits for a release carrying ${require('./lib/gate-drift').REUSABLE_PATH} (#724)` });
+        const atNow = raw ? templateBodyAt(ctx.handbookRoot, `${st.name}.yml`, raw, ctx.hb.version) : null;
+        if (atNow && atNow.fallback) {
+          Object.assign(c, { state: 'current', reason: `stamped at the current handbook version; the caller form waits for a release carrying ${(atNow.missing || []).join(', ')} (#724)` });
         }
       }
       artifacts.push({ file: rel, template: st.name, applicable: c.state === 'behind', ...c });
@@ -11623,7 +11632,7 @@ function refreshArtifact(repo, art, ctx) {
   // Rendered exactly as `colab template <name> --force` would write it here (#526).
   // #724: never a caller pinned at a release without the reusable workflow — that copy's CI could not run.
   const at = templateBodyAt(ctx.handbookRoot, `${art.template}.yml`, fs.readFileSync(src, 'utf8'), ctx.hb.version);
-  if (at.unrunnable) return { ok: false, err: `${art.template}.yml calls .github/workflows/ci-light.yml, which ${at.unrunnable} does not carry — refresh after a release that does` };
+  if (at.unrunnable) return { ok: false, err: `${art.template}.yml cannot run at ${at.unrunnable}: that release does not carry ${(at.missing || []).join(', ')} — refresh after a release that does` };
   const body = require('./lib/template-trunk').renderForRepo(art.template, at.body, repoDescriptorDoc(repo.path), ctx.hb.version);
   const dest = path.join(repo.path, art.file);
   try {

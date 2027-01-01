@@ -56,15 +56,21 @@ or warn. The handbook enforces only what `colab ship` reads from your CI
   the new `lanes` job from the template — the three heavy templates carry them byte-for-byte alike —
   and granting the call in `release-tag.yml` `actions: read` and `issues: write`, which it already has.
 - **A path filter keeps browser/e2e off pushes that cannot affect them (#808).** The light caller
-  templates carry a `changes` job: on a branch push it compares the push with its merge base with
-  trunk (the compare API, no checkout, no third-party action) and sets `browser` and `e2e`, from
-  the `BROWSER_PATHS` / `E2E_PATHS` globs you edit. On a trunk ref, and whenever the diff cannot be
+  templates carry a `changes` job: on a branch push it calls `.github/actions/selection-base@HANDBOOK_TAG`
+  for each class (the newest commit where that same job last passed, when provably safe; otherwise the
+  merge base with trunk, and fail-open otherwise — #886) and sets `browser` and `e2e` from the
+  `BROWSER_PATHS` / `E2E_PATHS` globs you edit. On a trunk ref, and whenever the base or diff cannot be
   read, both are `true`. A browser/e2e job of yours gates itself on a flag (the commented examples
   show it) and lists its name in the call's `trunk-only-jobs`: a skipped job does not fail the run,
   and naming it keeps the dedupe gate reusing the branch's verdict (#511). **An existing copy
-  adopts it** by copying the `changes` job and the commented jobs below it, editing the globs, and
-  adding `Browser tests, E2E tests` (your job names) to `trunk-only-jobs`. A repo with no
-  browser/e2e job deletes the `changes` job.
+  adopts it** by copying the `changes` job and the commented jobs below it, editing the globs,
+  granting `actions: read` beside `contents: read`, and adding `Browser tests, E2E tests` (your job
+  names) to `trunk-only-jobs`. A repo with no browser/e2e job deletes the `changes` job.
+- **Before setting `selector-paths` or calling `selection-base`, prove the selector in three steps:**
+  (1) print what it selected but run everything and report `selected=false`; (2) replay past red runs and
+  count how many it would have caught; (3) break a file outside the obvious path and see CI go red. A
+  selector that errors, or finds no tests because of an error, exits non-zero; its run says what it left
+  out. The heavy lane never selects.
 - **Exposure sets the bar.** `live`/`released` repos run the heavy lane before every official
   build. `none`/`self` repos may run it nightly only.
 - **The trade-off:** a defect the light lane misses can sit on trunk for up to a day. A repo that
