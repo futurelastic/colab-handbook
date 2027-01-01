@@ -105,8 +105,10 @@ test('memberEligibility sends every special member serial, naming why', () => {
     assert.match(r.why, rx);
   }
   const wf = sb.memberEligibility(okReport(), 'green', { trunk: 'main', touchesWorkflows: true });
-  assert.strictEqual(wf.ok, false);
-  assert.match(wf.why, /workflows/);
+  assert.deepStrictEqual(wf, { ok: true, aloneOnly: true, why: 'own head CI: green — edits .github/workflows/** — lands alone only' });
+  const wfChain = sb.memberEligibility(okReport(), 'green', { trunk: 'main', touchesWorkflows: true, chained: true });
+  assert.strictEqual(wfChain.ok, false);
+  assert.match(wfChain.why, /never on a chain/);
 });
 
 test('selectMembers takes file-disjoint members first, fills from the rest, caps at n', () => {
