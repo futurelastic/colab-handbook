@@ -24,7 +24,8 @@
 #   3. Full: `npm test`, then the build — again only the scripts package.json declares.
 #   Install is the lockfile's package manager (npm ci / pnpm install --frozen-lockfile).
 # Beside the call, opt-in and commented: a Migration round-trip for `migration-grant: reviewer`
-# (#494) — `colab template ci-node --roundtrip` writes it live at copy (#625).
+# (#494) — `colab template ci-node --roundtrip` writes it live at copy (#625) — and a Page limits
+# block for a static site (#878, see the block below).
 #
 # LIGHT LANE (#607): this file runs on every push and is what `colab ship` reads. Keep it
 # fast — secret scan, build, typecheck/lint, the fast tests (target: under 5 minutes).
@@ -115,6 +116,9 @@ jobs:
       install: auto # npm ci / pnpm install --frozen-lockfile, from the lockfile
       # EDIT: the commands. A script package.json does not declare is skipped (`--if-present`).
       quick: npm run --if-present typecheck && npm run --if-present lint
+      # Real-browser tests go in the `browser` job behind `changes` (below), never in `full:`:
+      # they cost minutes on every push, and the path filter keeps them off changes that cannot
+      # move a page.
       full: npm test --if-present && npm run --if-present build
       # EDIT: measured (#572): the slowest Node adopter's build ran p99 37 / max 43 min. Keep this
       # well above YOUR p99 — below it a slow but healthy suite goes red (`gh run view <id>` per job).
@@ -171,6 +175,9 @@ jobs:
           IS_TRUNK: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' }}
           # EDIT: this repo's trunk — the branch a push is compared with. `colab template` writes it (#526).
           TRUNK: dev
+          # An edge worker can change the HTML a page serves — and tests that live beside the
+          # worker often check pages, so choose globs by what a test visits, not by the folder
+          # it is in.
           # EDIT: globs per class, whitespace-separated. Browser = a change a browser test can see.
           BROWSER_PATHS: |
             .github/workflows/ci.yml
@@ -186,6 +193,7 @@ jobs:
             yarn.lock
             vite.config.*
             playwright.config.*
+            functions/*
           # E2E = everything an end-to-end run exercises: the browser paths plus the backend.
           E2E_PATHS: |
             .github/workflows/ci.yml
@@ -201,6 +209,7 @@ jobs:
             yarn.lock
             vite.config.*
             playwright.config.*
+            functions/*
             server/*
             api/*
             lib/*
@@ -259,6 +268,185 @@ jobs:
   #   needs: [ci, changes]
   #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.changes.outputs.e2e == 'true' }}
   #   ... as above, with the e2e command.
+
+  ##>>> page limits (static site, opt-in, #878) — uncomment to the closing fence
+  # # ---------------------------------------------------------------------------
+  # # Page limits — OPT-IN for a static site (#878). One Lighthouse run per page: accessibility,
+  # # page weight and request count. NEVER a performance score: a shared runner's timings move with
+  # # load, not with the commit. A performance score belongs in a scheduled workflow (the nightly
+  # # heavy lane), which reads that machine's benchmark first — never on a push.
+  # #
+  # # Two twins of ONE job name, because `needs:` cannot be conditional (#734):
+  # #   page-limits        every branch push (and `ship-batch/**`): no `needs:`, starts beside `ci`
+  # #   page-limits-trunk  trunk: waits for `ci` only to read the gate's answer, and is skipped when
+  # #                      the suite was already green for this tree (`tested == 'true'`)
+  # # Both carry the same `name:` and the same steps, so the gate still reuses a branch run that ran
+  # # one twin when the other was skipped (#734 twin rule; #511). On a trunk push where the gate
+  # # could not decide (`tested == 'false'`), the trunk twin runs.
+  # #
+  # # To adopt: uncomment between the fences, e.g.
+  # #   sed -i '/^  ##>>> page limits/,/^  ##<<< page limits/ s/^  # \{0,1\}/  /' .github/workflows/ci.yml
+  # # then walk the EDIT points (pages, limits, build/serve commands, Node version).
+  # # ---------------------------------------------------------------------------
+  # page-limits:
+  #   name: Page limits
+  #   if: ${{ !cancelled() && !(github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') }}
+  #   runs-on: ubuntu-latest # EDIT: self-hosted → a class (CONVENTIONS.md §7, "Runner classes").
+  #   timeout-minutes: 20 # a hung Lighthouse must not hold the runner for the 360-minute default (#572).
+  #   steps:
+  #     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+  #       with:
+  #         persist-credentials: false
+  #
+  #     - name: Setup Node
+  #       uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+  #       with:
+  #         # EDIT: the Node version this site builds with. Both twins carry it: the branch twin
+  #         # cannot read `needs.ci.outputs`.
+  #         node-version: 22
+  #         cache: ${{ runner.environment == 'github-hosted' && hashFiles('package-lock.json') != '' && 'npm' || '' }}
+  #         package-manager-cache: ${{ runner.environment == 'github-hosted' && hashFiles('package-lock.json') != '' }}
+  #
+  #     - name: Install and build
+  #       run: |
+  #         set -euo pipefail
+  #         if [ -f pnpm-lock.yaml ]; then corepack enable; pnpm install --frozen-lockfile
+  #         elif [ -f package-lock.json ]; then npm ci
+  #         else npm install
+  #         fi
+  #         npm run build
+  #
+  #     - name: Page limits
+  #       env:
+  #         # EDIT: the pages to measure, one per line — paths on the served site.
+  #         PAGES: |
+  #           /
+  #         # EDIT: the thresholds that fail the run.
+  #         MAX_BYTES: "600000"       # total page weight in bytes (all requests)
+  #         MAX_REQUESTS: "40"        # number of network requests
+  #         MIN_ACCESSIBILITY: "0.95" # Lighthouse accessibility score (0..1)
+  #       run: |
+  #         set -euo pipefail
+  #         # EDIT: serve the built site (`dist/`) on 127.0.0.1:4173.
+  #         npx --yes serve -l 4173 dist &
+  #         server=$!
+  #         trap 'kill "$server" 2>/dev/null || true' EXIT
+  #         for i in $(seq 1 30); do
+  #           curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1 && break
+  #           sleep 1
+  #         done
+  #         curl -fsS http://127.0.0.1:4173/ >/dev/null
+  #         fail=0
+  #         n=0
+  #         while IFS= read -r page; do
+  #           [ -n "$page" ] || continue
+  #           n=$((n + 1))
+  #           report="$RUNNER_TEMP/lighthouse-$n.json"
+  #           # The performance category is computed only for `total-byte-weight` and
+  #           # `network-requests`; its score is never read (see the note above).
+  #           npx --yes lighthouse "http://127.0.0.1:4173$page" \
+  #             --only-categories=accessibility,performance --quiet \
+  #             --chrome-flags="--headless=new --no-sandbox" \
+  #             --output=json --output-path="$report"
+  #           PAGE="$page" REPORT="$report" node -e '
+  #             const fs = require("fs");
+  #             const r = JSON.parse(fs.readFileSync(process.env.REPORT, "utf8"));
+  #             const a11y = r.categories.accessibility.score;
+  #             const bytes = r.audits["total-byte-weight"].numericValue;
+  #             const requests = r.audits["network-requests"].details.items.length;
+  #             const maxBytes = Number(process.env.MAX_BYTES);
+  #             const maxRequests = Number(process.env.MAX_REQUESTS);
+  #             const minA11y = Number(process.env.MIN_ACCESSIBILITY);
+  #             const bad = [];
+  #             if (bytes > maxBytes) bad.push(`bytes ${bytes} > ${maxBytes}`);
+  #             if (requests > maxRequests) bad.push(`requests ${requests} > ${maxRequests}`);
+  #             if (a11y < minA11y) bad.push(`accessibility ${a11y} < ${minA11y}`);
+  #             console.log(`${process.env.PAGE}: bytes=${bytes} requests=${requests} accessibility=${a11y}`);
+  #             if (bad.length) { console.log(`::error::${process.env.PAGE}: ${bad.join("; ")}`); process.exit(1); }
+  #           ' || fail=1
+  #         done <<< "$PAGES"
+  #         exit "$fail"
+  #
+  # page-limits-trunk:
+  #   name: Page limits
+  #   needs: ci
+  #   if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev') && needs.ci.result == 'success' && needs.ci.outputs.tested != 'true' }}
+  #   runs-on: ubuntu-latest # EDIT: self-hosted → a class (CONVENTIONS.md §7, "Runner classes").
+  #   timeout-minutes: 20 # a hung Lighthouse must not hold the runner for the 360-minute default (#572).
+  #   steps:
+  #     - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+  #       with:
+  #         persist-credentials: false
+  #
+  #     - name: Setup Node
+  #       uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+  #       with:
+  #         # EDIT: the Node version this site builds with. Both twins carry it: the branch twin
+  #         # cannot read `needs.ci.outputs`.
+  #         node-version: 22
+  #         cache: ${{ runner.environment == 'github-hosted' && hashFiles('package-lock.json') != '' && 'npm' || '' }}
+  #         package-manager-cache: ${{ runner.environment == 'github-hosted' && hashFiles('package-lock.json') != '' }}
+  #
+  #     - name: Install and build
+  #       run: |
+  #         set -euo pipefail
+  #         if [ -f pnpm-lock.yaml ]; then corepack enable; pnpm install --frozen-lockfile
+  #         elif [ -f package-lock.json ]; then npm ci
+  #         else npm install
+  #         fi
+  #         npm run build
+  #
+  #     - name: Page limits
+  #       env:
+  #         # EDIT: the pages to measure, one per line — paths on the served site.
+  #         PAGES: |
+  #           /
+  #         # EDIT: the thresholds that fail the run.
+  #         MAX_BYTES: "600000"       # total page weight in bytes (all requests)
+  #         MAX_REQUESTS: "40"        # number of network requests
+  #         MIN_ACCESSIBILITY: "0.95" # Lighthouse accessibility score (0..1)
+  #       run: |
+  #         set -euo pipefail
+  #         # EDIT: serve the built site (`dist/`) on 127.0.0.1:4173.
+  #         npx --yes serve -l 4173 dist &
+  #         server=$!
+  #         trap 'kill "$server" 2>/dev/null || true' EXIT
+  #         for i in $(seq 1 30); do
+  #           curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1 && break
+  #           sleep 1
+  #         done
+  #         curl -fsS http://127.0.0.1:4173/ >/dev/null
+  #         fail=0
+  #         n=0
+  #         while IFS= read -r page; do
+  #           [ -n "$page" ] || continue
+  #           n=$((n + 1))
+  #           report="$RUNNER_TEMP/lighthouse-$n.json"
+  #           # The performance category is computed only for `total-byte-weight` and
+  #           # `network-requests`; its score is never read (see the note above).
+  #           npx --yes lighthouse "http://127.0.0.1:4173$page" \
+  #             --only-categories=accessibility,performance --quiet \
+  #             --chrome-flags="--headless=new --no-sandbox" \
+  #             --output=json --output-path="$report"
+  #           PAGE="$page" REPORT="$report" node -e '
+  #             const fs = require("fs");
+  #             const r = JSON.parse(fs.readFileSync(process.env.REPORT, "utf8"));
+  #             const a11y = r.categories.accessibility.score;
+  #             const bytes = r.audits["total-byte-weight"].numericValue;
+  #             const requests = r.audits["network-requests"].details.items.length;
+  #             const maxBytes = Number(process.env.MAX_BYTES);
+  #             const maxRequests = Number(process.env.MAX_REQUESTS);
+  #             const minA11y = Number(process.env.MIN_ACCESSIBILITY);
+  #             const bad = [];
+  #             if (bytes > maxBytes) bad.push(`bytes ${bytes} > ${maxBytes}`);
+  #             if (requests > maxRequests) bad.push(`requests ${requests} > ${maxRequests}`);
+  #             if (a11y < minA11y) bad.push(`accessibility ${a11y} < ${minA11y}`);
+  #             console.log(`${process.env.PAGE}: bytes=${bytes} requests=${requests} accessibility=${a11y}`);
+  #             if (bad.length) { console.log(`::error::${process.env.PAGE}: ${bad.join("; ")}`); process.exit(1); }
+  #           ' || fail=1
+  #         done <<< "$PAGES"
+  #         exit "$fail"
+  ##<<< page limits
 
   ##>>> migration round-trip (opt-in, #494) — uncomment to the closing fence
   # # A job-level `if:` cannot read `env`, so this job hands ROUNDTRIP_APPLY on as an output; and a

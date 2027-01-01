@@ -132,7 +132,7 @@ before a move (#761).
 | File | Copy to | For | Notes |
 |---|---|---|---|
 | `ci-call.yml` | `.github/workflows/ci.yml` | The generic caller: a hybrid repo, or a stack with no `ci-<stack>.yml` of its own (#721) | **A caller, not a copy:** triggers, concurrency and one `uses:` of the handbook's reusable `.github/workflows/ci-light.yml` — the dedupe gate, the secret scan, a `quick` and a `full` job, job-class `runs-on`. `colab template ci-call` writes this repo's trunk refs and pins the call to the release it stamps. Your commands go in `with:` (`toolchain`, `install`, `quick`, `full`); your own jobs sit beside the call. A copied gate is reported as drift. |
-| `ci-node.yml` | `.github/workflows/ci.yml` | Pure Node repos: Vite SPA, node libs, Astro static, **Capacitor apps** | A **caller** of `ci-light.yml` (#724), its `with:` filled in for Node: typecheck/lint in `quick`, `npm test` and the build in `full`, each only if `package.json` declares it. The call resolves Node from `project.yml` → `.nvmrc`/`engines` → **fails**. Never a default. Opt-in `Migration round-trip` job beside the call — `--roundtrip` writes it live, see *Migration round-trip* below. |
+| `ci-node.yml` | `.github/workflows/ci.yml` | Pure Node repos: Vite SPA, node libs, Astro static, **Capacitor apps** | A **caller** of `ci-light.yml` (#724), its `with:` filled in for Node: typecheck/lint in `quick`, `npm test` and the build in `full`, each only if `package.json` declares it. The call resolves Node from `project.yml` → `.nvmrc`/`engines` → **fails**. Never a default. Opt-in `Migration round-trip` job beside the call — `--roundtrip` writes it live, see *Migration round-trip* below. Opt-in `Page limits` block for a static site — one Lighthouse run per page (accessibility, page weight, requests; never a performance score), see *Page limits* below (#878). |
 | `ci-laravel.yml` | `.github/workflows/ci.yml` | Laravel + Inertia + Vite fullstack (with route/type codegen) | A **caller** of `ci-light.yml` (#724). Same resolution for **both** PHP and Node. Its `full` script carries the test tier (`RUN_TESTS`), the sqlite bootstrap + explicit wayfinder step and the Vite build; beside the call, a `migrations` job that round-trips the schema (migrate → rollback → seed → migrate, schema compared) on the test engine **and** the deploy engine (a MariaDB/MySQL service container at production's version). Its data-dependent checks need `ROUNDTRIP_SEEDER` — see *Migration round-trip* below. |
 | `ci-node-heavy.yml`, `ci-python-heavy.yml`, `ci-laravel-heavy.yml` | `.github/workflows/ci-heavy.yml` | The heavy lane beside the matching `ci-<stack>.yml` (above) | `schedule` + `workflow_dispatch` + `workflow_call`, never a push. **Still a copy** (#724 kept it one: it runs nightly and on candidates, never per merge, so it is not what drifted, and its plan gate is per-repo). Its toolchain resolution follows the same precedence as the reusable light lane's, and the `secrets` job's gitleaks install and `GITLEAKS_VERSION` follow its `gitleaks` job — keep them in step. `TRUNK` is an edit point. |
 | `ci-python.yml` | `.github/workflows/ci.yml` | Python: FastAPI/Flask services, CLIs, libraries | A **caller** of `ci-light.yml` (#724): byte-compile, ruff and mypy in `quick`, pytest in `full`, each only if installed. The call resolves Python from `project.yml` → `.python-version`/`requires-python` → **fails**. `requirements.txt` does not count. **Hybrid** Python+Node repo: `toolchain: python,node` in the same call — see the template header. Opt-in `Migration round-trip` job, as in `ci-node.yml`. |
@@ -258,6 +258,30 @@ once, for every caller; `ci-node.yml`, `ci-python.yml` and `ci-laravel.yml` are 
   its lockfile present (#571), now in the call. Laravel's PHP extensions are the `php-extensions` input.
 - A workflow still carrying its own copy of the gate is reported as drift — a suggestion until a handbook
   release tag carries `ci-light.yml`, a warning from then on.
+
+### Page limits — a static site, opt-in (#878)
+
+`ci-node.yml` carries an opt-in `##>>> page limits` block, commented out as shipped so no adopter's
+checks change on an update. Uncomment it between the fences (the `sed` recipe is in the block) and walk
+its `EDIT` points: `PAGES` (one served path per line), `MAX_BYTES`, `MAX_REQUESTS`,
+`MIN_ACCESSIBILITY`, the build and serve commands, and `node-version`.
+
+- **What it asserts:** one Lighthouse run per page — accessibility, total page weight and the number of
+  network requests. **Never a performance score**: a shared runner's timings move with load, not with the
+  commit. A performance score belongs in a scheduled workflow (the nightly heavy lane), which reads that
+  machine's benchmark first — never on a push.
+- **It starts beside the call, not behind it.** On a branch push (`ship-batch/**` included) the branch
+  twin has no `needs:` and runs while the suite runs. On trunk it is skipped when the gate says `tested`,
+  and runs when the gate could not decide (`tested != 'true'`) and the call was green.
+- **How one job does both:** `needs:` cannot be conditional, so the block holds two twins of one `name:`
+  (`page-limits` on a non-trunk ref, `page-limits-trunk` on trunk) with identical steps, as the light
+  call does for `full`/`full-staged` (#734). Exactly one runs per run; the gate's #511 skip rule passes
+  over a skipped job whose exact name a successful job of the same run carries, so a branch run that
+  ran `Page limits` is still reused on trunk (#734).
+- **Real-browser tests go in the `browser` job behind `changes`**, never in `full:` (the comment at
+  `full:` says so); the example paths include an edge-worker folder, and the warning with it: tests that
+  live beside the worker often check pages, so choose the globs by what a test visits, not by the folder
+  it is in.
 
 ### Migration round-trip — have it from the first copy
 

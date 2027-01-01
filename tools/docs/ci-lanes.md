@@ -167,6 +167,12 @@ job gated on a flag is *skipped*, not failed: `changes` never skips, so a run is
 (which ship reads as not-green), and the skipped job is named in `trunk-only-jobs` so the dedupe gate
 reuses the branch's verdict (#511) while the job itself runs on the trunk push.
 
+Real-browser tests belong in the `browser` job behind `changes`, never in `full:` — they cost minutes on
+every push, and the filter keeps them off pushes that cannot move a page. `ci-node.yml`'s example paths
+include an edge-worker folder (`functions/*`), since a worker can change the HTML a page serves; tests
+that live beside the worker often check pages, so choose the globs by what a test visits, not by the
+folder it is in (#878).
+
 ## CI artifacts — your own store, not the allowance (#601)
 
 The rule: [CONVENTIONS.md, *CI artifacts — your own store, not the allowance (#601)*](../../CONVENTIONS.md#ci-artifacts--your-own-store-not-the-allowance-601).

@@ -68,6 +68,21 @@ for (const file of TEMPLATES) {
   });
 }
 
+test('ci-node: the page limits block twins follow the repo trunk (#878)', () => {
+  const body = read('ci-node.yml');
+  const master = tt.substituteTrunk(body, tt.protectedRefs({ trunk: 'master', tier: 'B' }));
+  assert.deepStrictEqual(master.missed, []);
+  assert.ok(master.changes.includes('page limits branch if') && master.changes.includes('page limits trunk if'), master.changes.join(', '));
+  assert.match(master.text, /^  #   if: \$\{\{ !cancelled\(\) && !\(github\.ref == 'refs\/heads\/master'\) \}\}$/m);
+  assert.match(master.text, /^  #   if: \$\{\{ !cancelled\(\) && \(github\.ref == 'refs\/heads\/master'\) && needs\.ci\.result == 'success' && needs\.ci\.outputs\.tested != 'true' \}\}$/m);
+  assert.doesNotMatch(master.text, /refs\/heads\/dev'/);
+  const oneBranchMain = tt.substituteTrunk(body, tt.protectedRefs({ trunk: 'main', exposure: 'none' }));
+  assert.ok(oneBranchMain.changes.includes('page limits branch if') && oneBranchMain.changes.includes('page limits trunk if'));
+  assert.match(oneBranchMain.text, /^  #   if: \$\{\{ !cancelled\(\) && \(github\.ref == 'refs\/heads\/main'\) && needs\.ci\.result/m);
+  const dev = tt.substituteTrunk(body, tt.protectedRefs({ trunk: 'dev', exposure: 'live' }));
+  assert.strictEqual(dev.text, body);
+});
+
 test('an already-edited shape is reported missed, never guessed at', () => {
   const r = tt.substituteTrunk('concurrency:\n  group: ci-x\n', tt.protectedRefs({ trunk: 'master' }));
   assert.deepStrictEqual(r.missed, ['concurrency group', 'cancel-in-progress', "dedupe guard's if:"]);
