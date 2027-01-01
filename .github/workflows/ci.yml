@@ -528,8 +528,20 @@ jobs:
       - name: Unit tests
         run: |
           set -o pipefail
+          # TEMPORARY (#882 oracle 10 measurement — remove before hand-off).
+          report_dir="$RUNNER_TEMP/test-report-timing"
+          timing_log="$RUNNER_TEMP/test-report-timing.log"
+          rm -rf "$report_dir"
+          mkdir -p "$report_dir"
+          export COLAB_TEST_REPORT_DIR="$report_dir"
+          test_files=(tools/lib/*.test.js tools/lib/codec/*.test.js)
+          expected_files="${#test_files[@]}"
           env -u NODE_TEST_CONTEXT -u NODE_TEST_WORKER_ID \
-            node --test --test-reporter=tap tools/lib/*.test.js tools/lib/codec/*.test.js | tee /tmp/unit-tests.tap
+            node --test \
+              --test-reporter=tap --test-reporter-destination=stdout \
+              --test-reporter=./.github/test-report-timing.mjs --test-reporter-destination=stdout \
+              "${test_files[@]}" 2>"$timing_log" | tee /tmp/unit-tests.tap
+          cat "$timing_log" >&2
           ran="$(grep -oE '^# tests [0-9]+' /tmp/unit-tests.tap | grep -oE '[0-9]+' || true)"
           failed="$(grep -oE '^# fail [0-9]+' /tmp/unit-tests.tap | grep -oE '[0-9]+' || true)"
           if [ -z "$ran" ] || [ "$ran" -eq 0 ]; then
@@ -540,6 +552,27 @@ jobs:
             echo "::error::node --test reported $failed failing test(s) — pipefail should already have failed this step; this is belt-and-suspenders (see #154)" >&2
             exit 1
           fi
+          if grep -qE '^::notice title=test-report::' /tmp/unit-tests.tap "$timing_log"; then
+            echo "::error::test-report reporter printed a notice during the timing run" >&2
+            exit 1
+          fi
+          report_files="$(find "$report_dir" -maxdepth 1 -type f -name '*.jsonl' | wc -l | tr -d ' ')"
+          report_lines="$(find "$report_dir" -maxdepth 1 -type f -name '*.jsonl' -exec cat {} + | wc -l | tr -d ' ')"
+          if [ "$report_files" -ne 1 ] || [ "$report_lines" -ne "$expected_files" ]; then
+            echo "::error::test-report timing run wrote $report_lines line(s) in $report_files report file(s); expected $expected_files lines in 1 file" >&2
+            exit 1
+          fi
+          timing="$(grep -E '^test-report-timing load_ms=[0-9]+(\.[0-9]+)? run_ms=[0-9]+(\.[0-9]+)? sum_ms=[0-9]+(\.[0-9]+)?$' "$timing_log" | tail -n 1 || true)"
+          if [ -z "$timing" ]; then
+            echo "::error::test-report timing wrapper printed no complete load_ms/run_ms/sum_ms line" >&2
+            exit 1
+          fi
+          rest="${timing#test-report-timing load_ms=}"
+          load_ms="${rest%% run_ms=*}"
+          rest="${rest#* run_ms=}"
+          run_ms="${rest%% sum_ms=*}"
+          sum_ms="${rest#* sum_ms=}"
+          echo "::notice title=reporter-cost::load_ms=$load_ms run_ms=$run_ms sum_ms=$sum_ms lines=$report_lines files=$expected_files"
           echo "Ran $ran test(s), 0 failed."
 
       - name: Audit the handbook against its own conventions
