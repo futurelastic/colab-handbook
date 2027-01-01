@@ -135,6 +135,11 @@ jobs:
       # sqlite3 + pdo_sqlite are what the throwaway bootstrap below runs on.
       php-extensions: mbstring, sqlite3, pdo_sqlite, bcmath, intl # EDIT: add what this app needs.
       install: "" # inside `full`: the test tier decides --no-dev, and the app must not boot before its .env
+      # Duty (#877): a command that ran only part of its work writes `selected=true` to
+      # $GITHUB_OUTPUT; one that ran everything, or gives no report, is full. A `quick:` selection
+      # is never reused on trunk (nothing there re-runs lint/types), so selection belongs in `full:`.
+      # `full:` leaves out tests only — the heavy lane runs every test it can leave out, and builds
+      # and other checks run whole. Report `selected=true` when tests were left out.
       full: |
         # EDIT: whether the Pest suite runs. 'auto' (#512): light CI on a dev trunk and its branches
         # (does it build at all, ~2 min); the suite on main, where it gates a release. On Tier C main

@@ -198,7 +198,13 @@ reading either sees the same spelling. Spell them exactly so, everywhere:
   through the git object. Yes ⇒ the suite is skipped, the run concludes `success`, and the
   guard leaves a `tree-already-green` notice naming the run it relied on; `colab ship`'s
   trunk-CI row and `colab trunk-ci` print that run ("relied on <url>"). **The rule: an
-  identical tree plus a green run of the same workflow is tested.** An identical tree covers
+  identical tree plus a green run of the same workflow is tested — unless the run selected only part of
+  its tests (#877): a `colab: selected checks` mark (or a successful job with no `steps` list) is never
+  cited; a `colab: selected tests` mark is cited on trunk or `ship-batch/**` only when the profile is
+  absent, `qualify` or `release-heavy`, the heavy workflow exists at that sha and its newest scheduled
+  run is under 4 days old, and the repo is not `live` (or legacy `tier: C`) without `deploy: tag`, and
+  the notice then ends in ` selected` (ship says the heavy lane owes the full run). A push that creates
+  a trunk ref runs the suite.** An identical tree covers
   every committed byte — workflow files, lockfiles, the descriptor — but not what lives outside
   the repo: runner images, unpinned toolchain downloads, secrets and variables, steps that
   branch on `github.ref`. A repo whose suite depends on those declares `tree-reuse: off`

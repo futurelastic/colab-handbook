@@ -115,10 +115,15 @@ jobs:
       # working-directory: .
       install: auto # npm ci / pnpm install --frozen-lockfile, from the lockfile
       # EDIT: the commands. A script package.json does not declare is skipped (`--if-present`).
+      # Duty (#877): a command that ran only part of its work writes `selected=true` to
+      # $GITHUB_OUTPUT; one that ran everything, or gives no report, is full. A `quick:` selection
+      # is never reused on trunk (nothing there re-runs lint/types), so selection belongs in `full:`.
       quick: npm run --if-present typecheck && npm run --if-present lint
       # Real-browser tests go in the `browser` job behind `changes` (below), never in `full:`:
       # they cost minutes on every push, and the path filter keeps them off changes that cannot
       # move a page.
+      # Duty (#877): `full:` leaves out tests only — the heavy lane runs every test it can leave
+      # out, and builds and other checks run whole. Report `selected=true` when tests were left out.
       full: npm test --if-present && npm run --if-present build
       # EDIT: measured (#572): the slowest Node adopter's build ran p99 37 / max 43 min. Keep this
       # well above YOUR p99 — below it a slow but healthy suite goes red (`gh run view <id>` per job).

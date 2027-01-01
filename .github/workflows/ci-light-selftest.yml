@@ -64,6 +64,14 @@ jobs:
             echo "::error::Expected one \"$F\" twin to run and one to skip — $ran ran, $skipped skipped (#734)."
             exit 1
           fi
+          # #877: an unmarked run (the self-test's commands report no selection) must list both mark
+          # steps as `skipped` on every successful suite job — the gate reads those steps, not the job.
+          markchecked="$(jq -r --arg q "$Q" --arg f "$F" '[.jobs[] | select((.name == $q or .name == $f) and .conclusion == "success")] | length' <<< "$J")"
+          markbad="$(jq -r --arg q "$Q" --arg f "$F" '[.jobs[] | select((.name == $q or .name == $f) and .conclusion == "success") | select(([.steps[]? | select((.name == "colab: selected tests" or .name == "colab: selected checks") and .conclusion == "skipped")] | length) != 2)] | length' <<< "$J")"
+          if [ "$markchecked" = 0 ] || [ "$markbad" != 0 ]; then
+            echo "::error::An unmarked success job must list both mark steps (\"colab: selected tests\", \"colab: selected checks\") as skipped — $markbad of $markchecked do not (#877)."
+            exit 1
+          fi
           if [ "$REF_NAME" = "$TRUNK" ]; then
             echo "Trunk run: one full twin ran beside quick, the staged twin skipped (#734)."
             exit 0

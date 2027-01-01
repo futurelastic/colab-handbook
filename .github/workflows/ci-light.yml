@@ -181,9 +181,52 @@ jobs:
           GUARD_NAME: Already tested at this sha or tree? # this job's `name:` — listed as "<caller job> / <name>" (#721).
           # #717: the caller's trunk-only jobs outside the gate (input `trunk-only-jobs`).
           TRUNK_ONLY_JOBS: ${{ inputs.trunk-only-jobs }}
+          # #877: a push that CREATES a trunk ref must not cite a branch run (sha mode hole).
+          TRUNK_BRANCHES: ${{ inputs.trunk-branches }}
         run: |
           tested=false
           cited=
+          RUN_SELECTED=
+          HEAVY_RC=
+          # #877: a selected candidate is citable only when the full suite is owed elsewhere: a
+          # trunk/ship-batch push in a profile with a heavy lane whose newest scheduled run is fresh.
+          # Every doubt refuses. Computed once per gate run, lazily.
+          heavy_ok() {
+            if [ -n "${HEAVY_RC:-}" ]; then return "$HEAVY_RC"; fi
+            HEAVY_RC=1
+            local active prof hw hw_path exp tier dep ts now
+            active="$(printf '%s\n' "$DESC" | grep -v '^[[:space:]]*#')"
+            prof="$(printf '%s\n' "$active" | grep -c 'integration-profile' || true)"
+            [ "$prof" -le 1 ] || return 1
+            if [ "$prof" -eq 1 ]; then
+              printf '%s\n' "$active" | grep -Eq '^integration-profile:[[:space:]]*(qualify|release-heavy)[[:space:]]*$' || return 1
+            fi
+            hw="$(printf '%s\n' "$active" | grep -c 'heavy-workflow' || true)"
+            [ "$hw" -le 1 ] || return 1
+            hw_path=ci-heavy.yml
+            if [ "$hw" -eq 1 ]; then
+              hw_path="$(printf '%s\n' "$active" | sed -nE 's/^heavy-workflow:[[:space:]]*([A-Za-z0-9._-]+\.ya?ml)[[:space:]]*$/\1/p')"
+              [ -n "$hw_path" ] || return 1
+            fi
+            [ "$(printf '%s\n' "$active" | grep -c '^exposure[[:space:]]*:' || true)" -le 1 ] || return 1
+            [ "$(printf '%s\n' "$active" | grep -c '^tier[[:space:]]*:' || true)" -le 1 ] || return 1
+            [ "$(printf '%s\n' "$active" | grep -c '^deploy[[:space:]]*:' || true)" -le 1 ] || return 1
+            exp="$(printf '%s\n' "$active" | sed -nE "s/^exposure:[[:space:]]*[\"']?([A-Za-z0-9_-]+)[\"']?[[:space:]]*$/\1/p")"
+            tier="$(printf '%s\n' "$active" | sed -nE "s/^tier:[[:space:]]*[\"']?([A-Za-z0-9_-]+)[\"']?[[:space:]]*$/\1/p")"
+            dep="$(printf '%s\n' "$active" | sed -nE "s/^deploy:[[:space:]]*[\"']?([A-Za-z0-9_-]+)[\"']?[[:space:]]*$/\1/p")"
+            if printf '%s\n' "$active" | grep -Eq '^exposure[[:space:]]*:' && [ -z "$exp" ]; then return 1; fi
+            if printf '%s\n' "$active" | grep -Eq '^tier[[:space:]]*:' && [ -z "$tier" ]; then return 1; fi
+            if printf '%s\n' "$active" | grep -Eq '^deploy[[:space:]]*:' && [ -z "$dep" ]; then return 1; fi
+            if { [ "$exp" = live ] || [ "$tier" = C ]; } && [ "$dep" != tag ]; then return 1; fi
+            gh api "repos/$REPO/contents/.github/workflows/$hw_path?ref=$SHA" >/dev/null 2>&1 || return 1
+            ts="$(gh api "repos/$REPO/actions/workflows/$hw_path/runs?event=schedule&per_page=1" \
+                    --jq 'if (.workflow_runs | length) > 0 then (.workflow_runs[0].created_at | fromdateiso8601) else 0 end' 2>/dev/null)" || return 1
+            case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+            now="$(date -u +%s)"
+            [ $((now - ts)) -lt $((4 * 24 * 3600)) ] || return 1
+            HEAVY_RC=0
+            return 0
+          }
           # #511: a cited run is reusable only if it skipped no job but this guard. A called job is listed as
           # "<caller job> / <name>" (#721), so the guard and each trunk-only name match exactly or as that suffix. A job gated on
           # the trunk ref is `skipped` on every branch push and a skipped job does not fail the
@@ -192,14 +235,39 @@ jobs:
           # #734 twin: a skipped job whose exact name a SUCCESSFUL job of the same run also carries is not a
           # skip — the heavy job's two twins (`full` on trunk, `full-staged` elsewhere) share one name and
           # exactly one of them runs. A skip-chained run still fails: its suite jobs have no ran twin.
+          # #877: three tagged lines from the one jobs call: `skips`, `selected-tests` and
+          # `selected-checks` (a successful job whose `colab: selected checks` / `colab: selected tests`
+          # step did not conclude `skipped`; no steps list counts as selected checks). A missing tag
+          # refuses the run.
           reusable() {
-            if ! SK="$(gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
-                   --jq 'if .total_count > (.jobs | length) then "(more than 100 jobs)" else ([.jobs[] | select(.conclusion == "success") | .name]) as $ran | [.jobs[] | select(.conclusion == "skipped" and .name != env.GUARD_NAME and (.name | endswith(" / " + env.GUARD_NAME) | not)) | .name | select(. as $n | any($ran[]; . == $n) | not) | select(. as $n | any((env.TRUNK_ONLY_JOBS // "") | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""); . as $t | $n == $t or ($n | endswith(" / " + $t))) | not)] | join(", ") end' 2>/dev/null)"; then
+            local JOBS TAG
+            if ! JOBS="$(gh api "repos/$REPO/actions/runs/$1/jobs?per_page=100" \
+                   --jq 'if .total_count > (.jobs | length) then "(more than 100 jobs)" else ([.jobs[] | select(.conclusion == "success") | .name]) as $ran | ([.jobs[] | select(.conclusion == "success") | . as $j | select($j.name as $n | any((env.TRUNK_ONLY_JOBS // "") | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""); . as $t | $n == $t or ($n | endswith(" / " + $t))) | not) | if (($j.steps // []) | length) == 0 then "checks \($j.name)" elif any($j.steps[]; .name == "colab: selected checks" and .conclusion != "skipped") then "checks \($j.name)" elif any($j.steps[]; .name == "colab: selected tests" and .conclusion != "skipped") then "tests \($j.name)" else empty end]) as $m | "skips \([.jobs[] | select(.conclusion == "skipped" and .name != env.GUARD_NAME and (.name | endswith(" / " + env.GUARD_NAME) | not)) | .name | select(. as $n | any($ran[]; . == $n) | not) | select(. as $n | any((env.TRUNK_ONLY_JOBS // "") | split(",")[] | gsub("^\\s+|\\s+$"; "") | select(. != ""); . as $t | $n == $t or ($n | endswith(" / " + $t))) | not)] | join(", "))\nselected-tests \([$m[] | select(startswith("tests ")) | ltrimstr("tests ")] | join(", "))\nselected-checks \([$m[] | select(startswith("checks ")) | ltrimstr("checks ")] | join(", "))" end' 2>/dev/null)"; then
               echo "::notice::Could not list the jobs of run $1 — running the full suite (#511)."
+              return 1
+            fi
+            for TAG in skips selected-tests selected-checks; do
+              if ! printf '%s\n' "$JOBS" | grep -q "^$TAG "; then
+                echo "::notice::Could not read the selection marks of run $1 — running the full suite (#877)."
+                return 1
+              fi
+            done
+            SK="$(printf '%s\n' "$JOBS" | sed -n 's/^skips //p')"
+            SEL_TESTS="$(printf '%s\n' "$JOBS" | sed -n 's/^selected-tests //p')"
+            SEL_CHECKS="$(printf '%s\n' "$JOBS" | sed -n 's/^selected-checks //p')"
+            if [ -n "$SEL_CHECKS" ]; then
+              echo "::notice::Run $1 selected checks ($SEL_CHECKS), which no heavy lane runs — running the full suite (#877)."
               return 1
             elif [ -n "$SK" ]; then
               echo "::notice::Run $1 skipped $SK, which this push may run — running the full suite (#511)."
               return 1
+            fi
+            if [ -n "$SEL_TESTS" ]; then
+              if ! heavy_ok; then
+                echo "::notice::Run $1 selected a subset of its tests and no working heavy lane can pay for the full run — running the full suite (#877)."
+                return 1
+              fi
+              RUN_SELECTED=1
             fi
           }
           # The candidate runs, one per line as "<id> <head sha> <url> <branch>", newest first: green
@@ -224,14 +292,20 @@ jobs:
               [ -n "$CID" ] || continue
               case " $TRIED " in *" $CID "*) continue ;; esac
               TRIED="$TRIED $CID"
+              RUN_SELECTED=
               if ! CTREE="$(gh api "repos/$REPO/git/commits/$CSHA" --jq .tree.sha 2>/dev/null)" || [ "$CTREE" != "$OURS" ]; then
                 echo "::notice::Could not confirm the tree of $CSHA — passing over run $CID (#493)."
               elif reusable "$CID"; then
                 tested=true
                 cited="$URL"
-                echo "::notice title=tree-already-green::$URL tree=$OURS head=$CSHA branch=$BR"
-                echo "Tree $OURS already passed this workflow at $CSHA on $BR ($URL) — skipping the suite (#493)."
-                echo "Already tested: tree \`$OURS\` passed this workflow on \`$BR\` — [the run relied on]($URL); suite skipped (#493)." >> "$GITHUB_STEP_SUMMARY"
+                echo "::notice title=tree-already-green::$URL tree=$OURS head=$CSHA branch=$BR${RUN_SELECTED:+ selected}"
+                if [ -n "$RUN_SELECTED" ]; then
+                  echo "Tree $OURS was verified at $CSHA on $BR ($URL), whose run passed on a selection of its tests — skipping the suite; the heavy lane owes the full run (#877)."
+                  echo "Already tested: tree \`$OURS\` passed on a selection of its tests on \`$BR\` — [the run relied on]($URL); suite skipped, the heavy lane owes the full run (#877)." >> "$GITHUB_STEP_SUMMARY"
+                else
+                  echo "Tree $OURS already passed this workflow at $CSHA on $BR ($URL) — skipping the suite (#493)."
+                  echo "Already tested: tree \`$OURS\` passed this workflow on \`$BR\` — [the run relied on]($URL); suite skipped (#493)." >> "$GITHUB_STEP_SUMMARY"
+                fi
                 return 0
               fi
             done
@@ -267,6 +341,10 @@ jobs:
                 echo "No green run of this workflow at sha $SHA or tree $OURS can be cited — running the full suite (#592)."
               fi
             fi
+          elif [ "${CREATED:-}" = "true" ] && grep -Fq "\"$REF_NAME\"" <<< "${TRUNK_BRANCHES:-}"; then
+            # #877: a push that creates a trunk ref is not a batch landing — sha mode must not cite a
+            # branch run that may have selected its tests.
+            echo "::notice::This push created $REF_NAME — a created trunk ref runs the full suite (#877)."
           elif ! N="$(gh api "repos/$REPO/actions/workflows/$WFID/runs?head_sha=$SHA&status=success&per_page=20" \
                  --jq "[.workflow_runs[] | select(.id != $RUN_ID and .event != \"pull_request\")] | length" 2>/dev/null)"; then
             echo "::notice::Could not list this workflow's runs at $SHA — running the full suite (#418)."
@@ -709,11 +787,32 @@ jobs:
             else echo "::warning::No lockfile found — falling back to 'npm install'. Commit a lockfile so CI is reproducible."; npm install; fi
           fi
       - name: Quick
+        id: command
         env:
           QUICK: ${{ inputs.quick }}
         run: |
-          if [ -z "$QUICK" ]; then echo "::notice::No quick command (input \`quick\`) — nothing to run."; exit 0; fi
-          bash -eo pipefail -c "$QUICK"
+          mark=full
+          if [ -z "$QUICK" ]; then
+            echo "::notice::No quick command (input \`quick\`) — nothing to run."
+          else
+            before="$(wc -c < "$GITHUB_OUTPUT")"
+            bash -eo pipefail -c "$QUICK"
+            report="$(tail -c +$((before + 1)) "$GITHUB_OUTPUT" | grep -E '^selected=' || true)"
+            if [ -n "$report" ] && printf '%s\n' "$report" | grep -qvx 'selected=false'; then mark=checks; fi
+          fi
+          echo "mark=$mark" >> "$GITHUB_OUTPUT"
+      # #877: two marks say what kind of thing was left out: `colab: selected checks` (lint, types,
+      # anything the heavy lane does not run) and `colab: selected tests` (tests it does). Each job lists
+      # both steps, unmarked jobs carrying both as `skipped`. The gate never cites a `selected checks`
+      # run; a `selected tests` run only where a working heavy lane pays for the full run.
+      - name: 'colab: selected checks'
+        if: steps.command.outputs.mark != 'full'
+        run: |
+          echo "::notice title=selected-checks::This run selected a subset of its checks (#877) — not a full run."
+      - name: 'colab: selected tests'
+        if: steps.command.outputs.mark == 'tests'
+        run: |
+          echo "::notice title=selected-tests::This run selected a subset of its tests (#877) — not a full run."
 
   # The heavy job, twice (#734): `needs:` cannot be conditional, and a non-trunk run must start it only
   # after `quick` passed while a trunk run must not wait. `full` is the trunk twin (unchanged: beside
@@ -879,11 +978,33 @@ jobs:
             else echo "::warning::No lockfile found — falling back to 'npm install'. Commit a lockfile so CI is reproducible."; npm install; fi
           fi
       - name: Full
+        id: command
         env:
           FULL: ${{ inputs.full }}
         run: |
-          if [ -z "$FULL" ]; then echo "::notice::No full command (input \`full\`) — nothing to run."; exit 0; fi
-          bash -eo pipefail -c "$FULL"
+          mark=full
+          if [ -z "$FULL" ]; then
+            echo "::notice::No full command (input \`full\`) — nothing to run."
+          else
+            before="$(wc -c < "$GITHUB_OUTPUT")"
+            bash -eo pipefail -c "$FULL"
+            report="$(tail -c +$((before + 1)) "$GITHUB_OUTPUT" | grep -E '^selected=' || true)"
+            if [ -n "$report" ] && printf '%s\n' "$report" | grep -qvx 'selected=false'; then mark=tests; fi
+          fi
+          echo "mark=$mark" >> "$GITHUB_OUTPUT"
+      # #877: two marks say what kind of thing was left out: `colab: selected checks` (lint, types,
+      # anything the heavy lane does not run) and `colab: selected tests` (tests it does). Each job lists
+      # both steps, unmarked jobs carrying both as `skipped`. A `selected tests` run is cited on trunk
+      # and `ship-batch/**` only where a working heavy lane pays for the full run. Keep this twin's text
+      # identical.
+      - name: 'colab: selected checks'
+        if: steps.command.outputs.mark == 'checks'
+        run: |
+          echo "::notice title=selected-checks::This run selected a subset of its checks (#877) — not a full run."
+      - name: 'colab: selected tests'
+        if: steps.command.outputs.mark != 'full'
+        run: |
+          echo "::notice title=selected-tests::This run selected a subset of its tests (#877) — not a full run."
 
   full-staged:
     name: Full (test, build)
@@ -1042,8 +1163,30 @@ jobs:
             else echo "::warning::No lockfile found — falling back to 'npm install'. Commit a lockfile so CI is reproducible."; npm install; fi
           fi
       - name: Full
+        id: command
         env:
           FULL: ${{ inputs.full }}
         run: |
-          if [ -z "$FULL" ]; then echo "::notice::No full command (input \`full\`) — nothing to run."; exit 0; fi
-          bash -eo pipefail -c "$FULL"
+          mark=full
+          if [ -z "$FULL" ]; then
+            echo "::notice::No full command (input \`full\`) — nothing to run."
+          else
+            before="$(wc -c < "$GITHUB_OUTPUT")"
+            bash -eo pipefail -c "$FULL"
+            report="$(tail -c +$((before + 1)) "$GITHUB_OUTPUT" | grep -E '^selected=' || true)"
+            if [ -n "$report" ] && printf '%s\n' "$report" | grep -qvx 'selected=false'; then mark=tests; fi
+          fi
+          echo "mark=$mark" >> "$GITHUB_OUTPUT"
+      # #877: two marks say what kind of thing was left out: `colab: selected checks` (lint, types,
+      # anything the heavy lane does not run) and `colab: selected tests` (tests it does). Each job lists
+      # both steps, unmarked jobs carrying both as `skipped`. A `selected tests` run is cited on trunk
+      # and `ship-batch/**` only where a working heavy lane pays for the full run. Keep this twin's text
+      # identical.
+      - name: 'colab: selected checks'
+        if: steps.command.outputs.mark == 'checks'
+        run: |
+          echo "::notice title=selected-checks::This run selected a subset of its checks (#877) — not a full run."
+      - name: 'colab: selected tests'
+        if: steps.command.outputs.mark != 'full'
+        run: |
+          echo "::notice title=selected-tests::This run selected a subset of its tests (#877) — not a full run."

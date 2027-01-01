@@ -43,6 +43,8 @@ identity-vocabulary.*
 .plans/
 .briefs/
 .claude/plans/
+# `gh` writes its per-machine device-id at .local/state/gh/device-id — never commit it.
+/.local/
 
 # ─── Worktrees / local Claude settings (#97) ───
 # A directory here is a full untracked copy of the repo — colab's worktreeSubdir,

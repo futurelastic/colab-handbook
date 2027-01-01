@@ -48,6 +48,11 @@ jobs:
       # Node:
       toolchain: node
       install: auto # npm ci / pnpm install --frozen-lockfile, from the lockfile
+      # Duty (#877): a job that ran only part of its work writes `selected=true` to $GITHUB_OUTPUT
+      # (it then carries a mark step); one that ran everything, or gives no report, is full.
+      # `quick:` leaves out checks — never reused on trunk, and nothing on trunk runs them again.
+      # `full:` leaves out tests only; the heavy lane runs every test it can leave out, and builds
+      # and other checks run whole, so selection belongs in `full:`.
       quick: npm run --if-present typecheck && npm run --if-present lint
       full: npm test --if-present && npm run --if-present build
       #

@@ -63,15 +63,21 @@ function treeSkipCheckRuns(checkRuns) {
   return ids;
 }
 
-/** The citation in a check run's annotations (`[{title, message}]`), or null. */
+/**
+ * The citation in a check run's annotations (`[{title, message}]`), or null.
+ * #877: the cited run may itself have run on a selection of its tests — the notice then ends in
+ * ` selected`. No other tail is legal: an unknown suffix stays unreadable rather than guessed.
+ */
 function parseCitation(annotations) {
   if (!Array.isArray(annotations)) return null;
   const a = annotations.find((x) => x && x.title === NOTICE_TITLE && typeof x.message === 'string');
   if (!a) return null;
-  const m = a.message.trim().match(/^(\S+)\s+tree=([0-9a-f]+)\s+head=([0-9a-f]+)\s+branch=(\S+)$/i);
+  const m = a.message.trim().match(/^(\S+)\s+tree=([0-9a-f]+)\s+head=([0-9a-f]+)\s+branch=(\S+)(?:\s+(selected))?$/i);
   if (!m) return null;
   const runId = (m[1].match(/\/runs\/(\d+)/) || [])[1] || null;
-  return { url: m[1], runId, tree: m[2], head: m[3], branch: m[4] };
+  const cite = { url: m[1], runId, tree: m[2], head: m[3], branch: m[4] };
+  if (m[5]) cite.selected = true;
+  return cite;
 }
 
 /**
@@ -94,12 +100,19 @@ function parseDocsSkip(annotations) {
  * citation could not be read. '' when there is nothing to say (an ordinary green run).
  */
 function citationNote(cites, unreadable = 0, docs = []) {
-  const parts = (cites || []).map((c) =>
-    `relied on ${c.url} (${c.branch}@${String(c.head).slice(0, 7)}${c.proof === 'verified' ? ', tree verified locally' : ', tree not verified locally'})`);
+  const label = (c) =>
+    `${c.url} (${c.branch}@${String(c.head).slice(0, 7)}${c.proof === 'verified' ? ', tree verified locally' : ', tree not verified locally'})`;
+  const full = (cites || []).filter((c) => !c.selected);
+  const selected = (cites || []).filter((c) => c.selected);
+  const parts = full.map((c) => `relied on ${label(c)}`);
   for (let i = 0; i < unreadable; i++) parts.push('cited run unreadable');
   const tree = parts.length ? ` — tree already green (#493): suite skipped, ${parts.join('; ')}` : '';
+  // #877: the cited run passed on a selection of its tests, not the full suite — say so, and who owes it.
+  const sel = selected.length
+    ? ` — suite skipped on a selection of its tests (#877): cited ${selected.map(label).join('; ')} — that run passed on a selection of its tests; the heavy lane owes the full run`
+    : '';
   const doc = (docs || []).map((d) => `${d.files} path(s) since ${String(d.base).slice(0, 7)}, whose green run is ${d.url}`);
-  return tree + (doc.length ? ` — docs-only (#570): suite skipped, ${doc.join('; ')}` : '');
+  return tree + sel + (doc.length ? ` — docs-only (#570): suite skipped, ${doc.join('; ')}` : '');
 }
 
 module.exports = { NOTICE_TITLE, DOCS_NOTICE_TITLE, parseTreeReuse, treeSkipCheckRuns, parseCitation, parseDocsSkip, citationNote };

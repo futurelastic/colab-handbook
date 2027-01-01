@@ -103,7 +103,7 @@ const skipChecks = [
   { id: 12, name: 'Test', status: 'completed', conclusion: 'skipped', suite: 5, annotations: 0 },
   { id: 13, name: 'Secret scan', status: 'completed', conclusion: 'skipped', suite: 5, annotations: 0 },
 ];
-const ann = (head) => [{ title: 'tree-already-green', level: 'notice', message: `${URL} tree=abc head=${head} branch=feat/x-1` }];
+const ann = (head, tail = '') => [{ title: 'tree-already-green', level: 'notice', message: `${URL} tree=abc head=${head} branch=feat/x-1${tail}` }];
 
 test('#493 a cited tree-skip run → GREEN in both readers, naming the run, tree verified locally', () => {
   const fx = fixture();
@@ -180,9 +180,19 @@ test('#493 tree-green.js: the pure readers', () => {
   // a job still running is not a skip shape
   assert.deepStrictEqual(tg.treeSkipCheckRuns([skipChecks[0], { ...skipChecks[1], status: 'in_progress', conclusion: null }]), []);
   assert.deepStrictEqual(tg.parseCitation(ann('bbb222')), { url: URL, runId: '77', tree: 'abc', head: 'bbb222', branch: 'feat/x-1' });
+  // #877: a cited run that passed on a selection of its tests carries the trailing ` selected`.
+  assert.deepStrictEqual(tg.parseCitation(ann('bbb222', ' selected')), { url: URL, runId: '77', tree: 'abc', head: 'bbb222', branch: 'feat/x-1', selected: true });
+  assert.strictEqual(tg.parseCitation(ann('bbb222', ' extra')), null, 'an unknown tail stays unreadable');
   assert.strictEqual(tg.parseCitation([{ title: 'tree-already-green', message: 'garbage' }]), null);
   assert.strictEqual(tg.parseCitation(null), null);
   assert.strictEqual(tg.citationNote([], 0), '');
+  // The plain note keeps its exact wording; a selected cite says "selection" and never "already green".
+  assert.strictEqual(tg.citationNote([tg.parseCitation(ann('bbb222'))], 0),
+    ` — tree already green (#493): suite skipped, relied on ${URL} (feat/x-1@bbb222, tree not verified locally)`);
+  const selNote = tg.citationNote([tg.parseCitation(ann('bbb222', ' selected'))], 0);
+  assert.match(selNote, /selection/);
+  assert.doesNotMatch(selNote, /already green/);
+  assert.match(selNote, /heavy lane owes the full run/);
   assert.strictEqual(tg.parseTreeReuse({}).declared, false);
   assert.deepStrictEqual([tg.parseTreeReuse({ 'tree-reuse': 'off' }).valid, tg.parseTreeReuse({ 'tree-reuse': 'off' }).off], [true, true]);
   assert.strictEqual(tg.parseTreeReuse({ 'tree-reuse': false }).valid, true);

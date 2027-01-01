@@ -252,6 +252,18 @@ once, for every caller; `ci-node.yml`, `ci-python.yml` and `ci-laravel.yml` are 
   Give both twins one `name:` and identical steps. If your copy carries the dedupe guard, its #511 skip
   rule must also pass over a skipped job whose name a successful job of the same run carries (the call's
   guard does — copy that `jq`), or no branch run can be cited at the landing again.
+- **A job that ran only part of its work says so (#877).** Two mark steps name what was left out:
+  `colab: selected checks` (lint, types, anything else) and `colab: selected tests` (tests, which the
+  heavy lane runs). Every job lists both, `skipped` when nothing was left out; a command that selected
+  writes `selected=true` to `$GITHUB_OUTPUT`, and the call sets the right mark (`quick:` checks,
+  `full:` tests). An adopter's own selecting job adds the step with the right name. Duty at `quick:` and
+  `full:`: **`full:` leaves out tests only** — the heavy lane runs every test it can leave out, and
+  builds and other checks run whole; a `quick:` selection is never reused on trunk, so selection belongs
+  in `full:`. The gate never cites a `selected checks` run (or a successful job with no `steps`), and
+  cites a `selected tests` run on trunk or `ship-batch/**` only when a working heavy lane pays for the
+  full run; its notice ends in ` selected`. **The marks need a gate from the release that carries #877
+  or later** — a copied gate, or a call pinned before it, can still cite a selected run.
+
 - **Mid-session backup pushes start no run at all** when they go to `refs/backup/<branch>` instead of the
   branch (CONVENTIONS.md §7, *One verdict per tree*, rule 5).
 - **The package caches moved too**: npm, pip and Composer, each on only on a GitHub-hosted runner and with

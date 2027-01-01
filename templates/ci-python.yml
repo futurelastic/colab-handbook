@@ -120,6 +120,9 @@ jobs:
       install: auto # pip install -e . (or -r requirements.txt), then requirements-dev.txt
       # EDIT: PACKAGE_DIR is the importable package/directory to byte-compile and typecheck — often
       # `src` or the app name. A tool that is not installed is skipped with a notice.
+      # Duty (#877): a command that ran only part of its work writes `selected=true` to
+      # $GITHUB_OUTPUT; one that ran everything, or gives no report, is full. A `quick:` selection
+      # is never reused on trunk (nothing there re-runs lint/types), so selection belongs in `full:`.
       quick: |
         PACKAGE_DIR=.
         python -m compileall -q "$PACKAGE_DIR"
@@ -127,6 +130,8 @@ jobs:
         if has ruff; then python -m ruff check .; fi
         if has mypy; then python -m mypy "$PACKAGE_DIR"; fi
       # Everything not marked heavy; ci-heavy.yml runs the rest. Exit 5 = no test selected.
+      # Duty (#877): `full:` leaves out tests only — the heavy lane runs every test it can leave
+      # out, and builds and other checks run whole. Report `selected=true` when tests were left out.
       full: |
         if python -m pytest --version >/dev/null 2>&1; then
           python -m pytest -q -m "not heavy" || [ $? -eq 5 ]

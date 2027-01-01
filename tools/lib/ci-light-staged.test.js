@@ -142,7 +142,10 @@ test('the proof passes a staged branch run and a trunk run, and fails every brok
   // Fake gh: `gh api <url>` prints $FIX; nothing else is called.
   fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncat "$FIX"\n', { mode: 0o755 });
   const Q = 'ci / Quick (lint, types, unit)'; const F = 'ci / Full (test, build)';
-  const job = (name, conclusion, started_at, completed_at) => ({ name, conclusion, started_at, completed_at });
+  const job = (name, conclusion, started_at, completed_at, steps) => ({
+    name, conclusion, started_at, completed_at,
+    ...(steps !== undefined ? { steps } : conclusion === 'success' ? { steps: [{ name: 'colab: selected tests', conclusion: 'skipped' }, { name: 'colab: selected checks', conclusion: 'skipped' }] } : {}),
+  });
   const run = (ref, list) => {
     const fix = path.join(dir, `fx-${Math.random().toString(36).slice(2)}.json`);
     fs.writeFileSync(fix, JSON.stringify({ total_count: list.length, jobs: list }));
@@ -169,6 +172,12 @@ test('the proof passes a staged branch run and a trunk run, and fails every brok
     // Trunk: one twin ran, one skipped, no ordering demanded → pass, even when full started first.
     r = run('main', [quick, job(F, 'success', '2026-11-13T10:00:02Z', '2026-11-13T10:03:00Z'), job(F, 'skipped', null, null)]);
     assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    // #877: an unmarked success job missing either mark step, or with a selected mark, fails the proof.
+    for (const steps of [[], [{ name: 'colab: selected tests', conclusion: 'success' }], [{ name: 'colab: selected tests', conclusion: 'skipped' }], [{ name: 'colab: selected checks', conclusion: 'success' }]]) {
+      r = run('main', [quick, job(F, 'success', '2026-11-13T10:00:02Z', '2026-11-13T10:03:00Z', steps), job(F, 'skipped', null, null)]);
+      assert.notStrictEqual(r.status, 0, `mark steps ${JSON.stringify(steps)}`);
+      assert.match(r.stdout + r.stderr, /colab: selected tests/);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
