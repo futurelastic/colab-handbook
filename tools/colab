@@ -2113,7 +2113,7 @@ function measureCandidateConditions(repoAbs, { sha, lastFinal, at, readRuns, iss
     const note = releaseCut.verifyingNote(read);
     const rows = releaseCut.withoutSkippedOnlyWorkflows(read.rows);
     const run = git.summarizeRunsForCommit(rows, sha);
-    if (!run) ci = { ok: false, detail: `${forgeCi(repoAbs) ? 'the forge\'s commit statuses could not be read' : 'gh run list failed'} — cannot confirm CI at ${at}` };
+    if (!run) ci = { ok: false, detail: `${forgeCi(repoAbs) ? 'the forge\'s commit statuses could not be read' : 'the runs could not be read — gh run list failed'} — cannot confirm CI at ${at}` };
     else { const v = classifyCiRun(repoAbs, run, at); ci = { ok: v.ok, detail: v.detail + note }; }
     suite = releaseCut.fullSuiteVerdict(rows, at);
     if (note && rows) suite = { ...suite, detail: suite.detail + note };
@@ -3128,7 +3128,7 @@ function cmdReleaseFinalize(argv) {
         const at = `${cand.tag}@${shortSha(cand.sha)}`;
         const lenRows = releaseCut.withoutSkippedOnlyWorkflows(releaseCut.verifyingRunsForCut(releaseCut.withoutOwnWorkflow(d.rows), verifyingPolicy(repoAbs, 'main')).rows); // #425 + #616 + #772, as the first read does
         const run = git.summarizeRunsForCommit(lenRows, cand.sha);
-        const ci = run ? (({ ok, detail }) => ({ ok, detail }))(classifyCiRun(repoAbs, run, at)) : { ok: false, detail: `gh run list failed — cannot confirm CI at ${at}` };
+        const ci = run ? (({ ok, detail }) => ({ ok, detail }))(classifyCiRun(repoAbs, run, at)) : { ok: false, detail: `the runs could not be read — gh run list failed; cannot confirm CI at ${at}` };
         deployReport = { failures: d.failures, ci, suite: releaseCut.fullSuiteVerdict(lenRows, at), cutRun: releaseFinalize.cutRunVerdict(d.rows, cutRunOpts) };
       }
     }
@@ -13861,7 +13861,28 @@ function readCiVerdict(repoAbs, gh, target, trunk) {
     run = git.ghRunForSha(repoAbs, trunk, undefined, undefined, { verifying: verifyingPolicy(repoAbs, trunk) });
     via = `${trunk} (line "${target}" has no runs — ungated, advisory)`;
   }
-  if (!run) return { run: null, final: true, verdict: { ok: false, class: SELF_CLEARING, detail: 'gh run list failed' } };
+  if (!run) {
+    // #887: a failed branch read (`null` — refused/unreadable, or a full fallback window without a
+    // verifying run) is a second opinion away from "could not be read": the by-commit read (#413)
+    // can still find the verifying run. Only when that finds nothing either is the read failed.
+    const remoteHead = (b) => {
+      const remote = git.remoteInfo(repoAbs).name || 'origin';
+      const ls = git.git(['ls-remote', remote, `refs/heads/${b}`], repoAbs);
+      const sha = ls.ok ? ((ls.stdout.split('\n')[0] || '').split('\t')[0] || '').trim() : '';
+      return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+    };
+    for (const b of (target !== trunk ? [target, trunk] : [target])) {
+      const sha = remoteHead(b);
+      if (!sha) continue;
+      const byCommit = git.ghRunForCommitAnyRef(repoAbs, sha, undefined, { verifying: verifyingPolicy(repoAbs, b) });
+      if (byCommit && byCommit.status !== 'none') {
+        run = byCommit;
+        via = `${b} (by commit — the branch read failed)`;
+        break;
+      }
+    }
+    if (!run) return { run: null, final: true, verdict: { ok: false, class: SELF_CLEARING, detail: 'CI could not be read — gh run list failed' } };
+  }
   // #413: an empty BRANCH-filtered read of trunk's head is a second opinion away from `none`. It was
   // measured coming back empty for a trunk sha whose green run existed, then clearing a minute later
   // — and `none` classes HUMAN_GATED, so a transient read parked a ready candidate for a human.
@@ -14293,6 +14314,8 @@ function shipStaleBaseCheck(repoAbs, gh, base, branch) {
  * ship-batch.js's own `memberEligibility` applied to the SAME `_batchMember` report `colab ship
  * --batch` reads — never a second list of serial classes. Null when ship-batch is not enabled (the
  * stale-base text is today's), else `{ eligible, branch, why }` handed to `staleBaseDetail`.
+ * #883: a refusal's `notYet`/`next` ride along so the text can say "wait/fix, then --batch" instead
+ * of the serial merge instruction.
  */
 function staleBaseBatchFact(repoAbs, doc, trunk, target, branch, opts) {
   const cfg = shipBatch.parseShipBatch(doc);
@@ -14322,7 +14345,7 @@ function staleBaseBatchFact(repoAbs, doc, trunk, target, branch, opts) {
   const el = shipBatch.memberEligibility(report, ciClass, {
     trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')),
   });
-  return { eligible: !!el.ok, branch, why: el.why };
+  return { eligible: !!el.ok, branch, why: el.why, ...(el.notYet ? { notYet: true, next: el.next } : {}) };
 }
 
 /** #876: re-word a `stale-base` result with the batch fact, keeping verdict, class and ok untouched. */

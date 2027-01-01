@@ -361,15 +361,68 @@ jobs:
   #         MIN_ACCESSIBILITY: "0.95" # Lighthouse accessibility score (0..1)
   #       run: |
   #         set -euo pipefail
+  #         PORT=4173
   #         # EDIT: serve the built site (`dist/`) on 127.0.0.1:4173.
-  #         npx --yes serve -l 4173 dist &
+  #         # #884: refuse a taken port first — `serve` would otherwise switch to another port and
+  #         # the readiness loop below would measure whatever answered on 4173.
+  #         if ! PORT="$PORT" node -e '
+  #           const net = require("net");
+  #           const s = net.createServer();
+  #           s.once("error", () => process.exit(1));
+  #           s.listen(Number(process.env.PORT), "127.0.0.1", () => s.close(() => process.exit(0)));
+  #         '; then
+  #           echo "::error::127.0.0.1:${PORT} is already in use — refusing to measure a server this step did not start"
+  #           exit 1
+  #         fi
+  #         npx --yes serve --no-port-switching -l "$PORT" dist &
   #         server=$!
-  #         trap 'kill "$server" 2>/dev/null || true' EXIT
+  #         # #884: stop the WHOLE tree we started (npx and the serve child it spawned) on success and
+  #         # on failure — `kill "$server"` alone left `serve` listening on the port.
+  #         descendants() {
+  #           local pid="$1" child
+  #           for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+  #             descendants "$child"
+  #             echo "$child"
+  #           done
+  #         }
+  #         stop_server() {
+  #           local pid="${server:-}"
+  #           [ -n "$pid" ] || return 0
+  #           local tree
+  #           tree="$(descendants "$pid")"
+  #           local p i alive
+  #           for p in $tree; do kill "$p" 2>/dev/null || true; done
+  #           kill "$pid" 2>/dev/null || true
+  #           for i in $(seq 1 50); do
+  #             alive=0
+  #             for p in $tree $pid; do kill -0 "$p" 2>/dev/null && alive=1; done
+  #             if [ "$alive" -eq 0 ]; then break; fi
+  #             sleep 0.1
+  #           done
+  #           for p in $tree $pid; do
+  #             if kill -0 "$p" 2>/dev/null; then kill -9 "$p" 2>/dev/null || true; fi
+  #           done
+  #           wait "$pid" 2>/dev/null || true
+  #         }
+  #         trap stop_server EXIT
+  #         trap 'exit 130' INT
+  #         trap 'exit 143' TERM
+  #         ready=0
   #         for i in $(seq 1 30); do
-  #           curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1 && break
+  #           if ! kill -0 "$server" 2>/dev/null; then
+  #             echo "::error::the page-limits server exited before listening on 127.0.0.1:${PORT} — the port was taken or serve failed to start"
+  #             exit 1
+  #           fi
+  #           if curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 && kill -0 "$server" 2>/dev/null; then
+  #             ready=1
+  #             break
+  #           fi
   #           sleep 1
   #         done
-  #         curl -fsS http://127.0.0.1:4173/ >/dev/null
+  #         if [ "$ready" -ne 1 ]; then
+  #           echo "::error::the page-limits server did not listen on 127.0.0.1:${PORT} within 30s"
+  #           exit 1
+  #         fi
   #         fail=0
   #         n=0
   #         while IFS= read -r page; do
@@ -441,15 +494,68 @@ jobs:
   #         MIN_ACCESSIBILITY: "0.95" # Lighthouse accessibility score (0..1)
   #       run: |
   #         set -euo pipefail
+  #         PORT=4173
   #         # EDIT: serve the built site (`dist/`) on 127.0.0.1:4173.
-  #         npx --yes serve -l 4173 dist &
+  #         # #884: refuse a taken port first — `serve` would otherwise switch to another port and
+  #         # the readiness loop below would measure whatever answered on 4173.
+  #         if ! PORT="$PORT" node -e '
+  #           const net = require("net");
+  #           const s = net.createServer();
+  #           s.once("error", () => process.exit(1));
+  #           s.listen(Number(process.env.PORT), "127.0.0.1", () => s.close(() => process.exit(0)));
+  #         '; then
+  #           echo "::error::127.0.0.1:${PORT} is already in use — refusing to measure a server this step did not start"
+  #           exit 1
+  #         fi
+  #         npx --yes serve --no-port-switching -l "$PORT" dist &
   #         server=$!
-  #         trap 'kill "$server" 2>/dev/null || true' EXIT
+  #         # #884: stop the WHOLE tree we started (npx and the serve child it spawned) on success and
+  #         # on failure — `kill "$server"` alone left `serve` listening on the port.
+  #         descendants() {
+  #           local pid="$1" child
+  #           for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+  #             descendants "$child"
+  #             echo "$child"
+  #           done
+  #         }
+  #         stop_server() {
+  #           local pid="${server:-}"
+  #           [ -n "$pid" ] || return 0
+  #           local tree
+  #           tree="$(descendants "$pid")"
+  #           local p i alive
+  #           for p in $tree; do kill "$p" 2>/dev/null || true; done
+  #           kill "$pid" 2>/dev/null || true
+  #           for i in $(seq 1 50); do
+  #             alive=0
+  #             for p in $tree $pid; do kill -0 "$p" 2>/dev/null && alive=1; done
+  #             if [ "$alive" -eq 0 ]; then break; fi
+  #             sleep 0.1
+  #           done
+  #           for p in $tree $pid; do
+  #             if kill -0 "$p" 2>/dev/null; then kill -9 "$p" 2>/dev/null || true; fi
+  #           done
+  #           wait "$pid" 2>/dev/null || true
+  #         }
+  #         trap stop_server EXIT
+  #         trap 'exit 130' INT
+  #         trap 'exit 143' TERM
+  #         ready=0
   #         for i in $(seq 1 30); do
-  #           curl -fsS http://127.0.0.1:4173/ >/dev/null 2>&1 && break
+  #           if ! kill -0 "$server" 2>/dev/null; then
+  #             echo "::error::the page-limits server exited before listening on 127.0.0.1:${PORT} — the port was taken or serve failed to start"
+  #             exit 1
+  #           fi
+  #           if curl -fsS "http://127.0.0.1:${PORT}/" >/dev/null 2>&1 && kill -0 "$server" 2>/dev/null; then
+  #             ready=1
+  #             break
+  #           fi
   #           sleep 1
   #         done
-  #         curl -fsS http://127.0.0.1:4173/ >/dev/null
+  #         if [ "$ready" -ne 1 ]; then
+  #           echo "::error::the page-limits server did not listen on 127.0.0.1:${PORT} within 30s"
+  #           exit 1
+  #         fi
   #         fail=0
   #         n=0
   #         while IFS= read -r page; do

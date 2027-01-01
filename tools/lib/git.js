@@ -1246,9 +1246,9 @@ function ghRunForSha(repo, branch, limit = 10, remote = remoteInfo(repo).name ||
  * (#321). Same query, same `--json` field set, same filter; split out so both share one filter
  * rather than drifting apart the way `shipCiCheck` and `ci-grant`'s red check once did.
  *
- * Returns the (possibly empty) array of rows at `sha`, or `null` on a `gh`/parse failure or a
- * missing `sha` — `null` is "the read failed", never "no runs", exactly as it is for the singular
- * function below.
+ * Returns the (possibly empty) array of rows at `sha`, or `null` on a `gh`/parse failure, a
+ * missing `sha`, or a fallback window that filled without a verifying run (#887) — `null` is "the
+ * read failed", never "no runs", exactly as it is for the singular function below.
  *
  * WHY A CALLER WOULD WANT ALL OF THEM. `ghRunForCommit` answers "is this sha green", for which one
  * picked row is the right answer. It is the WRONG answer for "which jobs are red at this sha": a
@@ -1295,6 +1295,10 @@ function ghRunsForCommit(repo, branch, sha, limit = 10) {
   if (!Array.isArray(runs)) return null;
   const forSha = runs.filter((x) => x && x.headSha === sha)
     .map(({ workflowDatabaseId, ...x }) => ({ ...x, workflowId: workflowDatabaseId ?? null }));
+  // #887: a window that came back FULL without a verifying event among the sha's rows is unread —
+  // the verifying run may sit below the window's edge (a trunk quiet enough to be crowded by
+  // `schedule` / `issues` rows), so calling it "no run at this sha" would be a lie.
+  if (runs.length >= limit && !forSha.some(isVerifyingRunRow)) return null;
   // #413: an empty filter over a sha that HAS a green run was measured intermittently and never
   // reproduced. Opt-in trace of what the read actually returned, so the next occurrence says
   // whether gh answered nothing, answered other shas, or failed in a way that parsed as [].
@@ -1316,7 +1320,9 @@ function ghRunsForCommit(repo, branch, sha, limit = 10) {
 function ghApiConditional(repo, apiPath, etag) {
   const ciWait = require('./ci-wait');
   const args = ['api', '-i', ...(etag ? ['-H', `If-None-Match: ${etag}`] : []), apiPath];
-  const r = gh(args, { cwd: repo, timeoutMs: 60000 });
+  // #887: a saturated per-sha read can pass 1 MiB (measured: 87 runs, ~1.28 MB); spawnSync's
+  // default buffer would kill `gh` with ENOBUFS and turn a readable answer into "read failed".
+  const r = gh(args, { cwd: repo, timeoutMs: 60000, maxBuffer: DIFF_MAX_BUFFER });
   const http = ciWait.parseHttp(r.stdout);
   return ciWait.classifyResponse({ ...http, stderr: r.stderr });
 }
@@ -1357,7 +1363,13 @@ function ghRunsAtShaRest(repo, sha, branch) {
   const q = `head_sha=${encodeURIComponent(sha)}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&per_page=100`;
   const r = ghApiConditional(repo, `repos/{owner}/{repo}/actions/runs?${q}`);
   if (r.kind === 'rate-limited') return { rateLimited: true, detail: r.detail };
-  if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) return {};
+  if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) {
+    // #887: only an answer that never spoke HTTP may fall through to `gh run list` below — an old
+    // gh without `api -i`, or a test stub that answers `run list` only. A real HTTP failure (a 4xx,
+    // or a 2xx whose body was cut off or unparseable) is "the read failed", never "no run".
+    if (r.kind === 'error' && r.status == null) return {};
+    return { unread: true, detail: `runs read failed (${r.detail || r.kind})` };
+  }
   let rows = r.json.workflow_runs.map(ciWait.restRow).filter((x) => x.headSha === sha);
   // #771: a page the sha's runs overflow (total_count > what came back) is full of whatever is
   // NEWEST at the sha — on a quiet trunk an hourly `schedule` workflow — and the verifying run, which
@@ -1369,7 +1381,7 @@ function ghRunsAtShaRest(repo, sha, branch) {
   }
   if (rows.length) return { rows };
   const fb = ghRunsAtShaUnfiltered(repo, sha, branch);
-  if (fb.rateLimited) return fb;
+  if (fb.rateLimited || fb.unread) return fb;
   return { rows: fb.rows && fb.rows.length ? fb.rows : rows };
 }
 
@@ -1382,6 +1394,15 @@ function ghRunsAtShaRest(repo, sha, branch) {
  */
 function saturationEvents() {
   return [...require('./verify-runs').VERIFYING_EVENTS, 'workflow_dispatch'];
+}
+
+/**
+ * #887: can this row's event VERIFY the code (or is the field absent — absence never excludes a
+ * row, as in isRepoOwnedRun)? `schedule` / `issues` / `workflow_run` rows are the crowd a full
+ * window is made of; they do not tell whether the sha's verifying run sits below the window's edge.
+ */
+function isVerifyingRunRow(x) {
+  return !!x && (!x.event || saturationEvents().includes(x.event));
 }
 
 /** #771: `a` plus the rows of `b` whose run id `a` does not hold, in order. */
@@ -1421,7 +1442,8 @@ const UNFILTERED_SKEW_MS = 60 * 60 * 1000;
  * UNFILTERED_RUN_PAGES pages. It stops early on a short page, and on a page whose oldest run was
  * created before the commit, with UNFILTERED_SKEW_MS of margin. A sha with no run yet usually
  * costs one extra read, because page 1 already reaches back past the commit. Returns `{ rows }`
- * (possibly empty), `{ rateLimited: true }`, or `{}` when no page could be read.
+ * (possibly empty), `{ rateLimited: true }`, `{ unread: true }` when a page failed for any reason
+ * other than an old `gh` (#887), or `{}` when an old `gh` (no HTTP answer) read no page.
  */
 function ghRunsAtShaUnfiltered(repo, sha, branch) {
   const ciWait = require('./ci-wait');
@@ -1429,10 +1451,16 @@ function ghRunsAtShaUnfiltered(repo, sha, branch) {
   const floor = born == null ? null : born - UNFILTERED_SKEW_MS;
   const found = [];
   let readAny = false;
+  let unreadDetail = null;
   for (let page = 1; page <= UNFILTERED_RUN_PAGES; page++) {
     const r = ghApiConditional(repo, `repos/{owner}/{repo}/actions/runs?per_page=100&page=${page}`);
     if (r.kind === 'rate-limited') return { rateLimited: true, detail: r.detail };
-    if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) break;
+    if (r.kind !== 'ok' || !r.json || !Array.isArray(r.json.workflow_runs)) {
+      // #887: an old gh (no HTTP answer at all) lets the caller fall back; a real HTTP failure on
+      // any page makes the listing INCOMPLETE — "the read failed", never "nothing there".
+      if (!(r.kind === 'error' && r.status == null)) unreadDetail = `unfiltered listing read failed (${r.detail || r.kind})`;
+      break;
+    }
     readAny = true;
     const raw = r.json.workflow_runs;
     for (const x of raw) {
@@ -1447,6 +1475,7 @@ function ghRunsAtShaUnfiltered(repo, sha, branch) {
     }, null);
     if (floor != null && oldest != null && oldest < floor) break;
   }
+  if (unreadDetail) return { unread: true, detail: unreadDetail };
   return readAny ? { rows: found } : {};
 }
 
@@ -1535,6 +1564,7 @@ function ghRunsAtCommit(repo, sha, limit = 100) {
   const full = fullSha(repo, sha);
   if (full !== sha) return rows; // an abbreviated sha would match no fallback row against `sha` anyway
   const fb = ghRunsAtShaUnfiltered(repo, full, null);
+  if (fb.unread) return null; // #887: the re-read failed; the empty set is not evidence of "no run"
   return fb.rows && fb.rows.length ? fb.rows.slice(0, limit) : rows;
 }
 

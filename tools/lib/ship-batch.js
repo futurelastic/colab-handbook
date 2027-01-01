@@ -384,22 +384,34 @@ function branchCiClass(summary, canArrive) {
  * so its own green head is enough to join (`ok: true, aloneOnly: true`). It is never a member of a
  * batch of several (selectMembers holds it out, naming it alone), and `chained` is refused: a
  * child built `--onto` it would be graded by workflows that have not reached trunk.
+ *
+ * #883: a refusal also says whether it is a **serial class** (`{ok: false, why}`: migration, core
+ * path, docs-only door, adopted branch, grant/cure, another base, a hand-merge conflict with trunk —
+ * the merge instruction is the right next step) or **not yet** (`{ok: false, why, notYet: true,
+ * next}`: own run in flight, red at its own head, own preconditions failing such as trunk CI still
+ * running — wait or fix what `next` names, then `colab ship --batch`). Only `staleBaseDetail` reads
+ * `notYet`; who may join a batch, the verdict, its class and the exit code are unchanged.
  */
 function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false, chained = false } = {}) {
   const no = (why) => ({ ok: false, why });
-  if (!report) return no('its own ship precondition read failed');
+  const notYet = (why, next) => ({ ok: false, why, notYet: true, next });
+  if (!report) return notYet('its own ship precondition read failed', 're-run ship when its preconditions can be read');
+  // Any migration refuses, granted or not, whichever role granted it (#401) — the grant is a
+  // per-member door judged against ONE head, never a batch. Checked before `!report.ok` because an
+  // ungranted migration fails the preconditions row, and the migration class is the one to name.
+  if (report.migrationGrant) return no('it carries migrations (granted or not) — a per-member door, never a batch');
   if (!report.ok) {
     const failed = (report.checks || []).filter((c) => !c.ok).map((c) => c.name);
-    return no(`its own ship preconditions fail (${failed.join(', ') || 'see colab ship --dry'})`);
+    const why = `its own ship preconditions fail (${failed.join(', ') || 'see colab ship --dry'})`;
+    // #883: a conflict with trunk is a reason to merge trunk in (CONVENTIONS.md §4), not a wait.
+    if (failed.includes('no hand-merge conflict')) return no(why);
+    return notYet(why, 'fix what its preconditions name');
   }
   if (report.mode !== 'squash') return no(`completion path is ${report.mode}, not a squash`);
   if (report.target !== trunk) return no(`its base is "${report.target}", not ${trunk}`);
   if (!report.autonomyGate || report.autonomyGate.via !== 'auto-trunk') {
     return no('it lands through the docs-only door (#345), which is judged per branch');
   }
-  // Any migration refuses, granted or not, whichever role granted it (#401) — the grant is a
-  // per-member door judged against ONE head, never a batch.
-  if (report.migrationGrant) return no('it carries migrations (granted or not) — a per-member door, never a batch');
   if (report.ciGrant || report.ciCure) return no('trunk CI passes for it only through a grant/cure door — per member, never a batch');
   if (report.coreReview && (report.coreReview.verdict === 'pending' || report.coreReview.verdict === 'approved')) {
     return no('it touches a core path under review (#350)');
@@ -415,8 +427,8 @@ function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false, c
       ? { ok: true, aloneOnly: true, why: `own head CI: ${ciClass} — edits .github/workflows/** — lands alone only` }
       : { ok: true, why: `own head CI: ${ciClass}` };
   }
-  if (ciClass === 'red') return no('red at its own head — it goes back to its implementer');
-  return no(`its own head CI has not finished (${ciClass}) — not joinable yet`);
+  if (ciClass === 'red') return notYet('red at its own head — it goes back to its implementer', 'fix the red at its own head first');
+  return notYet(`its own head CI has not finished (${ciClass}) — not joinable yet`, 'wait for its own head CI run to finish');
 }
 
 /**

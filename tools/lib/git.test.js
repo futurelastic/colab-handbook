@@ -263,8 +263,12 @@ function fixture() {
   // gets runs.json verbatim, so every pre-existing case below is unaffected.
   const jobsFile = path.join(root, 'jobs.json');
   fs.writeFileSync(jobsFile, JSON.stringify({ jobs: [] }));
+  // #887: when a test writes a REST answer here, `api -i …` answers it verbatim (HTTP head + body);
+  // otherwise `api -i` falls through to runs.json, which has no HTTP status line — the old-gh shape
+  // every pre-existing case relies on.
+  const restFile = path.join(root, 'rest.txt');
   fs.writeFileSync(path.join(bin, 'gh'),
-    `#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "view" ]; then cat "${jobsFile}"; exit 0; fi\ncat "${runsFile}"\n`,
+    `#!/bin/sh\nif [ "$1" = "run" ] && [ "$2" = "view" ]; then cat "${jobsFile}"; exit 0; fi\nif [ "$1" = "api" ] && [ "$2" = "-i" ] && [ -f "${restFile}" ]; then cat "${restFile}"; exit 0; fi\ncat "${runsFile}"\n`,
     { mode: 0o755 });
   // a `gh` that always fails, for the "gh run list failed" case
   const failBin = path.join(root, 'bin-fail');
@@ -285,9 +289,22 @@ function fixture() {
     return withFakeGh(runs, bin, fn);
   }
 
+  /** #887: `gh api -i …` answers `restText` verbatim (HTTP head + body); `gh run list` answers `runs`. */
+  function withRestAnswer(restText, runs, fn) {
+    fs.writeFileSync(restFile, restText);
+    if (runs !== null) fs.writeFileSync(runsFile, JSON.stringify(runs));
+    const prevPath = process.env.PATH;
+    process.env.PATH = `${bin}:${prevPath}`;
+    try { return fn(); } finally {
+      process.env.PATH = prevPath;
+      try { fs.unlinkSync(restFile); } catch (_) {}
+    }
+  }
+
   return {
     work, sha,
     withFakeGh: (runs, fn) => withFakeGh(runs, bin, fn),
+    withRestAnswer,
     withFailingGh: (fn) => withFakeGh([], failBin, fn),
     withFakeGhJobs,
   };
@@ -1554,4 +1571,67 @@ test('#691: summarizeRunsForCommit (opts.finishedRed) lists every judged run tha
   assert.strictEqual(green.finishedRed, undefined, 'absent when nothing finished red');
   const notAsked = git.summarizeRunsForCommit([row('CI', 'completed', 'failure')], 'f691');
   assert.strictEqual(notAsked.finishedRed, undefined, 'opt-in — a reader that never asked sees no new field');
+});
+
+// --- #887: the run read's buffer, failure kinds, and the full fallback window --------------------
+
+test('#887: ghRunsForCommit reads a REST answer above 1 MiB — 87 runs, the green push run the oldest', () => {
+  const fx = fixture();
+  const pad = 'x'.repeat(14000);
+  const at = (i) => new Date(Date.UTC(2027, 0, 1, 1, i)).toISOString();
+  const skipped = Array.from({ length: 86 }, (_, i) => ({
+    id: 500 + i, name: 'label-sync', status: 'completed', conclusion: 'skipped', event: 'issues',
+    head_sha: fx.sha, head_branch: 'main', workflow_id: 9, run_attempt: 1,
+    created_at: at(i), updated_at: at(i), run_started_at: at(i), note: pad,
+  }));
+  const green = {
+    id: 100, name: 'CI', status: 'completed', conclusion: 'success', event: 'push',
+    head_sha: fx.sha, head_branch: 'main', workflow_id: 7, run_attempt: 1,
+    created_at: at(0), updated_at: at(0), run_started_at: at(0),
+  };
+  // newest first: the green push run is the OLDEST row, as on the measured commit
+  const body = JSON.stringify({ total_count: 87, workflow_runs: [...skipped, green] });
+  assert.ok(Buffer.byteLength(body) > 1024 * 1024, `stub answer is ${Buffer.byteLength(body)} bytes, needs > 1 MiB`);
+  // the branch fallback would only see one skipped row — proof the 87 came through the REST read
+  const fallback = [{ headSha: fx.sha, status: 'completed', conclusion: 'skipped', workflowName: 'label-sync', event: 'issues' }];
+  const rows = fx.withRestAnswer(`HTTP/2.0 200 OK\r\nEtag: "e"\r\n\r\n${body}`, fallback,
+    () => git.ghRunsForCommit(fx.work, 'main', fx.sha));
+  assert.ok(Array.isArray(rows), `expected the 87 rows, got ${rows}`);
+  assert.strictEqual(rows.length, 87);
+  const push = rows.find((r) => r.event === 'push');
+  assert.ok(push, 'the green push run must be among the rows');
+  assert.strictEqual(push.conclusion, 'success');
+  assert.strictEqual(push.workflowName, 'CI');
+});
+
+test('#887: a REST read that fails with a real HTTP status is unread (null), never an old-gh fallback to `run list`', () => {
+  const fx = fixture();
+  const green = [{ headSha: fx.sha, status: 'completed', conclusion: 'success', workflowName: 'CI', event: 'push' }];
+  for (const answer of [
+    'HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{"total_count":87,"workflow_runs":[{"head_sha":',
+    'HTTP/2.0 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{"message":"boom"}',
+  ]) {
+    const rows = fx.withRestAnswer(answer, green, () => git.ghRunsForCommit(fx.work, 'main', fx.sha));
+    assert.strictEqual(rows, null, `a failed REST read must be null, not a fallback read: ${JSON.stringify(answer)}`);
+  }
+});
+
+test('#887: a fallback window that comes back FULL without a verifying run is unread (null)', () => {
+  const fx = fixture();
+  const iso = '2027-01-01T00:00:00Z';
+  const skipped = Array.from({ length: 10 }, (_, i) => ({
+    headSha: fx.sha, status: 'completed', conclusion: 'skipped', workflowName: 'label-sync', event: 'issues',
+    createdAt: iso, databaseId: 300 + i,
+  }));
+  // no rest answer: `api -i` gets runs.json (no HTTP status line — an old gh), so the branch window is read
+  const unread = fx.withFakeGh(skipped, () => git.ghRunsForCommit(fx.work, 'main', fx.sha));
+  assert.strictEqual(unread, null, 'a full window of issues rows cannot prove there is no verifying run');
+  const withPush = [...skipped.slice(0, 9), {
+    headSha: fx.sha, status: 'completed', conclusion: 'success', workflowName: 'CI', event: 'push',
+    createdAt: iso, databaseId: 999,
+  }];
+  const rows = fx.withFakeGh(withPush, () => git.ghRunsForCommit(fx.work, 'main', fx.sha));
+  assert.ok(Array.isArray(rows), 'a verifying run in the full window is a readable answer');
+  assert.strictEqual(rows.length, 10);
+  assert.ok(rows.some((r) => r.event === 'push' && r.conclusion === 'success'));
 });

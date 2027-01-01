@@ -32,10 +32,12 @@
  *                                  name `ghUsable` is still accepted.
  * @param {boolean|null} [a.forgeCiDefined] - on a forge only (#826): does the head's tree OR the base
  *                                  tip's tree define CI? null = unreadable. Absent on GitHub.
- * @param {{eligible:boolean, why?:string, branch?:string}} [a.batch] - #876: would a batch take this
+ * @param {{eligible:boolean, why?:string, branch?:string, notYet?:boolean, next?:string}} [a.batch] - #876: would a batch take this
  *                                  branch instead of a serial B0 sync? Absent = ship-batch is not
  *                                  enabled and the text is unchanged. The caller computes it with
  *                                  ship-batch.js's memberEligibility — never a second class list.
+ *                                  #883: `notYet` is a refusal that passes (or needs a fix) later —
+ *                                  the text names what to wait for or fix, then `--batch`, never B0.
  * @param {string} [a.branch]       - the branch's name, for the --batch command when a batch takes it
  * @returns {{ok:boolean, verdict:string, selfClearing:boolean, detail:string}}
  */
@@ -91,9 +93,12 @@ function staleBaseVerdict(a) {
  * #876: the stale-base line's instruction, from the same facts `staleBaseVerdict` reads. A batch
  * takes a green branch that waits behind trunk as it is — its combined run grades trunk + members,
  * so merging trunk in first would only spend a branch run (#395's re-run is the combined one).
- *   batch absent      -> today's text (ship-batch not enabled): B0 sync
- *   batch.eligible    -> `colab ship --batch <branch>`, no merge/sync instruction at all
- *   batch.eligible false -> today's B0 instruction, plus the class that makes it serial (the
+ *   batch absent          -> today's text (ship-batch not enabled): B0 sync
+ *   batch.eligible        -> `colab ship --batch <branch>`, no merge/sync instruction at all
+ *   batch.notYet          -> #883: names what it waits for or must fix, then `colab ship --batch
+ *                           <branch>`, no merge instruction (CONVENTIONS.md §4: a waiting branch
+ *                           takes trunk in only when it must)
+ *   batch refused serial  -> today's B0 instruction, plus the class that makes it serial (the
  *                           caller's memberEligibility answer — never a second list)
  */
 function staleBaseDetail(a) {
@@ -106,6 +111,12 @@ function staleBaseDetail(a) {
     const branch = a.branch || b.branch || '<branch>';
     return `${head} A batch takes this branch as it is: run \`colab ship --batch ${branch}\` — ` +
       "the combined head (trunk + the batch's members) is graded as a whole";
+  }
+  if (b && !b.eligible && b.notYet) {
+    const branch = a.branch || b.branch || '<branch>';
+    const next = b.next || 'clear what holds it';
+    return `${head} Not yet — ${b.why || 'a batch cannot take it right now'}; ${next}, then run ` +
+      `\`colab ship --batch ${branch}\` — the combined head (trunk + the batch's members) is graded as a whole`;
   }
   const why = b && !b.eligible && b.why ? ` A batch does not take it (${b.why}) —` : '';
   return `${head}${why} Sync ${a.base} into the branch (B0), push, wait on the new run ` +

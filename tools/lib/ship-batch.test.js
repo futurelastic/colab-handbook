@@ -111,6 +111,50 @@ test('memberEligibility sends every special member serial, naming why', () => {
   assert.match(wfChain.why, /never on a chain/);
 });
 
+test('#883 memberEligibility says serial class vs not yet, and what a not-yet branch waits for', () => {
+  // Serial classes: no `notYet`, so the stale-base line keeps the merge instruction and the class.
+  const serial = [
+    [okReport({ migrationGrant: { ok: false, files: ['prisma/migrations/001/migration.sql'] } }), /migrations/],
+    [okReport({ migrationGrant: { ok: true } }), /migrations/],
+    [okReport({ ok: false, checks: [{ name: 'no hand-merge conflict', ok: false }] }), /hand-merge conflict/],
+    [okReport({ mode: 'evidence-close' }), /evidence-close/],
+    [okReport({ target: 'next' }), /base is "next"/],
+    [okReport({ autonomyGate: { via: 'docs-only' } }), /docs-only/],
+    [okReport({ ciGrant: { ok: true } }), /grant\/cure/],
+    [okReport({ ciCure: { ok: true } }), /grant\/cure/],
+    [okReport({ coreReview: { verdict: 'approved' } }), /core path/],
+    [okReport({ checks: [{ ok: true, detail: 'adopted explicitly (--adopt)' }] }), /adopted/],
+  ];
+  for (const [report, rx] of serial) {
+    const r = sb.memberEligibility(report, 'green', { trunk: 'main' });
+    assert.strictEqual(r.ok, false, String(rx));
+    assert.match(r.why, rx);
+    assert.notStrictEqual(r.notYet, true, `serial must not be notYet: ${r.why}`);
+    assert.strictEqual(r.next, undefined, `serial has no next: ${r.why}`);
+  }
+  // Not yet: `notYet` + `next` tell the stale-base line what to wait for or fix before `--batch`.
+  const notYet = [
+    [null, 'green', /read failed/, /re-run/],
+    [okReport({ ok: false, checks: [{ name: 'trunk CI green', ok: false }] }), 'green', /trunk CI green/, /fix what its preconditions name/],
+    [okReport(), 'red', /red at its own head/, /fix the red at its own head first/],
+    [okReport(), 'pending', /not joinable yet/, /wait for its own head CI run to finish/],
+    [okReport(), 'none-pending', /not joinable yet/, /wait for its own head CI run to finish/],
+  ];
+  for (const [report, cls, whyRx, nextRx] of notYet) {
+    const r = sb.memberEligibility(report, cls, { trunk: 'main' });
+    assert.strictEqual(r.ok, false, String(whyRx));
+    assert.strictEqual(r.notYet, true, String(whyRx));
+    assert.match(r.why, whyRx);
+    assert.match(r.next, nextRx);
+  }
+  // A migration branch whose report failed the migrations gate names the migration class, not generic.
+  const ungranted = sb.memberEligibility(
+    okReport({ ok: false, migrationGrant: { files: ['database/migrations/001.sql'], missing: [{ issue: 1 }] }, checks: [{ name: 'no new migrations', ok: false }] }),
+    'green', { trunk: 'main' });
+  assert.match(ungranted.why, /carries migrations \(granted or not\)/);
+  assert.notStrictEqual(ungranted.notYet, true);
+});
+
 test('selectMembers takes file-disjoint members first, fills from the rest, caps at n', () => {
   const a = { branch: 'a', files: ['x'] };
   const b = { branch: 'b', files: ['x', 'y'] };

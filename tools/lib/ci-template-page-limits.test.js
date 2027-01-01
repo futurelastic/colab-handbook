@@ -137,3 +137,178 @@ test('colab template ci-node: the copy parses with the block off and on (#878)',
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- #884: a taken port fails the step; the server the step started is stopped either way ---
+
+/** The `run:` script of one step (`- name: <name>`) — same shape as the other CI-template tests. */
+function stepScript(text, name) {
+  const lines = text.split('\n');
+  const at = lines.findIndex((l) => l.trim() === `- name: ${name}`);
+  assert.ok(at >= 0, `step "${name}" not found`);
+  const stepIndent = lines[at].indexOf('-');
+  let runAt = -1;
+  for (let i = at + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() && l.indexOf(l.trim()) <= stepIndent) break;
+    if (/^\s*run: \|\s*$/.test(l)) { runAt = i; break; }
+  }
+  assert.ok(runAt >= 0, `step "${name}" has no run: | block`);
+  const runIndent = lines[runAt].indexOf('run:');
+  const body = [];
+  for (let i = runAt + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (l.trim() && l.indexOf(l.trim()) <= runIndent) break;
+    body.push(l);
+  }
+  const indent = Math.min(...body.filter((l) => l.trim()).map((l) => l.indexOf(l.trim())));
+  return body.map((l) => l.slice(indent)).join('\n');
+}
+
+const FAKE_NPX = `#!/bin/sh
+if [ "$1" = "--yes" ] && [ "$2" = "serve" ]; then
+  shift 2
+  port=""
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "-l" ]; then port="$2"; shift 2; else shift; fi
+  done
+  echo "serve" >> "$FAKE_LOG"
+  node "$FAKE_SERVE" "$port" &
+  child=$!
+  wait "$child"
+  exit $?
+fi
+if [ "$1" = "--yes" ] && [ "$2" = "lighthouse" ]; then
+  echo "lighthouse $3" >> "$FAKE_LOG"
+  out=""
+  for a in "$@"; do
+    case "$a" in --output-path=*) out="\${a#--output-path=}" ;; esac
+  done
+  node -e '
+    const fs = require("fs");
+    fs.writeFileSync(process.argv[1], JSON.stringify({
+      categories: { accessibility: { score: Number(process.env.FAKE_A11Y || "1") } },
+      audits: {
+        "total-byte-weight": { numericValue: Number(process.env.FAKE_BYTES || "100") },
+        "network-requests": { details: { items: new Array(Number(process.env.FAKE_REQUESTS || "1")).fill({}) } }
+      }
+    }));
+  ' "$out"
+  exit 0
+fi
+exit 2
+`;
+
+// What `npx serve` does in the wild: it spawns the real server as a child and waits on it.
+const FAKE_SERVE = `'use strict';
+const net = require('net');
+const srv = net.createServer((s) => {
+  s.end('HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok');
+});
+srv.on('error', () => process.exit(1));
+srv.listen(Number(process.argv[2]), '127.0.0.1');
+`;
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const s = require('net').createServer();
+    s.once('error', reject);
+    s.listen(0, '127.0.0.1', () => {
+      const port = s.address().port;
+      s.close(() => resolve(port));
+    });
+  });
+}
+
+/** Resolves true when nothing is listening on 127.0.0.1:port (reuseAddr so TIME_WAIT cannot mask). */
+function portIsFree(port) {
+  return new Promise((resolve) => {
+    const s = require('net').createServer();
+    s.once('error', () => resolve(false));
+    s.listen({ port, host: '127.0.0.1', reuseAddr: true }, () => s.close(() => resolve(true)));
+  });
+}
+
+function fakeRunEnv(root, port) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'npx'), FAKE_NPX, { mode: 0o755 });
+  fs.writeFileSync(path.join(root, 'fake-serve.js'), FAKE_SERVE);
+  return {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH}`,
+    FAKE_LOG: path.join(root, 'log.txt'),
+    FAKE_SERVE: path.join(root, 'fake-serve.js'),
+    RUNNER_TEMP: root,
+    PAGES: '/\n',
+    MAX_BYTES: '600000',
+    MAX_REQUESTS: '40',
+    MIN_ACCESSIBILITY: '0.95',
+  };
+}
+
+function pageLimitsScript(port) {
+  const adopted = uncommentPageLimits(read('ci-node.yml'));
+  const script = stepScript(adopted, 'Page limits');
+  assert.match(script, /4173/, 'the shipped port is 4173');
+  return script.replace(/4173/g, String(port));
+}
+
+const runPageLimits = (script, env) => spawnSync('bash', ['-c', script], { encoding: 'utf8', env, timeout: 60000 });
+
+test('a port already in use fails the step naming the port, before any server or Lighthouse runs (#884)', async () => {
+  const port = await freePort();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'page-limits-busy-'));
+  const blocker = require('net').createServer();
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(port, '127.0.0.1', resolve);
+  });
+  try {
+    const env = fakeRunEnv(root, port);
+    const script = pageLimitsScript(port);
+    assert.doesNotMatch(script, /npx --yes serve -l /, 'no port-switching invocation: -l must be paired with --no-port-switching');
+    assert.match(script, /--no-port-switching/);
+    const r = runPageLimits(script, env);
+    assert.notStrictEqual(r.status, 0, `expected failure, got 0:\n${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout + r.stderr, new RegExp(`127\\.0\\.0\\.1:${port} is already in use`), 'the message names the port');
+    const log = fs.existsSync(env.FAKE_LOG) ? fs.readFileSync(env.FAKE_LOG, 'utf8') : '';
+    assert.doesNotMatch(log, /lighthouse/, 'no page was measured against the other server');
+    assert.doesNotMatch(log, /^serve$/m, 'serve was never started');
+    // The other server is untouched.
+    assert.strictEqual(await portIsFree(port), false, 'the pre-existing server still owns the port');
+  } finally {
+    await new Promise((resolve) => blocker.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a passing run measures every page and leaves nothing listening on the port (#884)', async () => {
+  const port = await freePort();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'page-limits-pass-'));
+  try {
+    const env = fakeRunEnv(root, port);
+    const r = runPageLimits(pageLimitsScript(port), env);
+    assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+    const log = fs.readFileSync(env.FAKE_LOG, 'utf8');
+    assert.match(log, /^serve$/m);
+    assert.match(log, /^lighthouse http:\/\/127\.0\.0\.1:\d+\/$/m);
+    assert.match(r.stdout + r.stderr, new RegExp(`/: bytes=100 requests=1 accessibility=1`));
+    assert.strictEqual(await portIsFree(port), true, 'the server this step started is stopped on success');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a failing run (a limit exceeded) still stops the server the step started (#884)', async () => {
+  const port = await freePort();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'page-limits-fail-'));
+  try {
+    const env = { ...fakeRunEnv(root, port), MAX_BYTES: '1' };
+    const r = runPageLimits(pageLimitsScript(port), env);
+    assert.notStrictEqual(r.status, 0, 'a limit over the threshold fails the run');
+    assert.match(r.stdout + r.stderr, /::error::\/: bytes 100 > 1/);
+    assert.strictEqual(await portIsFree(port), true, 'the server this step started is stopped on failure');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

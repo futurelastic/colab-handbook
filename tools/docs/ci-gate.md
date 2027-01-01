@@ -140,8 +140,13 @@ reading either sees the same spelling. Spell them exactly so, everywhere:
   The next step depends on the door. On a repo declaring `ship-batch: <N>` > 1 where a batch
   takes the branch as it is, it is `colab ship --batch <b>` — no trunk sync
   ([CONVENTIONS.md §4, *A waiting branch*](../../CONVENTIONS.md#a-waiting-branch-takes-trunk-in-only-when-it-must-876)).
-  Otherwise — no `ship-batch`, or a class the batch refuses, which the refusal names — it is
-  mechanical: sync the base in, push, wait on the new run (the same bound), then land.
+  The same holds for a branch the batch refuses **not yet** — its own run is still in flight, it
+  is red at its own head, or its own preconditions fail (trunk CI still running): the line names
+  what to wait for or fix and then `colab ship --batch <b>`, with no trunk sync (#883).
+  Otherwise — no `ship-batch`, or a serial class the batch refuses (migration, core path,
+  docs-only door, adopted branch, grant or cure, another base, a hand-merge conflict with trunk),
+  which the refusal names — it is mechanical: sync the base in, push, wait on the new run (the
+  same bound), then land.
   `colab ship` refuses with this verdict, `self-clearing`. A
   head with no run at all is not stale (the `none` row above governs it). Skipping the
   re-run because the base's new commits "touch nothing the branch's tests import" is only

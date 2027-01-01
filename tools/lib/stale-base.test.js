@@ -52,6 +52,25 @@ test('#876 a serial-only branch: today’s B0 instruction plus the class that ma
   assert.doesNotMatch(r.detail, /colab ship --batch/);
 });
 
+test('#883 a not-yet refusal names what to wait for or fix, then --batch, with no merge instruction', () => {
+  const pending = staleBaseVerdict({ ...base, contains: false, behind: 1, branch: 'fix/a-11',
+    batch: { eligible: false, notYet: true, why: 'its own head CI has not finished (pending) — not joinable yet',
+      next: 'wait for its own head CI run to finish' } });
+  assert.strictEqual(pending.verdict, 'stale-base');
+  assert.strictEqual(pending.ok, false);
+  assert.strictEqual(pending.selfClearing, true);
+  assert.match(pending.detail, /Not yet — its own head CI has not finished \(pending\) — not joinable yet/);
+  assert.match(pending.detail, /wait for its own head CI run to finish, then run `colab ship --batch fix\/a-11`/);
+  assert.doesNotMatch(pending.detail, /Sync main into the branch|merge main|\(B0\)/i, pending.detail);
+  assert.doesNotMatch(pending.detail, /A batch does not take it/);
+
+  const red = staleBaseVerdict({ ...base, contains: false, behind: 1, branch: 'fix/red-12',
+    batch: { eligible: false, notYet: true, why: 'red at its own head — it goes back to its implementer',
+      next: 'fix the red at its own head first' } });
+  assert.match(red.detail, /fix the red at its own head first, then run `colab ship --batch fix\/red-12`/);
+  assert.doesNotMatch(red.detail, /Sync main into the branch|merge main|\(B0\)/i, red.detail);
+});
+
 test('staleness does not depend on the run being green — an in-flight run on a stale head is stale too', () => {
   const r = staleBaseVerdict({ ...base, run: { status: 'in_progress', conclusion: null }, contains: false, behind: 3 });
   assert.strictEqual(r.verdict, 'stale-base');

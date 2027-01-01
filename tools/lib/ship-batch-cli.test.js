@@ -151,7 +151,9 @@ const ghLog = (fx) => (fs.existsSync(fx.ghLog) ? fs.readFileSync(fx.ghLog, 'utf8
 function member(fx, branch, { file, content, body } = {}) {
   const num = branch.match(/-(\d+)$/)[1];
   fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
-  fs.writeFileSync(path.join(fx.work, file || `${branch.replace(/\W/g, '_')}.txt`), content || `${branch}\n`);
+  const target = path.join(fx.work, file || `${branch.replace(/\W/g, '_')}.txt`);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, content || `${branch}\n`);
   fx.g(fx.work, 'add', '-A');
   fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`, ...(body ? ['-m', body] : []));
   fx.g(fx.work, 'checkout', '-q', 'main');
@@ -2159,19 +2161,59 @@ test('#876: ship-batch: 3 — a green branch behind trunk is told to run --batch
   assert.match(p.out, /colab ship --batch fix\/a-11/);
 });
 
-test('#876: a serial-only branch keeps today\'s B0 instruction and names the class', () => {
+test('#876/#883: a serial-only branch (migrations) keeps today\'s B0 instruction and names the class', () => {
   const fx = fixture();
-  member(fx, 'fix/red-12');
+  member(fx, 'fix/mig-12', { file: 'prisma/migrations/001_init/migration.sql', content: 'SELECT 1;\n' });
   moveTrunk(fx);
-  fx.setStatus('fix/red-12', 'completed failure 1');
 
-  const r = colab(fx, ['ship', '--branch', 'fix/red-12', '--repo', fx.work, '--dry', '--json']);
+  const r = colab(fx, ['ship', '--branch', 'fix/mig-12', '--repo', fx.work, '--dry', '--json']);
   const body = JSON.parse(r.out);
   const s = staleRow(body);
+  assert.ok(s, JSON.stringify(body.checks.map((c) => c.name)));
   assert.strictEqual(s.verdict, 'stale-base');
+  assert.match(s.detail, /it carries migrations \(granted or not\)/);
   assert.match(s.detail, /Sync main into the branch \(B0\)/);
   assert.match(s.detail, /A batch does not take it \(.+\)/);
-  assert.doesNotMatch(s.detail, /colab ship --batch fix\/red-12/);
+  assert.doesNotMatch(s.detail, /colab ship --batch fix\/mig-12/);
+});
+
+test('#883: ship-batch: 3 — a branch behind trunk whose own run is in progress waits, then --batch, never merges', () => {
+  const fx = fixture();
+  member(fx, 'fix/wait-13');
+  moveTrunk(fx);
+  fx.setStatus('fix/wait-13', 'in_progress null 1');
+
+  const r = colab(fx, ['ship', '--branch', 'fix/wait-13', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const s = staleRow(body);
+  assert.ok(s, JSON.stringify(body.checks.map((c) => c.name)));
+  assert.strictEqual(s.ok, false);
+  assert.strictEqual(s.verdict, 'stale-base');
+  assert.strictEqual(s.class, 'self-clearing', 'verdict and class are unchanged');
+  assert.match(s.detail, /Not yet — its own head CI has not finished \(pending\)/);
+  assert.match(s.detail, /wait for its own head CI run to finish, then run `colab ship --batch fix\/wait-13`/);
+  assert.doesNotMatch(s.detail, /Sync main into the branch|merge main|\(B0\)/i, s.detail);
+  assert.doesNotMatch(s.detail, /A batch does not take it/);
+
+  // The prose path carries the same instruction.
+  const p = colab(fx, ['ship', '--branch', 'fix/wait-13', '--repo', fx.work, '--dry']);
+  assert.match(p.out, /wait for its own head CI run to finish, then run `colab ship --batch fix\/wait-13`/);
+});
+
+test('#883: a branch behind trunk that is red at its own head is told to fix the red first, then --batch', () => {
+  const fx = fixture();
+  member(fx, 'fix/red-14');
+  moveTrunk(fx);
+  fx.setStatus('fix/red-14', 'completed failure 1');
+
+  const r = colab(fx, ['ship', '--branch', 'fix/red-14', '--repo', fx.work, '--dry', '--json']);
+  const body = JSON.parse(r.out);
+  const s = staleRow(body);
+  assert.ok(s, JSON.stringify(body.checks.map((c) => c.name)));
+  assert.strictEqual(s.verdict, 'stale-base');
+  assert.match(s.detail, /red at its own head — it goes back to its implementer/);
+  assert.match(s.detail, /fix the red at its own head first, then run `colab ship --batch fix\/red-14`/);
+  assert.doesNotMatch(s.detail, /Sync main into the branch|merge main|\(B0\)/i, s.detail);
 });
 
 test('#876: a real serial ship of a head without trunk\'s tip still refuses (#395 is not weakened)', () => {

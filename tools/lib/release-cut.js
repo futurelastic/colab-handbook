@@ -789,7 +789,7 @@ function headCandidateVerdict({ candidatesAuto, sha, tagsAtSha, owed, runs, prom
     return out('docs-only', `${at} is documentation only since ${docsOnly.base || 'the last final'} — nothing is owed for documentation, and no candidate is cut until a change that is not documentation`, { base: docsOnly.base || null });
   }
   if (promotion && !promotion.ok) return out('not-promotion', `${at} is not a promotion of trunk — --auto never cuts it (${promotion.detail})`);
-  if (!Array.isArray(runs)) return out('unread', `gh run list failed — cannot tell whether ${at} is green`);
+  if (!Array.isArray(runs)) return out('unread', `the runs at ${at} could not be read — gh run list failed; cannot tell whether ${at} is green`);
   const suite = runs.filter((r) => r && !DOWNSTREAM_EVENTS.includes(r.event));
   if (!suite.length) return out('not-green', `no suite run at ${at} yet — nothing is owed until it is green`);
   if (suite.some((r) => r.status !== 'completed')) return out('not-green', `a suite run at ${at} is still in flight`);
@@ -875,7 +875,7 @@ function schemaGrantTrackingBody(version) {
  * cancelled never ran its tests. So: group by workflow, and every workflow needs a successful run.
  */
 function fullSuiteVerdict(rows, at) {
-  if (rows === null || rows === undefined) return { ok: false, detail: `gh run list failed — cannot confirm the suite ran at ${at}` };
+  if (rows === null || rows === undefined) return { ok: false, detail: `the runs at ${at} could not be read — gh run list failed; cannot confirm the suite ran at ${at}` };
   if (!rows.length) return { ok: false, detail: `no workflow run at ${at} — the suite never ran on this commit` };
   const byWorkflow = groupByWorkflow(rows);
   const skippedOnly = [];

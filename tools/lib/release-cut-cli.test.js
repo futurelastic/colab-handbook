@@ -71,6 +71,9 @@ function fixture({ projectYml = RELEASED_YML, files = {}, lastFinal = 'v1.2.0' }
     'if [ "$1" = "--version" ]; then echo "gh version 0.0.0 (fixture)"; exit 0; fi',
     'if [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi',
     `if [ "$1" = "run" ] && [ "$2" = "list" ]; then cat "${runsFile}"; exit 0; fi`,
+    // #887: an opt-in REST answer for `gh api -i …` (HTTP head + body); absent, the call refuses with
+    // no stdout, the old-gh shape every pre-existing case relies on.
+    `if [ "$1" = "api" ] && [ "$2" = "-i" ] && [ -f "${root}/api-runs.json" ]; then printf 'HTTP/2.0 200 OK\\r\\nContent-Type: application/json\\r\\n\\r\\n'; cat "${root}/api-runs.json"; exit 0; fi`,
     `if [ "$1" = "issue" ] && [ "$2" = "list" ]; then cat "${issuesFile}"; exit 0; fi`,
     // #869: a decision record read through `gh issue view <N> --json …`; a test writes issue-<N>.json.
     `if [ "$1" = "issue" ] && [ "$2" = "view" ]; then if [ -f "${root}/issue-view-$3.json" ]; then cat "${root}/issue-view-$3.json"; exit 0; fi; exit 1; fi`,
@@ -1685,4 +1688,54 @@ test('#869 library-fast: a live decision cuts v1.0.0-rc.1 as a pre-release candi
   const notes = fs.readFileSync(path.join(fx.root, 'notes-last.md'), 'utf8');
   assert.match(notes, /Version decided by: release\.first-stable -> decision #7, ruled by Boss/);
   assert.match(notes, /Migration: none needed — no breaking change found since v0\.4\.2/);
+});
+
+// ---- #887: a run read above 1 MiB, and an unread result that says so --------------------------
+
+test('#887: a REST answer above 1 MiB (87 runs, the green push run oldest) passes ci-green', () => {
+  const fx = fixture();
+  const sha = fx.g('rev-parse', 'HEAD');
+  const iso = '2027-01-01T01:00:00Z';
+  const pad = 'x'.repeat(14000);
+  const skipped = Array.from({ length: 86 }, (_, i) => ({
+    id: 500 + i, name: 'label-sync', status: 'completed', conclusion: 'skipped', event: 'issues',
+    head_sha: sha, head_branch: 'main', workflow_id: 9, run_attempt: 1,
+    created_at: iso, updated_at: iso, run_started_at: iso, note: pad,
+  }));
+  const green = {
+    id: 100, name: 'ci', status: 'completed', conclusion: 'success', event: 'push',
+    head_sha: sha, head_branch: 'main', workflow_id: 7, run_attempt: 1,
+    created_at: '2027-01-01T00:00:00Z', updated_at: '2027-01-01T00:10:00Z', run_started_at: '2027-01-01T00:00:00Z',
+  };
+  const body = JSON.stringify({ total_count: 87, workflow_runs: [...skipped, green] });
+  assert.ok(Buffer.byteLength(body) > 1024 * 1024, `stub answer is ${Buffer.byteLength(body)} bytes, needs > 1 MiB`);
+  fs.writeFileSync(path.join(fx.root, 'api-runs.json'), body);
+  const r = cut(fx, ['--dry']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  assert.ok(r.body, `no JSON: ${r.out}${r.err}`);
+  assert.strictEqual(check(r, 'ci-green').ok, true, JSON.stringify(r.body.checks, null, 2));
+  assert.strictEqual(check(r, 'full-suite').ok, true, JSON.stringify(r.body.checks, null, 2));
+});
+
+test('#887: a full fallback window of skipped runs with no verifying run reads "could not be read", not "CI is not wired for this ref"', () => {
+  const fx = fixture();
+  const sha = fx.g('rev-parse', 'HEAD');
+  const iso = '2027-01-01T02:00:00Z';
+  // 10 rows = the fallback window's limit: full, every row a skipped `issues` run, nothing verifying
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    headSha: sha, status: 'completed', conclusion: 'skipped', workflowName: 'label-sync', event: 'issues',
+    createdAt: iso, databaseId: 400 + i,
+  }));
+  fs.writeFileSync(fx.runsFile, JSON.stringify(rows));
+  const r = spawnSync('node', [COLAB, 'trunk-ci', '--repo', fx.work, '--fresh', '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: `${fx.bin}:${process.env.PATH}`, COLAB_HOME: fx.home, COLAB_SESSION: 'sess-release-cut-test' },
+  });
+  let body = null;
+  try { body = JSON.parse(r.stdout); } catch (_) { /* asserted below */ }
+  assert.strictEqual(r.status, 2, r.stdout + r.stderr);
+  assert.ok(body, `no JSON: ${r.stdout}${r.stderr}`);
+  assert.strictEqual(body.verdict, 'UNREADABLE');
+  assert.match(body.detail, /could not be read/);
+  assert.doesNotMatch(body.detail, /CI is not wired for this ref/);
 });
