@@ -217,6 +217,101 @@ the run. Check what runs before the tests: keep shared setup small, and use a si
 the tests that need one. Measure queue and work separately
 ([Self-hosted runners](#self-hosted-runners--capacity-is-the-agent-count-not-the-machine-355)).
 
+## Test reports — one JSON line per test file (#882)
+
+Five self-contained reporters in `templates/` write one machine-readable record per test file when
+`COLAB_TEST_REPORT_DIR` is set on the runner. The steps inherit the variable; a job inside
+`container:` does not see it, and a task runner that strips unknown variables hides the switch
+silently. The reporters are examples: wire one only by committing the file and its wiring together,
+because a reporter that cannot be loaded turns the run red.
+
+- **Unset or empty:** no file and no notice. Only a set folder is checked.
+- **Bad folder:** relative path, missing folder, not a folder, or not writable: no file, and one
+  notice line starting `::notice title=test-report::<reason>` (a fixed reason and an error code such
+  as `ENOENT`, never the folder path or an error message). The folder is never created. The
+  not-writable check looks at permission bits, so running as root does not turn it into a pass.
+- **Writing:** lines are kept in memory and written once at the end through a temp file in the same
+  folder, renamed to `<run>-<attempt>-<job>-<runner>-<pid>-<random>.jsonl` with each part cleaned to
+  `[A-Za-z0-9._-]`. No lines, no file. A cancelled or killed job leaves no report.
+- **Never red:** every hook body, constructor and the final write is guarded. The first error turns
+  the reporter off and leaves one notice at the end; the run's exit code is unchanged.
+- **Tests:** `.github/workflows/test-report-examples.yml` installs the real runners and runs
+  `tools/lib/ci-template-test-report.test.js`, which builds small projects and checks every row
+  below. Copy a project from the test file if you want a runnable example.
+
+**Format, version 1.** One JSON object per line, keys in this order:
+
+```json
+{"v":1,"runner":"vitest","repo":"acme/shop","run":"123","attempt":1,"job":"full","file":"src/cart.test.ts","result":"pass","duration_ms":1840,"setup_ms":1510,"retries":0,"selection":"full","reason":"no-report"}
+```
+
+| Key | Meaning |
+|---|---|
+| `v` | format version, `1` |
+| `runner` | `node`, `vitest`, `jest`, `pytest`, or `phpunit` (Pest reports as `phpunit`) |
+| `repo`, `run`, `attempt`, `job` | ids from `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`; null outside Actions. `attempt` is an integer or null; `job` is the job **id** (matrix shards share one) |
+| `file` | test file path relative to `GITHUB_WORKSPACE` (else the working folder) after resolving links, with `/`; a file outside it is dropped and counts as the one notice (`outside-workspace`) |
+| `result` | `fail` if any test or hook failed or the file did not load; `skip` if nothing ran; else `pass`. A pass on retry is `pass` with `retries` above 0 |
+| `duration_ms`, `setup_ms` | rounded integers, `duration_ms` includes `setup_ms`; null where the runner gives no number, never a made-up 0. Under parallel workers this is worker time |
+| `retries` | retry count, or null where the runner gives no number |
+| `selection`, `reason` | how the run's selection mark was decided, from the table below |
+
+One line per file per reporter process. The same file in two Vitest or Jest projects is merged:
+times and retries added (null if either is unknown), worst result kept.
+
+**Wiring and tested versions.**
+
+| File | Runner and versions tested | Wiring |
+|---|---|---|
+| `test-report-vitest.mjs` | Vitest 3.2.7 and 5.1.2 | Name `default` too (and `github-actions` if wanted): a named reporter replaces the default list. `test: { reporters: ['default', './.github/test-report/vitest.mjs'] }`; lines are built in `onTestRunEnd` |
+| `test-report-jest.mjs` | Jest 29.7.0 and 30.5.2 | `reporters: ['default', '<rootDir>/.github/test-report/jest.mjs']` in the Jest config |
+| `test-report-node.mjs` | Node 22.23.5 and 24.24.0 | Every `--test-reporter` needs its own `--test-reporter-destination`; the report yields no text: `node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./.github/test-report/node.mjs --test-reporter-destination=stdout` |
+| `test-report-pytest.py` | pytest 9.2.0 with pytest-rerunfailures 16.7 and pytest-xdist 3.9.0 | Copy as `colab_test_report.py`; `PYTHONPATH=.github/test-report pytest -q -p colab_test_report` |
+| `test-report-phpunit.php` | PHPUnit 11.5.56 with Pest 3.8.7 and PHPUnit 13.4.7 with Pest 5.5.0, on PHP 8.5 | Add to Composer `autoload-dev.files` and run `composer dump-autoload`, then `<extensions><bootstrap class="ColabTestReportExtension"/></extensions>` in `phpunit.xml`. Works for Pest too |
+
+**What each runner gives.**
+
+| Runner | `setup_ms` | `duration_ms` | `retries` |
+|---|---|---|---|
+| Vitest 3, 5 | environment + prepare + collect + setup | those plus the tests' `duration` | sum of `retryCount` |
+| Jest 30 | environment + both setup-file phases; import time not included | `end` minus `loadTestEnvironmentStart` | `invocations` minus 1, summed |
+| Jest 29 | null | `end` minus `start` (setup files and `environment.setup()` inside, building the environment not) | `invocations` minus 1, summed |
+| node:test 22, 24 | file-level time minus the summary's time; null without a summary | file-level time | null |
+| pytest | module import plus setup phases; under xdist, setup phases only | the same import time plus all test phases | count of `rerun` outcomes |
+| PHPUnit, Pest | class suite start to first test start, plus each test's prepare time | class suite start to the last test's finish | failed attempts on PHPUnit 13; null on 11 |
+
+- **Jest** picks the row by whether `perfStats.setupFilesStart` exists, not by a version string.
+  All times 0 on an unloadable file are written as null.
+- **Vitest** writes `fail` when the module's state is `failed`, whatever the tests read. A module
+  with errors and no tests is written with null times.
+- **PHPUnit** makes a file `fail` on `BeforeFirstTestMethodErrored`. A file that fails to load
+  aborts the whole run, so no report is written. PHPUnit 13 event classes are registered only when
+  they exist; PHPUnit 12 is not tested.
+- **pytest** writes `fail` for a failed collection and `skip` for a skipped one (module-level
+  skip). A file that neither ran nor produced a failed or skipped collection gets no line.
+- **node:test** without process isolation (`--experimental-test-isolation=none` on Node 22,
+  `--test-isolation=none` on Node 24) has no per-file events: no lines, one `no-isolation` notice.
+- **PHPUnit parallel:** `--parallel` is not supported. Times compare within one runner and major
+  version, not across them.
+
+**Selection.** Read from `$GITHUB_OUTPUT` at the end of the run, by the same rule as the `Full`
+script. A selector writes its `selected=` line **before** the tests start, in the same step.
+
+| Found | `selection` | `reason` |
+|---|---|---|
+| any `selected=` line other than `selected=false` | `selected` | `marked` |
+| only `selected=false` | `full` | `reported` |
+| no line, `COLAB_SELECT_BASE` non-empty (#886) | `selected` | `base-no-report` |
+| no line, no base, or the output file path is set but unreadable | `full` | `no-report` |
+
+**Limits.** A report never changes the job result. Branch code can write anything into the folder,
+so collectors treat lines as data. The node:test reporter cost 343 ms on a suite of 295 test files
+(this repo's unit suite, 2027-01-01); the other four are not timed on a real suite, and their
+headers say so. A deadline or budget that needs a report should treat a missing report as unknown,
+never as "all passed". Notice reasons are fixed:
+`folder-relative`, `folder-missing`, `folder-not-dir`, `folder-not-writable`, `outside-workspace`,
+`no-isolation`, `internal-error`, `write-failed`.
+
 ## CI artifacts — your own store, not the allowance (#601)
 
 The rule: [CONVENTIONS.md, *CI artifacts — your own store, not the allowance (#601)*](../../CONVENTIONS.md#ci-artifacts--your-own-store-not-the-allowance-601).

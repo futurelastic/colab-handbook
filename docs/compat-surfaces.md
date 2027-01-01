@@ -381,6 +381,11 @@ templates/publish-downloads.yml
 templates/release-auto.yml
 templates/release-tag.yml
 templates/repo-CLAUDE-block.md
+templates/test-report-jest.mjs
+templates/test-report-node.mjs
+templates/test-report-phpunit.php
+templates/test-report-pytest.py
+templates/test-report-vitest.mjs
 ```
 
 ```compat retired

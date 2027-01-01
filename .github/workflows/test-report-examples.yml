@@ -1,0 +1,93 @@
+# Test-reporter examples (#882). Builds the real runners the five templates in templates/ support
+# and runs tools/lib/ci-template-test-report.test.js against them. Kept apart from ci.yml because
+# third-party installs (npm, pip, Composer) run only when a reporter, its test or this workflow
+# changes, not on every push (tools/docs/ci-lanes.md, "Fault-planting tests...").
+name: Test reporter examples
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - templates/test-report-vitest.mjs
+      - templates/test-report-jest.mjs
+      - templates/test-report-node.mjs
+      - templates/test-report-pytest.py
+      - templates/test-report-phpunit.php
+      - tools/lib/ci-template-test-report.test.js
+      - .github/workflows/test-report-examples.yml
+  pull_request:
+    paths:
+      - templates/test-report-vitest.mjs
+      - templates/test-report-jest.mjs
+      - templates/test-report-node.mjs
+      - templates/test-report-pytest.py
+      - templates/test-report-phpunit.php
+      - tools/lib/ci-template-test-report.test.js
+      - .github/workflows/test-report-examples.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    name: Reporter examples (${{ matrix.node }})
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.23.5', '24.24.0']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.14'
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          tools: composer:v2
+          coverage: none
+
+      - name: Install JavaScript runners
+        run: |
+          root="$RUNNER_TEMP/test-report-runners"
+          for entry in "vitest3:vitest@3.2.7" "vitest5:vitest@5.1.2" "jest29:jest@29.7.0" "jest30:jest@30.5.2"; do
+            name="${entry%%:*}"
+            pkg="${entry#*:}"
+            mkdir -p "$root/$name"
+            npm install --prefix "$root/$name" --before=2027-01-02 --no-audit --no-fund --no-save "$pkg"
+          done
+
+      - name: Install Python runners
+        run: |
+          root="$RUNNER_TEMP/test-report-runners"
+          python -m venv "$root/py"
+          "$root/py/bin/python" -m pip install --disable-pip-version-check \
+            pytest==9.2.0 pytest-rerunfailures==16.7 pytest-xdist==3.9.0
+
+      - name: Install PHP runners
+        run: |
+          root="$RUNNER_TEMP/test-report-runners"
+          for entry in "php11:11.5.56:3.8.7" "php13:13.4.7:5.5.0"; do
+            name="${entry%%:*}"
+            rest="${entry#*:}"
+            phpunit="${rest%%:*}"
+            pest="${rest#*:}"
+            dir="$root/$name"
+            mkdir -p "$dir"
+            composer init --working-dir="$dir" --no-interaction --name=colab/test-report-runners
+            composer config --working-dir="$dir" --no-interaction allow-plugins.pestphp/pest-plugin true
+            composer require --working-dir="$dir" --no-interaction --no-progress \
+              "phpunit/phpunit:$phpunit" "pestphp/pest:$pest"
+          done
+
+      - name: Run reporter examples
+        env:
+          COLAB_TEST_REPORT_RUNNERS_DIR: ${{ runner.temp }}/test-report-runners
+          COLAB_TEST_REPORT_REQUIRE: "1"
+        run: node --test tools/lib/ci-template-test-report.test.js
