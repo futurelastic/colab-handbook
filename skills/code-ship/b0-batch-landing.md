@@ -45,6 +45,15 @@ arrive), merge-clean against trunk — land through one command instead of one s
    you name that it does not carry is printed as `NOT in the staged batch` — ship it afterwards,
    it was not forgotten silently (#415). `--dry` is a read on every path, including a staged green
    batch: it prints what would land and writes nothing.
+   **A branch editing `.github/workflows/**`** (#875) is a batch of **one** on its own: it
+   must be green at its own head — being behind trunk is not a refusal — and lands through
+   `colab ship --batch <b>` with no trunk sync. Named beside any other candidate it is left
+   out with `name it alone: colab ship --batch <b>`, and the rest build; a list of only
+   workflow-editing candidates is declined with that line and builds nothing. Never chain it
+   (`--onto`) as parent or child. Before the push, and again before a staged batch lands,
+   every workflow that fires on a `ship-batch/**` push at trunk's tip must still fire at the
+   combined head: an edit that removes one or its trigger is declined with nothing pushed. A
+   workflow only the edit adds must have a run at the combined head before the batch is green.
 3. Read the exit code — it never waits for you:
    - **`3` — paused.** The combined run (or trunk's own) is still going, or the batch was just
      (re)built. Wait on the run id it printed with B1a's bound — `colab ci-wait <id>`

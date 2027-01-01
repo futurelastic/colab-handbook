@@ -377,10 +377,15 @@ function branchCiClass(summary, canArrive) {
  *   - a target that is not trunk (an integration line);
  *   - the docs-only autonomy door (#345) — it is judged per branch, re-measured after B0's sync;
  *   - a migration, ci-grant or ci-cure — each is a per-member human door, never a batch one;
- *   - an adopted branch;
- *   - a member editing .github/workflows/** — it would change what grades the batch.
+ *   - an adopted branch.
+ *
+ * #875: a member editing .github/workflows/** does not change what grades a batch of ONE — the
+ * combined head is trunk plus its one squash, the same content and workflows a serial sync gives —
+ * so its own green head is enough to join (`ok: true, aloneOnly: true`). It is never a member of a
+ * batch of several (selectMembers holds it out, naming it alone), and `chained` is refused: a
+ * child built `--onto` it would be graded by workflows that have not reached trunk.
  */
-function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false } = {}) {
+function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false, chained = false } = {}) {
   const no = (why) => ({ ok: false, why });
   if (!report) return no('its own ship precondition read failed');
   if (!report.ok) {
@@ -402,8 +407,14 @@ function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false } 
   if ((report.checks || []).some((c) => /Colab-Adopted|adopted explicitly/.test(String(c.detail || '')))) {
     return no('it is an adopted branch');
   }
-  if (touchesWorkflows) return no('it edits .github/workflows/** — it would change what grades the batch');
-  if (ciClass === 'green' || ciClass === 'none-cannot-arrive') return { ok: true, why: `own head CI: ${ciClass}` };
+  if (touchesWorkflows && chained) {
+    return no('it edits .github/workflows/** — it lands alone only, never on a chain (--onto) (#875)');
+  }
+  if (ciClass === 'green' || ciClass === 'none-cannot-arrive') {
+    return touchesWorkflows
+      ? { ok: true, aloneOnly: true, why: `own head CI: ${ciClass} — edits .github/workflows/** — lands alone only` }
+      : { ok: true, why: `own head CI: ${ciClass}` };
+  }
   if (ciClass === 'red') return no('red at its own head — it goes back to its implementer');
   return no(`its own head CI has not finished (${ciClass}) — not joinable yet`);
 }
@@ -416,10 +427,18 @@ function memberEligibility(report, ciClass, { trunk, touchesWorkflows = false } 
  * `opts.isGenerated(path)` (#387): a path the repo regenerates rather than authors is not an overlap —
  * the build regenerates it on the combined head, exactly as B0 does for one branch — so sharing only
  * such paths leaves two candidates disjoint.
+ *
+ * #875: a candidate marked `aloneOnly` (its branch edits .github/workflows/**) is a batch of ONE on
+ * its own, never one of several — its workflow edit would grade the others before trunk sees it. So
+ * when it is the only candidate it is selected; beside any other candidate it is held out in
+ * `aloneHeld`, leaving the rest to build. `overflow` is still only the rest over the cap.
  */
 function selectMembers(candidates, n, opts = {}) {
   const isGenerated = typeof opts.isGenerated === 'function' ? opts.isGenerated : () => false;
-  const list = Array.isArray(candidates) ? candidates : [];
+  const all = Array.isArray(candidates) ? candidates : [];
+  const alone = all.filter((c) => c && c.aloneOnly);
+  if (all.length === 1 && alone.length === 1) return { selected: [alone[0]], overflow: [], aloneHeld: [] };
+  const list = all.filter((c) => !(c && c.aloneOnly));
   const selected = [];
   const used = new Set();
   const seen = new Set();
@@ -436,7 +455,7 @@ function selectMembers(candidates, n, opts = {}) {
     selected.push(c); seen.add(c.branch);
   }
   const overflow = list.filter((c) => !seen.has(c.branch));
-  return { selected, overflow };
+  return { selected, overflow, aloneHeld: alone };
 }
 
 /**
@@ -447,6 +466,22 @@ function selectMembers(candidates, n, opts = {}) {
 function wiring(fires) {
   const list = Array.isArray(fires) ? fires : [];
   return { wired: list.length > 0, fires: list };
+}
+
+/**
+ * #875: no check lost to a workflow edit. `trunkFires` and `headFires` are the workflow files that
+ * fire on a push to a `ship-batch/**` ref at trunk's tip and at the combined head (`workflowsFiringAt`
+ * answers both). A file that fires at trunk's tip must still fire at the combined head — an edit that
+ * deletes it or its trigger removes a check the branch would otherwise pass. `added` names the files
+ * only the edit brings (those must have a run of their own; the caller reads their workflow names).
+ * Pure: sets in, decision out.
+ */
+function workflowEditGate({ trunkFires, headFires } = {}) {
+  const trunk = [...new Set((Array.isArray(trunkFires) ? trunkFires : []).map(String))].sort();
+  const head = new Set((Array.isArray(headFires) ? headFires : []).map(String));
+  const missing = trunk.filter((f) => !head.has(f));
+  const added = [...head].filter((f) => !trunk.includes(f)).sort();
+  return { ok: missing.length === 0, missing, added };
 }
 
 /**
@@ -510,6 +545,23 @@ function combinedVerdict(rows, opts = {}) {
   if (cancelledOnly) {
     const id = cancelledOnly.databaseId !== null && cancelledOnly.databaseId !== undefined ? ` (run ${cancelledOnly.databaseId})` : '';
     return { state: 'red', attempt, runIds, why: `workflow "${cancelledOnly.workflowName}" never finished here — its only run${id} was cancelled, so it verified nothing; re-run it` };
+  }
+  // #875: a workflow only the edit adds must have run too. `opts.expected` is the added workflows'
+  // `{ name, apiName?, id? }` (expectedWorkflowsAt's shape); a run row stands for a name the same way
+  // git.missingExpected matches it. A row carrying neither a name nor an id cannot name a workflow,
+  // so its presence calls nothing missing (the #723 rule). A red already won above; a missing run
+  // holds the would-be green as pending, self-clearing once the run appears.
+  const expected = (Array.isArray(opts.expected) ? opts.expected : [])
+    .map((e) => (typeof e === 'string' ? { name: e } : e)).filter((e) => e && e.name);
+  if (expected.length) {
+    const named = judged.some((r) => r && !r.workflowName && (r.workflowId === undefined || r.workflowId === null));
+    const stands = (x, e) => !!x && ((e.id != null && x.workflowId != null && Number(x.workflowId) === Number(e.id))
+      || x.workflowName === e.name || (!!e.apiName && x.workflowName === e.apiName));
+    const missing = named ? [] : expected.filter((e) => !judged.some((x) => stands(x, e)));
+    if (missing.length) {
+      return { state: 'pending', attempt, runIds,
+        why: `no run of the workflow(s) only this edit adds: ${missing.map((e) => e.name).join(', ')} — it fires on this push and must run before the batch is green (#875)${note}` };
+    }
   }
   if (judged.some((r) => r.conclusion === 'success')) return { state: 'green', attempt, runIds, why: `${judged.length} run(s): all success${note}` };
   return { state: 'red', attempt, runIds, why: skippedOnly.length ? `every run that ran was cancelled${note}` : 'every run was cancelled' };
@@ -960,7 +1012,7 @@ module.exports = {
   MAX_BATCH, REF_PREFIX, PROBE_REF, TRAILER_KEY, WAIT_KEY, STEPS_KEY, SIZE_TRAILER_KEY, DROP_TRAILER_KEY, DROP_CLASSES,
   parseShipBatch, parseShipBatchWait, parseShipBatchSteps, sizeTrailer, parseSizeTrailer, adaptiveSize, splitHalves, partnerWait, readySince, batchRefName, parseBatchRef, memberTrailer, parseMemberTrailers,
   droppedTrailer, parseDroppedTrailers, appendTrailers,
-  branchCiClass, memberEligibility, selectMembers, wiring, combinedVerdict, nextStep, trunkMovedStep, onlyGainedDocs, foreignBatchStep, givenUpRefs,
+  branchCiClass, memberEligibility, selectMembers, wiring, workflowEditGate, combinedVerdict, nextStep, trunkMovedStep, onlyGainedDocs, foreignBatchStep, givenUpRefs,
   batchPushArgs, batchDeleteArgs, pushRefusal,
   batchGreenCoversTrunk, evidenceSuffix, serialLine, notStaged, landPushFailure, refsTrailer, sameRefs,
   LANE_GRACE_SEC, laneHold, settledAt, MAX_CHAIN_DEPTH, batchChains, chainedLandStep,

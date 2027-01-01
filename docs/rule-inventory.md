@@ -956,7 +956,7 @@ Two units reworded on purpose (base `c56bac20`), each to carry one new clause in
 |---|---|---|---|---|---|---|
 | C4.batch.01 | default |  | A repo declaring `ship-batch: <N>` (1–8) may land through `colab ship --batch`; absent or 1 is serial. | may land through `colab ship --batch <b1,b2[,…]>`: | tools/docs/ci-gate.md | #373 |
 | C4.batch.02 | default |  | A batch member is `green` at its own head, passes every gate its own serial ship would, and is an ordinary auto-trunk squash. | passes every gate its own serial ship would, | tools/docs/ci-gate.md | #373 |
-| C4.batch.03 | default |  | Anything special (docs-only door, migration, ci-grant or cure, core-path review, adopted branch, workflow edits) ships serially. | Anything special ships serially, where its path already is | tools/docs/ci-gate.md | #373 |
+| C4.batch.03 | default |  | Special cases (docs-only door, migration, ci-grant or cure, core-path review, adopted branch) ship serially; a workflow edit lands alone as a batch of one, never beside another member, and cannot join a chain. | a workflow edit lands alone as a batch of one | tools/docs/ci-gate.md | #373 #875 |
 | C4.batch.04 | default |  | Disjointness is never the correctness gate; the combined run is. | Disjointness is never the correctness gate | tools/docs/ci-gate.md | #373 |
 | C4.batch.05 | default |  | Build the batch as trunk's green head plus one squash commit per member, each with its own `Closes #N`. | each its own commit with its own `Closes #N` | tools/docs/ci-gate.md | #373 |
 | C4.batch.06 | default |  | A conflicting member drops to the next batch unless every conflicting path is `generated`, in which case `pre-ship` regenerates them. | A member that conflicts with those | tools/docs/ci-gate.md | #387 |

@@ -1956,3 +1956,173 @@ test('#864: colab ship --help describes the member form', () => {
   assert.strictEqual(r.code, 0);
   assert.match(r.out, /<branch>#refs=12\+13/);
 });
+
+// =================================================================================================
+// #875 — a branch editing .github/workflows/** lands alone, with no check lost
+// =================================================================================================
+
+function deleteMember(fx, branch, file) {
+  const num = branch.match(/-(\d+)$/)[1];
+  fx.g(fx.work, 'checkout', '-q', '-b', branch, 'main');
+  fs.rmSync(path.join(fx.work, file));
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `fix: ${branch}`);
+  fx.g(fx.work, 'checkout', '-q', 'main');
+  const c = colab(fx, ['claim', num, '--branch', branch, '--repo', fx.work]);
+  assert.strictEqual(c.code, 0, c.out + c.err);
+  fx.g(fx.work, 'push', '-q', 'origin', branch);
+}
+
+function addTrunkFile(fx, file, content) {
+  fs.mkdirSync(path.dirname(path.join(fx.work, file)), { recursive: true });
+  fs.writeFileSync(path.join(fx.work, file), content);
+  fx.g(fx.work, 'add', '-A');
+  fx.g(fx.work, 'commit', '-q', '-m', `chore: add ${file}`);
+  fx.g(fx.work, 'push', '-q', 'origin', 'main');
+}
+
+test('#875: a workflow-editing branch behind trunk lands as a batch of one, one combined run, no merge into it', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-31';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# edited\n` });
+  const W = fx.originSha(wf);
+  addTrunkFile(fx, 'trunk.txt', 'trunk moved\n');
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+
+  const r = batch(fx, [wf]);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /BATCH-PENDING/);
+  assert.strictEqual(fx.originSha('main'), T, 'nothing lands before the combined run is green');
+  assert.deepStrictEqual(fx.batchRefs(), [ref]);
+  const head = fx.originSha(ref);
+  assert.strictEqual(fx.g(fx.origin, 'rev-parse', `${head}^`), T, 'one commit on trunk: no merge commit');
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..${head}`), '1');
+  assert.strictEqual(fx.originSha(wf), W, 'trunk was not merged into the branch');
+  assert.throws(() => fx.g(fx.origin, 'merge-base', '--is-ancestor', T, wf), 'the branch stays behind trunk');
+
+  // #875 point 4: a staged member row carries the real aloneOnly value in --dry --json
+  const jr = batch(fx, [wf], ['--dry', '--json']);
+  const J = JSON.parse(jr.out).batch;
+  assert.strictEqual(J.members.length, 1);
+  assert.strictEqual(J.members[0].aloneOnly, true);
+  assert.strictEqual(J.members[0].inBatch, true);
+
+  fx.setStatus(ref, 'completed success 1');
+  const r2 = batch(fx, [wf]);
+  assert.strictEqual(r2.code, 0, r2.out + r2.err);
+  assert.match(ghLog(fx), new RegExp(`landed in a batch of 1 — combined run 9001 at ${ref}`));
+  assert.strictEqual(fx.originSha('main'), head, 'trunk fast-forwards to the single-member combined head');
+  assert.deepStrictEqual(fx.batchRefs(), []);
+});
+
+test('#875: a workflow-editing branch in a list of two is left out with "name it alone", the other builds', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-32';
+  const b = 'fix/b-33';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# edited\n` });
+  member(fx, b);
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+
+  const r = batch(fx, [wf, b]);
+  assert.strictEqual(r.code, 3, r.out + r.err);
+  assert.match(r.out, /name it alone: colab ship --batch fix\/wf-32/);
+  const head = fx.originSha(ref);
+  assert.strictEqual(fx.g(fx.origin, 'rev-list', '--count', `${T}..${head}`), '1', 'only the ordinary member built');
+  const msg = fx.g(fx.origin, 'log', '-1', '--format=%B', head);
+  assert.match(msg, /^Ship-Batch: ship-batch\/\w+ fix\/b-33@/m);
+  assert.doesNotMatch(msg, /fix\/wf-32@/);
+});
+
+test('#875: a list of two workflow-editing branches declines with "name it alone" and builds nothing', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-34';
+  const wf2 = 'fix/wf-35';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# one\n` });
+  member(fx, wf2, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# two\n` });
+  const r = batch(fx, [wf, wf2]);
+  assert.strictEqual(r.code, 4, r.out + r.err);
+  assert.match(r.out, /✗ ship-batch: .*name it alone: colab ship --batch fix\/wf-34 · colab ship --batch fix\/wf-35/);
+  assert.deepStrictEqual(fx.batchRefs(), []);
+});
+
+test('#875: an edit removing the ship-batch/** trigger, or deleting a workflow firing on trunk, declines with nothing pushed', () => {
+  for (const kind of ['trigger', 'delete']) {
+    const fx = fixture();
+    let branch;
+    if (kind === 'trigger') {
+      branch = 'fix/wf-36';
+      member(fx, branch, { file: '.github/workflows/ci.yml', content: CI_UNWIRED });
+    } else {
+      addTrunkFile(fx, '.github/workflows/deploy.yml', "name: Deploy\non:\n  push:\n    branches: [main, 'ship-batch/**']\njobs:\n  d:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n");
+      branch = 'fix/wf-37';
+      deleteMember(fx, branch, '.github/workflows/deploy.yml');
+    }
+    const T = fx.originSha('main');
+    for (const extra of [['--dry'], []]) {
+      const r = batch(fx, [branch], extra);
+      assert.strictEqual(r.code, 4, `${kind}${extra.join('')}: ${r.out}${r.err}`);
+      assert.match(r.out, kind === 'trigger' ? /removes ci\.yml from a push to ship-batch\/\*\*/ : /removes deploy\.yml from a push to ship-batch\/\*\*/);
+      assert.match(r.out, /nothing pushed/);
+      assert.deepStrictEqual(fx.batchRefs(), [], `${kind}: nothing pushed`);
+      assert.strictEqual(fx.originSha('main'), T, `${kind}: trunk untouched`);
+    }
+  }
+});
+
+test('#875: a red combined run of a workflow-editing batch of one lands nothing', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-38';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# edited\n` });
+  const T = fx.originSha('main');
+  const ref = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(ref, 'in_progress null 1');
+  const r1 = batch(fx, [wf]);
+  assert.strictEqual(r1.code, 3, r1.out + r1.err);
+  const head = fx.originSha(ref);
+  fx.setStatus(ref, 'completed failure 1');
+  const r = batch(fx, [wf]);
+  assert.strictEqual(r.code, 4, r.out + r.err);
+  assert.match(r.out, /Nothing landed/);
+  assert.strictEqual(fx.originSha('main'), T, 'trunk does not move on a red combined run');
+  assert.strictEqual(fx.originSha(ref), head, 'the ref is kept for its one re-run, not landed');
+});
+
+test('#875: --dry --json exposes aloneOnly on every member row', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-39';
+  const b = 'fix/b-40';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# edited\n` });
+  member(fx, b);
+  const r = batch(fx, [wf, b], ['--dry', '--json']);
+  assert.strictEqual(r.code, 0, r.out + r.err);
+  const { batch: J } = JSON.parse(r.out);
+  const wfRow = J.members.find((m) => m.branch === wf);
+  const bRow = J.members.find((m) => m.branch === b);
+  assert.strictEqual(wfRow.aloneOnly, true);
+  assert.strictEqual(wfRow.inBatch, false);
+  assert.match(wfRow.why, /name it alone: colab ship --batch fix\/wf-39/);
+  assert.strictEqual(bRow.aloneOnly, false);
+  assert.strictEqual(bRow.inBatch, true);
+});
+
+test('#875: --onto refuses a parent batch that edits .github/workflows/**', () => {
+  const fx = fixture();
+  const wf = 'fix/wf-41';
+  const b = 'fix/b-42';
+  member(fx, wf, { file: '.github/workflows/ci.yml', content: `${CI_WIRED}# edited\n` });
+  const T = fx.originSha('main');
+  const P = `ship-batch/${T.slice(0, 7)}`;
+  fx.setStatus(P, 'in_progress null 1');
+  const built = batch(fx, [wf]);
+  assert.strictEqual(built.code, 3, built.out + built.err);
+  member(fx, b);
+  const r = onto(fx, [b], P);
+  assert.strictEqual(r.code, 1, r.out + r.err);
+  assert.match(r.err, /edits \.github\/workflows\/\*\* — a child batch built on it/);
+  assert.match(r.err, /build on main instead \(drop --onto\)/);
+  assert.deepStrictEqual(fx.batchRefs(), [P], 'nothing pushed');
+});
