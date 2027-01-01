@@ -12808,8 +12808,12 @@ A batch of ONE is valid (#562): a lone ready member lands the same way, so the c
 setups a repo runs only on ship-batch/** and trunk — gates it too, and it needs no sync + re-run:
   - each member must be green at its OWN head (or have no run that could ever arrive), pass every
     gate its own \`ship --dry --json\` reports, and be an ordinary squash into trunk through the
-    auto-trunk grant — the docs-only door, a migration, a ci-grant/cure, a core-path review, an
-    adopted branch and a branch editing .github/workflows/** all ship serially, where their path is;
+    auto-trunk grant — the docs-only door, a migration, a ci-grant/cure, a core-path review and an
+    adopted branch all ship serially, where their path is; a branch editing .github/workflows/**
+    lands ALONE as a batch of one (named beside another candidate it is left out with
+    "name it alone: colab ship --batch <b>"), never on a chain, and before the push (and again at
+    landing) every workflow firing on ship-batch/** at trunk's tip must still fire at the combined
+    head — an edit that removes one or its trigger declines with nothing pushed (#875);
   - trunk head + one squash commit per member (its own Closes #N and a Ship-Batch: trailer) is pushed
     to ship-batch/<trunk-sha7>; that ONE combined run replaces each member's post-sync re-run;
   - green → trunk fast-forwards to the batch head by a plain, non-forced push, only if trunk has
@@ -18101,8 +18105,8 @@ function cmdShipBatch(opts) {
   // #801: judge the same run set ci-wait does (#503) — a workflow outside ship-gate-workflows or a
   // non-verifying trigger is set aside, and the #567 lost-push rescue counts for the ref's own branch.
   const batchRead = (ref) => ({ verifying: verifyingPolicy(repoAbs, ref) });
-  // #875: did a range touch .github/workflows/**? null when the diff could not be read (fail open
-  // only where the caller asks — the batch member eligibility treats an unreadable range as 'no').
+  // #875: did a range touch .github/workflows/**? null when the diff could not be read — callers
+  // must fail closed (never read null as "no workflow edit").
   const editsWorkflowsInDiff = (from, to) => {
     const d = git.git(['diff', '--name-only', `${from}..${to}`], repoAbs);
     if (!d.ok) return null;
@@ -18553,8 +18557,20 @@ function cmdShipBatch(opts) {
   }
   // #875: a staged batch that edits .github/workflows/** is re-checked here: the same workflow files
   // must fire on a ship-batch/** push at its head as at trunk's tip (an edit that removes a check is
-  // declined before it lands), and a workflow only the edit adds must have a run of its own.
-  const stagedEdit = existing && existing.matches ? editsWorkflowsInDiff(base, existing.sha) === true : false;
+  // declined before it lands), and a workflow only the edit adds must have a run of its own. A diff
+  // that cannot be read is NOT "no workflow edit": fail closed and land nothing.
+  const stagedAlone = (m) => {
+    const d = git.git(['diff', '--name-only', `${trunkNow}...${m.sha}`], repoAbs);
+    return d.ok && d.stdout.split('\n').filter(Boolean).some((f) => f.startsWith('.github/workflows/'));
+  };
+  let stagedEdit = false;
+  if (existing && existing.matches) {
+    const raw = editsWorkflowsInDiff(base, existing.sha);
+    if (raw === null) {
+      throw new UserError(`could not read the staged batch's diff to tell whether it edits .github/workflows/** — nothing landed; re-run \`colab ship --batch\` when the refs are readable (#875)`);
+    }
+    stagedEdit = raw;
+  }
   let stagedGate = null;
   if (stagedEdit) {
     stagedGate = shipBatch.workflowEditGate({
@@ -18566,7 +18582,7 @@ function cmdShipBatch(opts) {
       print(`✗ ship-batch: ${why}`);
       J.step = 'serial'; J.reason = why;
       deleteRef(existing.ref, existing.sha);
-      if (existing) J.members = existing.members.map((m) => ({ branch: m.branch, sha: m.sha, eligible: true, inBatch: false, aloneOnly: false, why }));
+      if (existing) J.members = existing.members.map((m) => ({ branch: m.branch, sha: m.sha, eligible: true, inBatch: false, aloneOnly: stagedAlone(m), why }));
       print(shipBatch.serialLine(existing.members.map((m) => m.branch), serialRefs));
       return 4;
     }
@@ -18592,7 +18608,7 @@ function cmdShipBatch(opts) {
   // #605: a chained batch is measured against its own base (the parent's head), not trunk's tip.
   let step = shipBatch.nextStep({ enabled: true, wired: true, trunkCi, eligibleCount: members.length, existing, trunkNow: base, verdict, split: !!opts.split });
   J.step = step.step;
-  if (existing) J.members = existing.members.map((m) => ({ branch: m.branch, sha: m.sha, eligible: true, inBatch: true, why: `staged in ${existing.ref}` }));
+  if (existing) J.members = existing.members.map((m) => ({ branch: m.branch, sha: m.sha, eligible: true, inBatch: true, aloneOnly: stagedAlone(m), why: `staged in ${existing.ref}` }));
   if (opts.split && !(verdict && verdict.state === 'red')) {
     print(`  --split ignored: ${existing ? `${existing.ref} is not red (${verdict ? verdict.state : 'members changed'})` : 'no batch is staged at this base'} — only a red combined run splits (#557)`);
   }
@@ -18694,7 +18710,7 @@ function cmdShipBatch(opts) {
   const inChain = parent ? carriedByChain(parent.sha) : new Map();
   for (const b of members) {
     const refs = git.branchRefs(repoAbs, b, remote);
-    let why = null, report = null, ciClass = null, files = [];
+    let why = null, report = null, ciClass = null, files = [], aloneOnly = false, el = null;
     if (!refs.remoteSha) why = `not on ${remote} — push it first; its CI has never seen it`;
     else if (inChain.has(b)) why = `already in ${inChain.get(b)} — it lands with that batch, not this one`;
     else if (refs.localSha && refs.localSha !== refs.remoteSha) why = `local ${shortSha(refs.localSha)} ≠ ${remote} ${shortSha(refs.remoteSha)} — its CI never saw this head`;
@@ -18711,16 +18727,17 @@ function cmdShipBatch(opts) {
       // A single ship of the same branch/head already reads this way (shipStaleBaseCheck's
       // `verifying: verifyingPolicy`), so the member class and the single verdict now agree.
       ciClass = shipBatch.branchCiClass(fc ? fc.ciVerdict(refs.remoteSha, { branch: b, policy: verifyingPolicy(repoAbs, b) }) : git.ghRunForSha(repoAbs, b, undefined, undefined, { verifying: verifyingPolicy(repoAbs, b) }), workflowsFiringAt(repoAbs, refs.remoteSha, b).length > 0);
-      const el = rep.error ? { ok: false, why: rep.error }
+      el = rep.error ? { ok: false, why: rep.error }
         // #591: a refused hand-off is worded as the single door words it — the same reason, the same detail.
         : (report && report.handoff && !report.handoff.ok) ? { ok: false, why: `Refusing --handoff: ${report.handoff.detail}` }
           // #864: the single door only warns here; a member refuses, so a mistyped number never lands.
           : (asked[b] && report && asked[b].some((n) => !report.issues.map(Number).includes(n)))
             ? { ok: false, why: `#refs names ${asked[b].map((n) => '#' + n).join(' ')}, which this branch does not carry — it carries ${report.issues.map((n) => '#' + n).join(' ') || 'no issue'}` }
           : shipBatch.memberEligibility(report, ciClass, {
-            trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')),
+            trunk, touchesWorkflows: files.some((f) => f.startsWith('.github/workflows/')), chained: !!parent,
           });
       if (!el.ok) why = el.why;
+      aloneOnly = !!el.aloneOnly;
       // #847: the refusal names the issue and the label, and the warnings are this member's own.
       for (const c of (report && report.checks) || []) {
         if (c.name === declaredHold.SHIP_HOLD_ROW && !c.ok) why = `${why} — ${c.detail}`;
@@ -18729,7 +18746,7 @@ function cmdShipBatch(opts) {
       }
       for (const f of (report && report.refsBrakeFindings) || []) for (const l of refsBrake.reminderLines(f)) warn(l); // #385
     }
-    evaluated.push({ branch: b, sha: refs.remoteSha, report, ciClass, files, ok: !why, why: why || `own head CI: ${ciClass}` });
+    evaluated.push({ branch: b, sha: refs.remoteSha, report, ciClass, files, ok: !why, aloneOnly, why: why || (el && el.why) || `own head CI: ${ciClass}` });
   }
   const eligible = evaluated.filter((e) => e.ok);
   // #387: a generated path shared by two members is not an overlap — the build regenerates it (below).
@@ -18737,20 +18754,41 @@ function cmdShipBatch(opts) {
   const hasPreShip = fs.existsSync(path.join(repoAbs, '.colab', 'hooks', 'pre-ship'));
   // #557: a split builds exactly its first half, in the red batch's order — the pre-sort is not re-run,
   // or a different subset would be tested and the bisection would not narrow.
-  const { selected, overflow } = splitHalf
-    ? (() => {
-      const want = splitHalf.first.map((m) => m.branch);
-      const sel = want.map((b) => eligible.find((e) => e.branch === b)).filter(Boolean);
-      return { selected: sel, overflow: eligible.filter((e) => !sel.includes(e)) };
-    })()
-    : shipBatch.selectMembers(eligible, size, { isGenerated: (f) => isGeneratedPath(f, generated) });
+  let selected, overflow, aloneHeld;
+  if (splitHalf) {
+    const want = splitHalf.first.map((m) => m.branch);
+    const sel = want.map((b) => eligible.find((e) => e.branch === b)).filter(Boolean);
+    const heldAlone = sel.filter((e) => e.aloneOnly);
+    // #875: a split bypasses selectMembers — never build an alone-only member beside another one.
+    if (heldAlone.length && sel.length > 1) {
+      selected = [];
+      overflow = eligible;
+      aloneHeld = heldAlone;
+    } else {
+      selected = sel;
+      overflow = eligible.filter((e) => !sel.includes(e));
+      aloneHeld = [];
+    }
+  } else {
+    ({ selected, overflow, aloneHeld } = shipBatch.selectMembers(eligible, size, { isGenerated: (f) => isGeneratedPath(f, generated) }));
+  }
+  for (const e of aloneHeld) e.why = `${e.why} — name it alone: colab ship --batch ${e.branch}`;
+  const heldAlone = new Set(aloneHeld.map((e) => e.branch));
   print(`ship --batch ${shortRepo(repoAbs)} → ${trunk} @ ${shortSha(trunkNow)}${parent ? ` · onto ${parent.ref}@${shortSha(parent.sha)} (depth ${parent.chain.depth + 1}, lands after it)` : ''}  (${splitHalf ? `split of a red batch of ${splitHalf.first.length + splitHalf.held.length}` : sizeLabel})${opts.dry ? '  [DRY RUN]' : ''}`);
   print(table(evaluated.map((e) => [e.ok ? (selected.includes(e) ? '✓' : '·') : '✗', e.branch,
-    e.ok && !selected.includes(e) ? (splitHalf ? 'eligible — held by the split for the next batch' : `eligible — waits for the next batch (cap ${size})`) : e.why]), ['', 'MEMBER', 'DETAIL']));
+    e.ok && !selected.includes(e)
+      ? (heldAlone.has(e.branch) ? e.why : splitHalf ? 'eligible — held by the split for the next batch' : `eligible — waits for the next batch (cap ${size})`)
+      : e.why]), ['', 'MEMBER', 'DETAIL']));
   const notJoining = evaluated.filter((e) => !selected.includes(e)).map((e) => e.branch);
-  J.members = evaluated.map((e) => ({ branch: e.branch, sha: e.sha || null, eligible: e.ok, inBatch: selected.includes(e), why: e.why }));
+  J.members = evaluated.map((e) => ({ branch: e.branch, sha: e.sha || null, eligible: e.ok, inBatch: selected.includes(e), aloneOnly: !!e.aloneOnly, why: e.why }));
+  if (!selected.length && aloneHeld.length) {
+    const why = `the workflow edit lands alone only — name it alone: ${aloneHeld.map((e) => `colab ship --batch ${e.branch}`).join(' · ')} (#875)`;
+    J.step = 'serial'; J.reason = why;
+    print(`✗ ship-batch: ${why}`);
+    return 4;
+  }
   step = shipBatch.nextStep({ enabled: true, wired: true, trunkCi, eligibleCount: selected.length, existing: null, trunkNow });
-  if (step.step === 'build' && selected.length === 1 && waitCfg.sec > 0 && !splitHalf && !parent) {
+  if (step.step === 'build' && selected.length === 1 && waitCfg.sec > 0 && !splitHalf && !parent && !selected[0].aloneOnly) {
     // #555: the lane is idle here (trunk's run finished, no batch in flight at this base), and one
     // member is ready. Wait for a partner until the repo's window, counted from when it became ready.
     const lone = selected[0];
@@ -18876,6 +18914,21 @@ function cmdShipBatch(opts) {
   if (built.length < 1) {
     cleanup();
     return serial('no member survived the build', members);
+  }
+  // #875: the no-check-lost gate runs BEFORE the push (and before --dry returns), not only when a
+  // previously staged batch is resumed. Every workflow that fires on a ship-batch/** push at trunk's
+  // tip must still fire at the combined head; an edit that removes one declines with nothing pushed.
+  if (built.some((b) => (b.files || []).some((f) => String(f).startsWith('.github/workflows/')))) {
+    const gate = shipBatch.workflowEditGate({
+      trunkFires: fires,
+      headFires: workflowsFiringAt(repoAbs, head, shipBatch.PROBE_REF),
+    });
+    if (!gate.ok) {
+      cleanup();
+      const why = `the workflow edit removes ${gate.missing.join(', ')} from a push to ship-batch/** (it fires at ${trunk}'s tip ${shortSha(trunkNow)}) — a check would be lost; nothing pushed (#875)`;
+      for (const b of built) Object.assign(J.members.find((r) => r.branch === b.branch) || {}, { inBatch: false, why });
+      return serial(why, built.map((b) => b.branch));
+    }
   }
   if (opts.dry) {
     cleanup();

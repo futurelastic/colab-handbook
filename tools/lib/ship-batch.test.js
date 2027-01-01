@@ -135,6 +135,33 @@ test('selectMembers (#387): sharing only generated paths leaves candidates disjo
   assert.deepStrictEqual(r.selected.map((x) => x.branch), ['a', 'b']);
 });
 
+test('#875: selectMembers holds an aloneOnly member out beside others, and selects it alone when sole', () => {
+  const wf = { branch: 'wf', files: ['.github/workflows/ci.yml'], aloneOnly: true };
+  const b = { branch: 'b', files: ['b.txt'] };
+  const c = { branch: 'c', files: ['c.txt'] };
+  assert.deepStrictEqual(sb.selectMembers([wf], 3), { selected: [wf], overflow: [], aloneHeld: [] });
+  let r = sb.selectMembers([wf, b], 3);
+  assert.deepStrictEqual(r.selected.map((x) => x.branch), ['b']);
+  assert.deepStrictEqual(r.aloneHeld.map((x) => x.branch), ['wf']);
+  assert.deepStrictEqual(r.overflow, []);
+  r = sb.selectMembers([b, wf, c], 1);
+  assert.deepStrictEqual(r.selected.map((x) => x.branch), ['b']);
+  assert.deepStrictEqual(r.aloneHeld.map((x) => x.branch), ['wf']);
+  assert.deepStrictEqual(r.overflow.map((x) => x.branch), ['c']);
+  r = sb.selectMembers([wf, { ...b, aloneOnly: true }], 3);
+  assert.deepStrictEqual(r.selected, []);
+  assert.deepStrictEqual(r.aloneHeld.map((x) => x.branch), ['wf', 'b']);
+});
+
+test('#875: workflowEditGate names removed and added workflow triggers', () => {
+  assert.deepStrictEqual(
+    sb.workflowEditGate({ trunkFires: ['ci.yml', 'deploy.yml'], headFires: ['ci.yml', 'new.yml'] }),
+    { ok: false, missing: ['deploy.yml'], added: ['new.yml'] });
+  assert.deepStrictEqual(
+    sb.workflowEditGate({ trunkFires: ['ci.yml'], headFires: ['ci.yml'] }),
+    { ok: true, missing: [], added: [] });
+});
+
 test('wiring: no workflow firing on ship-batch/** means the run can never arrive', () => {
   assert.deepStrictEqual(sb.wiring([]), { wired: false, fires: [] });
   assert.deepStrictEqual(sb.wiring(['ci.yml']), { wired: true, fires: ['ci.yml'] });
@@ -151,6 +178,18 @@ test('combinedVerdict applies the all-runs rule and reports the attempt', () => 
   assert.strictEqual(sb.combinedVerdict([{ status: 'completed', conclusion: 'cancelled' }]).state, 'red');
   const g = sb.combinedVerdict([ok, { ...ok, databaseId: 2, attempt: 2 }]);
   assert.deepStrictEqual([g.state, g.attempt, g.runIds], ['green', 2, [1, 2]]);
+});
+
+test('#875: combinedVerdict holds an added workflow pending until it runs, then reads green', () => {
+  const ok = { status: 'completed', conclusion: 'success', databaseId: 1, workflowName: 'CI' };
+  const expected = [{ name: 'New Check' }];
+  const pending = sb.combinedVerdict([ok], { expected });
+  assert.strictEqual(pending.state, 'pending');
+  assert.match(pending.why, /no run of the workflow\(s\) only this edit adds: New Check/);
+  assert.strictEqual(sb.combinedVerdict([ok, { ...ok, databaseId: 2, workflowName: 'New Check' }], { expected }).state, 'green');
+  assert.strictEqual(sb.combinedVerdict([ok, { ...ok, databaseId: 2, workflowId: 77 }], { expected: [{ name: 'New Check', id: 77 }] }).state, 'green');
+  assert.strictEqual(sb.combinedVerdict([ok, { ...ok, databaseId: 2, workflowName: 'new-check-api.yml' }], { expected: [{ name: 'New Check', apiName: 'new-check-api.yml' }] }).state, 'green');
+  assert.strictEqual(sb.combinedVerdict([{ ...ok, workflowName: null }], { expected }).state, 'green', 'an unnamed row calls nothing missing (#723)');
 });
 
 test('#629: a named workflow whose only run was cancelled keeps the batch head from green', () => {

@@ -592,8 +592,14 @@ the heavy lane must also be green at the batch head; a heavy red re-runs or spli
    unchanged — or a `none` that cannot arrive), passes every gate its own serial ship would,
    and is an ordinary squash into trunk through the `auto-trunk` grant. Anything special
    ships serially, where its path already is: the docs-only door (judged per branch), a
-   migration, a ci-grant or cure, a core-path review, an adopted branch, a branch editing
-   `.github/workflows/**` (it would change what grades the batch). File-disjoint members
+   migration, a ci-grant or cure, a core-path review, an adopted branch. A branch editing
+   `.github/workflows/**` is not in a batch of several: a workflow edit lands alone as a batch
+   of one (`name it alone: colab ship --batch <b>`), and is held out when any other candidate
+   is present; it is never a chain parent or child. Before the push — and again before a
+   staged batch lands — every workflow that fires on a `ship-batch/**` push at trunk's tip
+   must still fire at the combined head: an edit that removes one or its trigger is declined
+   with nothing pushed, and a workflow only the edit adds must have a run before the batch is
+   green (#875). File-disjoint members
    are preferred — only as a pre-filter that lowers eviction odds. **Disjointness is never
    the correctness gate**: semantic conflicts need no shared file. The combined run is.
    A member that delivers only part of an issue still joins (#864): `<branch>#refs=12+13`
