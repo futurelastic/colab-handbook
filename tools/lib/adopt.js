@@ -36,6 +36,8 @@ const { evaluateExposure } = require('./exposure-shape.js');
 const { UserError } = require('./util.js');
 const dataExemption = require('./data-exemption.js'); // #762
 const labels = require('./codec/labels.js');
+const integrationProfile = require('./integration-profile.js'); // #880
+const shipBatch = require('./ship-batch.js'); // #880
 
 const ROW_NAMES = ['tier', 'room', 'exposure', 'writes', 'channels'];
 
@@ -395,6 +397,28 @@ function releaseRungSteps(ctx = {}) {
   return steps;
 }
 
+/**
+ * #880 — the day-one fast-CI lines for step 6. Names the heavy template when the heavy workflow
+ * file is absent, and proposes `ship-batch` where `autonomy: auto-trunk` is granted but landings
+ * are still serial. Pure; reads only the descriptor and the workflow file names.
+ *
+ * `ctx`: { cfg, workflows: string[] }
+ */
+function fastCiSteps(ctx = {}) {
+  const cfg = ctx.cfg || {};
+  const workflows = ctx.workflows || [];
+  const steps = [];
+  const heavy = integrationProfile.parseHeavyWorkflow(cfg);
+  if (!workflows.includes(heavy.file)) {
+    steps.push({ n: 6, text: `Fast CI: no heavy lane detected (.github/workflows/${heavy.file} absent) — copy \`colab template ci-<stack>-heavy --dest .github/workflows/${heavy.file}\`, then walk templates/README.md *Fast CI from day one* (#880)` });
+  }
+  const batch = shipBatch.parseShipBatch(cfg);
+  if (batch.n <= 1 && cfg.autonomy === 'auto-trunk') {
+    steps.push({ n: 6, text: 'Fast CI: `autonomy: auto-trunk` is granted but `ship-batch` is absent or 1 (serial landings) — propose `ship-batch: 4` (start at 4–6) in .github/project.yml (CONVENTIONS.md §4 *Batch landing*, #373)' });
+  }
+  return steps;
+}
+
 function remainingSteps(ctx = {}) {
   const steps = [];
   if (ctx.migrations) steps.push({ n: 2, text: migrationsStepText(ctx.migrations) });
@@ -420,7 +444,8 @@ function remainingSteps(ctx = {}) {
     steps.push({ n: 5, text: 'Make CLAUDE.md the thin shell — `@AGENTS.md` plus templates/repo-CLAUDE-block.md, repo prose in AGENTS.md (adopt writes both on a new repo, #417), step 5' });
   }
   steps.push(
-    { n: 6, text: "Make sure CI meets §7's outcome — `colab template <name>`, step 6" },
+    { n: 6, text: "Make sure CI meets §7's outcome — `colab template <name>`, then walk templates/README.md *Fast CI from day one* (#880), step 6" },
+    ...fastCiSteps(ctx),
     ...(ctx.releaseRung || []),
     { n: 7, text: 'Register the repo — `colab register`, step 7' },
     { n: 8, text: 'Leave existing branches alone — nothing to do, step 8' },
@@ -558,7 +583,7 @@ function detect(io, extra = {}) {
     upstreamAgentFiles,
     inheritedCodeowners,
     migrations,
-    remaining: remainingSteps({ migrations, fork, upstreamAgentFiles, releaseRung, repoSlug: (extra && extra.repoSlug) || null }),
+    remaining: remainingSteps({ cfg, workflows, migrations, fork, upstreamAgentFiles, releaseRung, repoSlug: (extra && extra.repoSlug) || null }),
     optionalUnanswered: optionalUnanswered(cfg), // #533
   };
 }
@@ -1274,6 +1299,7 @@ module.exports = {
   deriveTier,
   deriveConsequences,
   remainingSteps,
+  fastCiSteps,
   releaseRungSteps,
   detectUpstreamAgentFiles,
   detectMigrationCandidates,

@@ -153,6 +153,33 @@ test('colab adopt --json on a complete descriptor: same fields as before, no `wr
   assert.strictEqual(parsed.written, undefined);
 });
 
+test('#880: colab adopt prints the missing heavy lane and the serial-batch proposal as step-6 lines', () => {
+  const fx = fixture(fullYml({ autonomy: 'auto-trunk' }));
+  const r = colab(fx, ['adopt', '--repo', fx.work, '--no-verify']);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.match(r.out, /6\. Fast CI: no heavy lane detected/);
+  assert.match(r.out, /colab template ci-<stack>-heavy/);
+  assert.match(r.out, /6\. Fast CI: `autonomy: auto-trunk` is granted but `ship-batch` is absent/);
+  assert.match(r.out, /propose `ship-batch: 4`/);
+
+  // Both present: neither line.
+  const ready = fixture(fullYml({ autonomy: 'auto-trunk', 'ship-batch': 4 }));
+  fs.mkdirSync(path.join(ready.work, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(ready.work, '.github', 'workflows', 'ci-heavy.yml'), 'name: CI (heavy)\n');
+  ready.g(ready.work, 'add', '-A');
+  ready.g(ready.work, 'commit', '-q', '-m', 'chore: heavy lane');
+  const readyOut = colab(ready, ['adopt', '--repo', ready.work, '--no-verify']);
+  assert.strictEqual(readyOut.code, 0, readyOut.err);
+  assert.doesNotMatch(readyOut.out, /6\. Fast CI:/);
+
+  // No auto-trunk: no batch line (the heavy line still prints).
+  const manual = fixture(fullYml());
+  const manualOut = colab(manual, ['adopt', '--repo', manual.work, '--no-verify']);
+  assert.strictEqual(manualOut.code, 0, manualOut.err);
+  assert.match(manualOut.out, /no heavy lane detected/);
+  assert.doesNotMatch(manualOut.out, /propose `ship-batch: 4`/);
+});
+
 // --------------------------------------------------------------- oracle item 10 — refuse fast, no TTY, no flags
 
 /**

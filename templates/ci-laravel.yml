@@ -140,6 +140,7 @@ jobs:
       # is never reused on trunk (nothing there re-runs lint/types), so selection belongs in `full:`.
       # `full:` leaves out tests only — the heavy lane runs every test it can leave out, and builds
       # and other checks run whole. Report `selected=true` when tests were left out.
+      # Inside `full:`, put the cheap checks that often fail first (#880).
       full: |
         # EDIT: whether the Pest suite runs. 'auto' (#512): light CI on a dev trunk and its branches
         # (does it build at all, ~2 min); the suite on main, where it gates a release. On Tier C main
@@ -336,12 +337,13 @@ jobs:
           echo "Path filter vs $TRUNK: browser=$browser e2e=$e2e ($(printf '%s\n' "$files" | grep -c .) paths)." >> "$GITHUB_STEP_SUMMARY"
 
   # A browser / e2e job of your own, filtered. Ungated on purpose: it runs where its flag is set —
-  # always on a trunk ref — and `needs: ci` only so a red build does not start a browser. Name each
+  # always on a trunk ref — and uses nothing from the build, so it needs `changes` alone, never
+  # `ci`: a red build may occupy a browser runner, but the path filter keeps that rare. Name each
   # in the call's `trunk-only-jobs` (above) so a branch run that skipped it is still reused (#511).
   # browser:
   #   name: Browser tests
-  #   needs: [ci, changes]
-  #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.changes.outputs.browser == 'true' }}
+  #   needs: changes
+  #   if: ${{ !cancelled() && needs.changes.outputs.browser == 'true' }}
   #   runs-on: ubuntu-latest # EDIT: self-hosted → the browser class (CONVENTIONS.md §7, "Runner classes").
   #   timeout-minutes: 30
   #   steps:
@@ -351,8 +353,8 @@ jobs:
   #     # EDIT: install, then your browser suite.
   # e2e:
   #   name: E2E tests
-  #   needs: [ci, changes]
-  #   if: ${{ !cancelled() && needs.ci.result == 'success' && needs.changes.outputs.e2e == 'true' }}
+  #   needs: changes
+  #   if: ${{ !cancelled() && needs.changes.outputs.e2e == 'true' }}
   #   ... as above, with the e2e command.
 
   # ---------------------------------------------------------------------------

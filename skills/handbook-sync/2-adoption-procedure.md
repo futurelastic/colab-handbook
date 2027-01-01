@@ -132,6 +132,11 @@ as stubs, so every link into them still resolves. Mechanics of `colab adopt`, `c
    **Keep the copy on [one verdict per tree](../../CONVENTIONS.md#one-verdict-per-tree--quick-on-branches-full-once-719)
    from the first run** (#719): leave the `dedupe` guard in, and put a trunk-only job (publish,
    deploy, release) in a workflow of its own — or ungated, named in the guard's `TRUNK_ONLY_JOBS`.
+   **Walk [templates/README *Fast CI from day one*](../../templates/README.md#fast-ci-from-day-one-880)
+   in the same pass** (#880): copy the heavy template beside the light one, propose `ship-batch`
+   where `autonomy: auto-trunk` is granted, and record on the adoption Issue each checklist line —
+   done, or not done with the reason. `colab adopt` prints the missing heavy lane and the batch
+   proposal as step-6 lines; it does not walk the rest.
 7. **Register the repo** — `colab register`, updating both the audit fleet list and the
    reserved-ports aggregation. Unregistered = invisible to the fleet audit.
 8. **Leave existing branches alone** — grandfathered.
