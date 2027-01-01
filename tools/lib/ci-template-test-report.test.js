@@ -440,6 +440,17 @@ function makePytestAdapter() {
   };
 }
 
+function phpRunnerArgs(project, files, usePest, name) {
+  const args = ['--configuration', 'phpunit.xml', '--no-coverage'];
+  if (usePest) {
+    // Pest resolves its tests directory from the Composer install root, not
+    // the process cwd. Point it at this fixture's tests when the runner is shared.
+    const testDirectory = path.relative(path.join(RUNNERS_ROOT, name), path.join(project, 'tests'));
+    args.push(`--test-directory=${testDirectory}`);
+  }
+  return [...args, ...files];
+}
+
 function makePhpAdapter(name, label, usePest) {
   const project = path.join(ROOT, 'fixtures', `${label}-${name}`);
   const templateName = 'ColabTestReport.php';
@@ -519,7 +530,7 @@ function makePhpAdapter(name, label, usePest) {
         COLAB_TEST_REPORT_TEMPLATE: templateOverride || templatePath,
         ...extraEnv,
       };
-      return execute(binary, ['--configuration', 'phpunit.xml', '--no-coverage', ...files], {
+      return execute(binary, phpRunnerArgs(project, files, usePest, name), {
         cwd: project,
         env: baseEnv(env),
       });
@@ -1111,7 +1122,7 @@ function registerPhp(name, label, usePest) {
         const binaryName = usePest ? 'pest' : 'phpunit';
         return execute(
           path.join(RUNNERS_ROOT, name, 'vendor', 'bin', binaryName),
-          ['--configuration', 'phpunit.xml', '--no-coverage', ...files],
+          phpRunnerArgs(broken, files, usePest, name),
           { cwd: broken, env: baseEnv(env) }
         );
       },
